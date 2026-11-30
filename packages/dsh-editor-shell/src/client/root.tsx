@@ -777,7 +777,8 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
       onSearchRequestClose={onSearchRequestClose}
       onOpenDocument={openDocument}
       onSearchReplaced={onSearchReplaced}
-      activePath={referencePreviewPath ?? path}
+      activePath={path}
+      previewPath={referencePreviewPath}
       activeDirty={editorDirty}
       fileRevision={treeRevision}
       historyOpen={historyOpen}
