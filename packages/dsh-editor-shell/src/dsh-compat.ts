@@ -67,6 +67,29 @@ export type SessionFace = ObservableSource<SessionLifecycle> & {
   command(line: string): Promise<RpcResult<{ matched: boolean }>>
 }
 
+/** Upstream `@deepseek-ai/dsh-session-turn-outline` projection item (`turnOutline`). */
+export type TurnOutlineEntry = {
+  readonly turn: number
+  readonly seq: number
+  readonly prompt: string
+  readonly response: string
+}
+
+/** Upstream `turnOutline` projection wire value. */
+export type TurnOutlineProjection = readonly TurnOutlineEntry[]
+
+/** Upstream `@deepseek-ai/dsh-session-stats` projection (`sessionStats`). */
+export type SessionStatsProjection = {
+  readonly turns: number
+  readonly steps: number
+  readonly llmMs: number
+  readonly toolMs: number
+  readonly ttftMs: number
+  readonly ttftSteps: number
+  readonly decodeMs: number
+  readonly decodeTokens: number
+}
+
 export type AssistantBlock = {
   kind?: string
   type?: string
@@ -226,6 +249,28 @@ export type AccountProfileView = {
 /** `AccountDetails['profile']`: profile and balance failures resolve independently. */
 export type AccountProfileResult = { status: 'ready'; value: AccountProfileView } | { status: 'failed' }
 
+/** Provider lifetime token returned by `@deepseek-ai/dsh-office-kit`. */
+export type OfficeKitGeneration = string
+
+/** Foreground preview vs speculative background conversion priority. */
+export type OfficeKitPriority = 'foreground' | 'background'
+
+/** Complete workspace byte slice returned by `workspaceFiles.readBytes`. */
+export type WorkspaceFileBytes = {
+  readonly absolutePath: string
+  readonly version: string
+  readonly bytes?: number
+  readonly offset: number
+  readonly data: Uint8Array
+  readonly eof: boolean
+}
+
+/** PDF bytes converted from an Office document via `remote.officeKit.render`. */
+export type RenderedDocumentBytes = WorkspaceFileBytes & {
+  readonly missingFonts: readonly string[]
+  readonly generation: OfficeKitGeneration
+}
+
 /* @deepseek-ai/dsh-mcp-manager (0.2.2-rc.5) remote `mcpManager` namespace. */
 export type McpCloseResult = {
   closeConfirmed: boolean
@@ -280,6 +325,7 @@ export type McpProbeFailure = {
 }
 
 export type McpProbeResult = (McpProbeSuccess | McpProbeFailure) & McpCloseResult
+
 
 export type SettingsScopeSnapshot<T> = {
   status: 'loading' | 'ready' | 'unavailable'
@@ -360,6 +406,25 @@ export type EditorRemote = {
     hasRunningAccountTasks(): Promise<RpcResult<boolean>>
     /** Streams `{type, state}` events: the full state once, then every change; ends/errors on carrier loss. */
     watch(signal?: AbortSignal): AsyncIterable<AccountUpdate> & { dispose(): void }
+  }
+  /* Optional DSH 0.2.2-rc.5 workspaceFiles byte-read namespace for binary reference previews (e.g. PDF). */
+  workspaceFiles?: {
+    readBytes(
+      workspaceFileScopeId: SessionId,
+      path: string,
+      options: { readonly range?: { readonly offset?: number; readonly length?: number }; readonly baseFile?: string },
+      signal?: AbortSignal,
+    ): Promise<RpcResult<WorkspaceFileBytes>>
+  }
+  /* Optional DSH 0.2.2-rc.5 LibreOffice Kit conversion namespace for Office reference previews. */
+  officeKit?: {
+    generation(signal?: AbortSignal): Promise<RpcResult<OfficeKitGeneration>>
+    render(
+      workspaceFileScopeId: SessionId,
+      path: string,
+      priority: OfficeKitPriority,
+      signal?: AbortSignal,
+    ): Promise<RpcResult<RenderedDocumentBytes>>
   }
   /* MCP server manager controller namespace; absent when the host composition
      does not load `@deepseek-ai/dsh-mcp-manager`. */

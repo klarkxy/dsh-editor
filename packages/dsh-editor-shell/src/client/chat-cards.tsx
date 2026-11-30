@@ -85,6 +85,7 @@ export function ChatEntry(props: {
   role?: string
   enter?: boolean
   'aria-live'?: 'polite' | 'off'
+  'data-turn-seq'?: number
 }) {
   /* 入场判定只在挂载时冻结一次(与原 Motion 变体行为一致):历史行完全不动画,
      之后 enter prop 翻转也不会重播;动画本体是纯 CSS 的 .chat-row-enter,
@@ -97,7 +98,8 @@ export function ChatEntry(props: {
       className={className}
       {...(props.as === 'details' ? { open: props.open } : {})}
       role={props.role}
-      aria-live={props['aria-live']}>
+      aria-live={props['aria-live']}
+      data-turn-seq={props['data-turn-seq']}>
       {props.children}
     </Tag>
   );
@@ -170,9 +172,9 @@ export function ChatStepFromRow({ row }: { row: ChatRow; running?: boolean }) {
 }
 
 /** Live turn: 单行 Disclosure 标着「运行中」，步骤保持展开直到回合结束。 */
-export function ChatProcessStack(props: { children?: ReactNode; enter?: boolean }) {
+export function ChatProcessStack(props: { children?: ReactNode; enter?: boolean; 'data-turn-seq'?: number }) {
   return (
-    <ChatEntry className="chat-row chat-process-stack" enter={props.enter}>
+    <ChatEntry className="chat-row chat-process-stack" enter={props.enter} data-turn-seq={props['data-turn-seq']}>
       <Disclosure
         defaultOpen
         summary={<span className="chat-process-label">
@@ -188,12 +190,13 @@ export function ChatProcessStack(props: { children?: ReactNode; enter?: boolean 
 export function ChatProcessBlock(props: {
   rows: ChatRow[]
   enter?: boolean
+  'data-turn-seq'?: number
 }) {
   const failed = props.rows.some((row) => row.error && !row.recovered)
   const tools = props.rows.filter((row) => row.role === 'tool').length
   const label = turnProcessLabel({ tools })
   return (
-    <ChatEntry className="chat-row chat-process" enter={props.enter}>
+    <ChatEntry className="chat-row chat-process" enter={props.enter} data-turn-seq={props['data-turn-seq']}>
       <Disclosure
         defaultOpen={failed}
         summary={<span className="chat-process-label">
@@ -406,6 +409,7 @@ type ChatRowViewProps = {
   /* 注册表内容变化用 tick 破坏 memo(对象本身原地可变)。 */
   cardTick: number
   enter: boolean
+  turnSeq?: number
   messageCards?: ShellMessageCardRegistry
   messageCardContext: ShellMessageCardContext
   onApplied(path: string): void
@@ -416,33 +420,46 @@ type ChatRowViewProps = {
    locale/cardTick 变化会破坏 memo,保证 t() 文案与插件卡及时更新。 */
 export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
   const { row } = props
-  if (row.writingChange) return (
-    <WritingChangeCard
-      ctx={props.ctx}
-      sessionId={props.sessionId}
-      receipt={row.writingChange}
-      live={props.enter}
-      messageCardContext={props.messageCardContext} />
-  );
-  if (isLegacyProposalResult(row.result)) return (
-    <LegacyProposalCard
-      ctx={props.ctx}
-      sessionId={props.sessionId}
-      proposal={row.result.proposal}
-      receiptId={row.result.receiptId} />
-  );
+  if (row.writingChange) {
+    const card = (
+      <WritingChangeCard
+        ctx={props.ctx}
+        sessionId={props.sessionId}
+        receipt={row.writingChange}
+        live={props.enter}
+        messageCardContext={props.messageCardContext} />
+    )
+    return props.turnSeq !== undefined
+      ? <div className="chat-turn-anchor" data-turn-seq={props.turnSeq}>{card}</div>
+      : card
+  }
+  if (isLegacyProposalResult(row.result)) {
+    const card = (
+      <LegacyProposalCard
+        ctx={props.ctx}
+        sessionId={props.sessionId}
+        proposal={row.result.proposal}
+        receiptId={row.result.receiptId} />
+    )
+    return props.turnSeq !== undefined
+      ? <div className="chat-turn-anchor" data-turn-seq={props.turnSeq}>{card}</div>
+      : card
+  }
   const registered = row.toolName ? props.messageCards?.get(row.toolName) : undefined
   const pluginCard = registered?.render({ result: row.result ?? row.content ?? row.text, context: props.messageCardContext })
-  if (pluginCard != null) return (
-    <Fragment>
-      {pluginCard}
-    </Fragment>
-  );
+  if (pluginCard != null) {
+    return props.turnSeq !== undefined
+      ? <div className="chat-turn-anchor" data-turn-seq={props.turnSeq}>{pluginCard}</div>
+      : <Fragment>{pluginCard}</Fragment>
+  }
   if (isChatStepRow(row, props.messageCards) || row.role === 'thinking' || (row.role === 'tool' && (row.error || row.content))) {
-    return <ChatStepFromRow row={row} />
+    const step = <ChatStepFromRow row={row} />
+    return props.turnSeq !== undefined
+      ? <div className="chat-turn-anchor" data-turn-seq={props.turnSeq}>{step}</div>
+      : step
   }
   return (
-    <ChatEntry className={`chat-row ${row.role}`} enter={props.enter}>
+    <ChatEntry className={`chat-row ${row.role}`} enter={props.enter} data-turn-seq={props.turnSeq}>
       {row.role === 'user'
         ? <div className="dsh-partner__bubble">
           <Text size="2" as="p">

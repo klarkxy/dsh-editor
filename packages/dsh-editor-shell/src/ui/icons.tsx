@@ -131,3 +131,7 @@ export const EyeOffIcon = make(<>
   <path d="M2.5 12C4.6 7.9 8.1 5.5 12 5.5s7.4 2.4 9.5 6.5c-2.1 4.1-5.6 6.5-9.5 6.5S4.6 16.1 2.5 12Z" />
   <path d="m4 4 16 16" />
 </>)
+export const OutlineIcon = make(<>
+  <path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" />
+  <path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h7.5" />
+</>)

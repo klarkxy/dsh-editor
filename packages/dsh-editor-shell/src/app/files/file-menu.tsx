@@ -1,6 +1,7 @@
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { canPinPath } from '../../pinned-pane-view.ts'
 import { fileMenuObjectKind, type FileMenuKind } from '../../project-files.ts'
+import { isReferencePreviewPath } from '../../model/reference-preview.ts'
 import { t } from '../../i18n/index.ts'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '../../ui/index.ts'
 
@@ -73,7 +74,7 @@ export function FileContextMenu(props: {
           </> : null}
           {objectKind === 'resource' ? <>
             <MenuItem onSelect={() => props.onPreview()}>
-              {t('sidebar.previewResource')}
+              {isReferencePreviewPath(props.path) ? t('referencePreview.openMenu') : t('sidebar.previewResource')}
             </MenuItem>
           </> : null}
           {objectKind === 'directory' ? <>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { planReplace } from '../search-replace.ts'
-import { acceptSearchResults, canReplaceAll, executeReplacePlan, groupSearchHits, highlightExcerpt, mergeSearchLineHits, paperRevealRange, replaceBlockedByDirty, replaceOutcomeForIdentity, scopeSearchResults, searchIdentity, searchQueryClearsResults, searchTextRequest, type SearchHit } from './search-panel.ts'
+import { acceptSearchResults, canReplaceAll, executeReplacePlan, filesRailDocumentPaths, groupSearchHits, highlightExcerpt, mergeSearchLineHits, paperRevealRange, replaceBlockedByDirty, replaceOutcomeForIdentity, scopeSearchResults, searchIdentity, searchQueryClearsResults, searchTextRequest, type SearchHit } from './search-panel.ts'
 
 function hit(path: string, start: number, excerpt: string): SearchHit {
   return { path, line: 1, column: 1, start, end: start + excerpt.length, excerpt, version: 'v1' }
@@ -164,6 +164,35 @@ describe('replace panel helpers', () => {
     expect(replaceBlockedByDirty({ activePath: '正文/001.md', activeDirty: true, paths: ['正文/002.md'] })).toBe(false)
     expect(replaceBlockedByDirty({ activePath: '正文/001.md', activeDirty: false, paths: ['正文/001.md'] })).toBe(false)
     expect(replaceBlockedByDirty({ activePath: '', activeDirty: true, paths: ['正文/001.md'] })).toBe(false)
+  })
+
+  it('keeps dirty manuscript replace protection and search identity while a reference preview is open', () => {
+    const manuscriptPath = '正文/001.md'
+    const previewPath = '资料/设定.pdf'
+    const { treeActivePath, searchActivePath } = filesRailDocumentPaths({ manuscriptPath, previewPath })
+    expect(treeActivePath).toBe(previewPath)
+    expect(searchActivePath).toBe(manuscriptPath)
+    expect(filesRailDocumentPaths({ manuscriptPath, previewPath: null }).treeActivePath).toBe(manuscriptPath)
+
+    const rootIdentity = searchIdentity({
+      sessionId: 's1', revision: 3, query: '港口', scope: 'directory', activePath: manuscriptPath,
+    })
+    const panelIdentity = searchIdentity({
+      sessionId: 's1', revision: 3, query: '港口', scope: 'directory', activePath: searchActivePath,
+    })
+    expect(panelIdentity).toBe(rootIdentity)
+    expect(panelIdentity).not.toBe(searchIdentity({
+      sessionId: 's1', revision: 3, query: '港口', scope: 'directory', activePath: treeActivePath,
+    }))
+    expect(searchIdentity({
+      sessionId: 's1', revision: 3, query: '港口', scope: 'project', activePath: searchActivePath,
+    })).toBe(searchIdentity({
+      sessionId: 's1', revision: 3, query: '港口', scope: 'project', activePath: manuscriptPath,
+    }))
+
+    const replacePaths = [manuscriptPath, '正文/002.md']
+    expect(replaceBlockedByDirty({ activePath: searchActivePath, activeDirty: true, paths: replacePaths })).toBe(true)
+    expect(replaceBlockedByDirty({ activePath: treeActivePath, activeDirty: true, paths: replacePaths })).toBe(false)
   })
 })
 

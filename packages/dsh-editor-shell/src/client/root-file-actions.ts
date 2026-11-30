@@ -6,6 +6,7 @@ import { defaultCreateDirectory } from '../project-files.ts'
 import { errorMessage, canMoveTreeEntry, treeMoveTargetDir, safeRpcCall, type WorkspaceOpenState, type ShellContext } from './shared.ts'
 import { type FileMenuKind } from '../project-files.ts'
 import { requestMergeChapter, requestSplitChapter, shouldOpenAfterChapterApply, type ChapterOpsRequest } from '../model/chapter-ops.ts'
+import { reconcileReferencePreviewPath } from '../model/reference-preview.ts'
 import { type SearchHit } from '../model/search-panel.ts'
 import { t } from '../i18n/index.ts'
 import type { Dispatch, SetStateAction } from 'react'
@@ -15,7 +16,7 @@ type FileMenuState = { kind: FileMenuKind; path: string; x: number; y: number } 
 type ClipboardEntry = { op: 'copy' | 'cut'; path: string; kind: FileMenuKind } | null
 
 // Tree commands and their dialogs own clipboard and focus-return lifetimes together.
-export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setPath, editorDirty, editorDirtyRef,
+export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setPath, setReferencePreviewPath, editorDirty, editorDirtyRef,
   chapterFiles, openDocument, setWorkbenchNote, setTreeRevision, setContentRevision,
   setTreeExpansionPath, saveEditorBeforeAction, openWorkspaceId }: {
   ctx: ShellContext
@@ -23,6 +24,7 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
   workspaceOpen: WorkspaceOpenState
   path: string
   setPath: Dispatch<SetStateAction<string>>
+  setReferencePreviewPath?: Dispatch<SetStateAction<string | null>>
   editorDirty: boolean
   editorDirtyRef: MutableRefObject<boolean>
   chapterFiles: string[]
@@ -137,6 +139,9 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
     }))
     if (!renamed.ok) { setManageNote(errorMessage(renamed)); return }
     if (path === managePath) setPath(renamed.value.path)
+    setReferencePreviewPath?.((current) => reconcileReferencePreviewPath(current, {
+      kind: 'rename', entryKind: 'file', from: managePath, to: renamed.value.path,
+    }))
     setTreeRevision((value) => value + 1)
     setWorkbenchNote(t('note.renamed', { path: renamed.value.path }))
     setManagePath(null)
@@ -160,6 +165,9 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
       /* 改名的是当前文稿的父目录：同步改写当前子路径。 */
       setPath(`${renamed}${path.slice(target.path.length)}`)
     }
+    setReferencePreviewPath?.((current) => reconcileReferencePreviewPath(current, {
+      kind: 'rename', entryKind: target.kind === 'directory' ? 'directory' : 'file', from: target.path, to: renamed,
+    }))
     setTreeRevision((value) => value + 1)
     setWorkbenchNote(t('note.renamed', { path: renamed }))
     setRenameTarget(null)
@@ -198,6 +206,9 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
       /* 删除的是当前文稿的父目录：当前子路径一并清空。 */
       setPath('')
     }
+    setReferencePreviewPath?.((current) => reconcileReferencePreviewPath(current, {
+      kind: 'delete', entryKind: target.kind === 'directory' ? 'directory' : 'file', from: target.path,
+    }))
     setTreeRevision((value) => value + 1)
     setWorkbenchNote(t('note.deleted', { path: target.path }))
   }
@@ -241,6 +252,9 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
     else if (entry.kind === 'directory' && path.startsWith(`${entry.path}/`)) {
       setPath(`${result.value.path}${path.slice(entry.path.length)}`)
     }
+    setReferencePreviewPath?.((current) => reconcileReferencePreviewPath(current, {
+      kind: 'move', entryKind: entry.kind === 'directory' ? 'directory' : 'file', from: entry.path, to: result.value.path,
+    }))
     if (clipboard?.path === entry.path) setClipboard(null)
     setTreeExpansionPath(result.value.path)
     setTreeRevision((value) => value + 1)

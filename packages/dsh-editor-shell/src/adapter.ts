@@ -48,6 +48,8 @@ export function visibleRunningCalls<T extends { name: string }>(calls: readonly 
 
 export type ChatRow = {
   id: string
+  /** Underlying event sequence number when known, used to anchor turn outlines. */
+  seq?: number
   role: 'user' | 'assistant' | 'tool' | 'thinking' | 'notice' | 'unknown'
   text: string
   detail?: string
@@ -214,7 +216,7 @@ export function toolResultRow(node: Extract<ConversationNode, { kind: 'tool-resu
   const toolName = node.call?.name
   const writingChange = name === WRITING_CHANGE_TOOL_NAME ? parseWritingChangeReceipt(body) : undefined
   if (writingChange) {
-    return { id: `tool-result:${node.seq}`, role: 'tool', text: writingChange.summary, toolName, result: writingChange, writingChange }
+    return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: writingChange.summary, toolName, result: writingChange, writingChange }
   }
   if (name === WRITING_CHANGE_TOOL_NAME && node.isError) {
     const recovered = body.match(/记录 ([a-f0-9]{32})/)
@@ -224,27 +226,27 @@ export function toolResultRow(node: Extract<ConversationNode, { kind: 'tool-resu
         kind: 'edit', summary: t('adapter.changeRecover'), status: 'applied',
         paths: [], count: 0, message: body.split('\n').map((line) => line.trim()).find(Boolean),
       }
-      return { id: `tool-result:${node.seq}`, role: 'tool', text: stub.summary, toolName, result: stub, writingChange: stub }
+      return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: stub.summary, toolName, result: stub, writingChange: stub }
     }
   }
   /* 旧版提案行只读展示：不再调用任何 prepare/apply 端点。回执查询区分当时已写入与从未写入。 */
   const proposal = name === 'novel_propose' || name === WRITING_PROPOSE_TOOL_NAME ? parseAuthorProposal(body) : undefined
   if (proposal) {
     return {
-      id: `tool-result:${node.seq}`, role: 'tool', text: proposal.summary,
+      id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: proposal.summary,
       detail: t('adapter.legacyProposal'), toolName,
       result: { proposal, receiptId: `tool-result:${node.seq}` },
     }
   }
   const memoryUpdate = name === 'novel_memory_update' ? parseMemoryUpdateReceipt(body) : undefined
   if (memoryUpdate) {
-    return { id: `tool-result:${node.seq}`, role: 'tool', text: memoryUpdate.summary, detail: t('adapter.memoryUpdate'), toolName, result: memoryUpdate }
+    return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: memoryUpdate.summary, detail: t('adapter.memoryUpdate'), toolName, result: memoryUpdate }
   }
   if (node.isError) {
-    return { id: `tool-result:${node.seq}`, role: 'tool', text: t('adapter.notExecuted'), detail: name, content: truncateToolContent(body) || undefined, error: true, reason: toolErrorReason(name, body), toolName }
+    return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t('adapter.notExecuted'), detail: name, content: truncateToolContent(body) || undefined, error: true, reason: toolErrorReason(name, body), toolName }
   }
   const friendly = name === 'glob' || name === 'grep' ? t('adapter.searchedNotes') : name === 'read' ? t('adapter.readNotes') : t('adapter.done')
-  return { id: `tool-result:${node.seq}`, role: 'tool', text: friendly, detail: name, content: truncateToolContent(body) || undefined, toolName }
+  return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: friendly, detail: name, content: truncateToolContent(body) || undefined, toolName }
 }
 
 const TOOL_CONTENT_LIMIT = 4000
@@ -290,7 +292,7 @@ function asToolResult(node: ConversationNode): Extract<ConversationNode, { kind:
 export function chatRows(snapshot: ChatTranscript): ChatRow[] {
   const rows: ChatRow[] = []
   for (const node of snapshot.nodes) {
-    const common = { id: `${node.kind}:${node.seq}` }
+    const common = { id: `${node.kind}:${node.seq}`, seq: node.seq }
     if (node.kind === 'user' || node.kind === 'steering') {
       const text = blocksText(nodeContent(node))
       /* 初始化（建索引）指令本身不展示,但它之后的思考、查找与总结照常可见,
@@ -310,7 +312,7 @@ export function chatRows(snapshot: ChatTranscript): ChatRow[] {
     if (node.kind === 'assistant') {
       const { thinking, text: assistantText } = splitAssistantContent(nodeBlocks(node))
       if (isNovelIndexJobPrompt(assistantText)) continue
-      if (thinking) rows.push({ id: `${node.kind}:${node.seq}:thinking`, role: 'thinking', text: thinking })
+      if (thinking) rows.push({ id: `${node.kind}:${node.seq}:thinking`, seq: node.seq, role: 'thinking', text: thinking })
       if (!assistantText) continue
       rows.push({
         ...common,

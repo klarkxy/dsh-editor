@@ -56,6 +56,7 @@ export function Drawer(props: {
               ref={contentRef}
               className={cx('dsh-drawer', props.bare ? 'dsh-drawer--bare' : '')}
               data-side={props.side ?? 'right'}
+              data-dsh-portal-scope=""
               onOpenAutoFocus={(event) => {
                 event.preventDefault()
                 contentRef.current?.focus()
@@ -76,6 +77,7 @@ export function Drawer(props: {
                     </IconButton>
                   </DialogPrimitive.Close>
                   <div className="dsh-drawer__body">{props.children}</div>
+                  <div data-dsh-portal-root="" className="dsh-drawer__portal" />
                 </>
               ) : (
                 <>
@@ -84,6 +86,7 @@ export function Drawer(props: {
                     <DialogPrimitive.Close asChild><IconButton label={props.closeLabel}><CrossIcon /></IconButton></DialogPrimitive.Close>
                   </div>
                   <div className="dsh-drawer__body">{props.children}</div>
+                  <div data-dsh-portal-root="" className="dsh-drawer__portal" />
                 </>
               )}
             </DialogPrimitive.Content>

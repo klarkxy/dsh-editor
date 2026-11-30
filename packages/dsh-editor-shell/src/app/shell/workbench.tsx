@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { Group as PanelGroup, Panel, Separator as PanelResizeHandle, type PanelSize } from 'react-resizable-panels'
-import { Drawer } from '../../ui/index.ts'
+import { Drawer, notifyPaneAdopted } from '../../ui/index.ts'
 import { t } from '../../i18n/index.ts'
 import type { AuxTab } from '../../model/workbench-layout.ts'
 import type { WorkbenchLayoutController } from './use-workbench-layout.ts'
@@ -74,7 +74,10 @@ function usePaneAdoption(
   const adopt = useCallback(() => {
     const host = hostRef.current
     const slot = pickRef.current()
-    if (host && slot && host.parentElement !== slot) slot.appendChild(host)
+    if (host && slot && host.parentElement !== slot) {
+      slot.appendChild(host)
+      notifyPaneAdopted(host)
+    }
   }, [hostRef])
   /* 网格槽/停泊区与 open 翻转同轮就位；抽屉槽由调用方把 adopt 挂成回调 ref，
      在抽屉内容实际挂载时补一次（Radix Presence 延迟一轮提交）。 */

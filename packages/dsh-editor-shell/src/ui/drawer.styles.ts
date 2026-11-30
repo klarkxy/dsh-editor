@@ -29,6 +29,12 @@ defineStyles('dsh.components', 'dsh-drawer', `
 /* bare 模式：无标题条，关闭钮压在第一行（页头，与栏头同高）右端。 */
 .dsh-drawer__close { position: absolute; top: calc((var(--dsh-ui-header-height) - var(--dsh-ui-control-sm)) / 2); right: var(--dsh-ui-space-2); z-index: 2; }
 .dsh-drawer--bare .dsh-drawer__body { padding-top: 0; }
+/* Nested overlay portal: stay in the drawer stacking context (above the
+   dialog overlay) without becoming a flex item of the drawer column. */
+.dsh-drawer > [data-dsh-portal-root] {
+  display: block; position: absolute; inset: 0; pointer-events: none;
+}
+.dsh-drawer > [data-dsh-portal-root] > * { pointer-events: auto; }
 @media (forced-colors: active) {
   .dsh-drawer { border: 1px solid CanvasText; }
 }
