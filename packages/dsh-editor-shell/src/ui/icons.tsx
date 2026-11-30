@@ -84,6 +84,10 @@ export const ExportIcon = make(<>
   <path d="M12 4v10M8 8l4-4 4 4" />
   <path d="M5 16.5v2a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18.5v-2" />
 </>)
+export const ImportIcon = make(<>
+  <path d="M12 14V4M8 10l4 4 4-4" />
+  <path d="M5 16.5v2a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18.5v-2" />
+</>)
 export const HistoryIcon = make(<>
   <circle cx="12" cy="6.8" r="2.1" />
   <circle cx="12" cy="17.2" r="2.1" />

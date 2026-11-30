@@ -37,6 +37,7 @@ import './select.styles.ts'
 import './pinned-pane.styles.ts'
 import './ui/activity.styles.ts'
 import { safeRpcCall, type ShellContext, type WorkspaceOpenState, proposalAppliedNavigation } from './shared.ts'
+import { openImportedChatSession } from '../model/chat-import.ts'
 import { useTransientSuccessNote } from './transient-note.ts'
 import { ShellErrorBoundary, useObservable } from './components.tsx'
 import { BoundProposalCard, CenterOverlays, ChatColumn, EditorColumn, SidebarTools } from './root-columns.tsx'
@@ -141,6 +142,12 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     if (!assistantDraftDirty) return true
     return await new Promise<boolean>((resolve) => setLeaveConfirm({ resolve }))
   }
+  const openImportedSession = useCallback(async (sessionId: SessionId) => {
+    if (!(await canLeaveAssistantDraft())) return false
+    await openImportedChatSession(ctx, sessionId)
+    setAssistantDraftDirty(false)
+    return true
+  }, [ctx, assistantDraftDirty])
   const resolveLeaveConfirm = (value: boolean) => {
     leaveConfirm?.resolve(value)
     setLeaveConfirm(null)
@@ -821,7 +828,8 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
                 onApplied={onAppliedChat}
                 onHide={() => workbench.setAuxOpen(false)}
                 rewriteRequest={rewriteRequest?.workspaceId === openWorkspaceId ? rewriteRequest : undefined}
-                onRewriteConsumed={consumeRewriteRequest} />
+                onRewriteConsumed={consumeRewriteRequest}
+                onOpenImportedSession={openImportedSession} />
             : <Notice tone="info" title={t('aux.partnerDisabled')} />
     }
     reference={<ReferencePanel
