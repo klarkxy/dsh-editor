@@ -14,7 +14,7 @@ import { PluginChatEvents } from './plugin-surfaces.tsx'
 import type { SettingsRenderSlot } from './settings-plugins.tsx'
 import {
   ChatEntry, ChatProcessBlock, ChatProcessStack, ChatRowView, ChatStepFromRow, ChatStepItem,
-  PendingCard, ProjectContextReceiptView,
+  PendingCard, ProjectContextReceiptView, UserBubbleText,
 } from './chat-cards.tsx'
 import { clusterChatRows, processDetailRows } from '../model/chat-cards.ts'
 
@@ -137,9 +137,7 @@ export function ChatHistory({
             key="local-outgoing"
             enter={isNewMessage('local-outgoing')}>
             <div className="dsh-partner__bubble">
-              <Text size="2" as="p">
-                {outgoing.text}
-              </Text>
+              <UserBubbleText text={outgoing.text} />
               {outgoing.projectContextReceipt ? <ProjectContextReceiptView receipt={outgoing.projectContextReceipt} /> : null}
               <Text size="1" color="gray" mt="1" role={outgoing.state === 'failed' ? 'alert' : 'status'}>
                 {outgoing.state === 'sending'

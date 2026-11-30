@@ -2,10 +2,14 @@ import type { ReactElement, ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import {
   ChatProcessBlock,
+  ChatRowView,
   ChatStepFromRow,
   ChatStepHead,
   ChatStepItem,
+  UserBubbleText,
 } from './chat-cards.tsx'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createElement } from 'react'
 import { Disclosure } from '../ui/disclosure.tsx'
 import { collectStyles } from '../design-system/layers.ts'
 import '../app/assistant/assistant.styles.ts'
@@ -219,5 +223,48 @@ describe('chat process CSS', () => {
     expect(shellStyles).toContain('.chat-step-status.is-ok { background: var(--dsh-ui-success); }')
     expect(shellStyles).toContain('.chat-step-status.is-error')
     expect(shellStyles).toContain('background: var(--dsh-ui-danger)')
+  })
+
+  it('registers token-styled user quote and selection trigger rules without literals', () => {
+    expect(shellStyles).toContain('.chat-user-quote')
+    expect(shellStyles).toContain('var(--dsh-ui-accent)')
+    expect(shellStyles).toContain('var(--dsh-ui-muted)')
+    expect(shellStyles).toContain('.chat-quote-trigger')
+    expect(shellStyles).toContain('var(--dsh-ui-elevation-panel)')
+  })
+})
+
+describe('message quotes in ChatRowView and UserBubbleText', () => {
+  it('renders Markdown blockquote spans cleanly inside sent user messages', () => {
+    const html = renderToStaticMarkup(createElement(UserBubbleText, {
+      text: '> 雨停的时候，信还没有拆。\n> 她将台灯向桌边移了半寸。\n\n把这里改得更克制。',
+    }))
+    expect(html).toContain('<blockquote')
+    expect(html).toContain('data-testid="dsh-chat-user-quote"')
+    expect(html).toContain('雨停的时候，信还没有拆。\n她将台灯向桌边移了半寸。')
+    expect(html).toContain('把这里改得更克制。')
+    expect(html).not.toContain('&gt; 雨停的时候')
+  })
+
+  it('keeps plain user text without blockquote markup when no quotes are present', () => {
+    const html = renderToStaticMarkup(createElement(UserBubbleText, { text: 'a > b 普通文本' }))
+    expect(html).not.toContain('<blockquote')
+    expect(html).toContain('a &gt; b 普通文本')
+  })
+
+  it('marks settled assistant reply bodies as quote selection sources', () => {
+    const html = renderToStaticMarkup(createElement(ChatRowView, {
+      row: row({ id: 'a1', role: 'assistant', text: '可以先收紧第一段的动作描写。' }),
+      ctx: {} as never,
+      sessionId: 'session-1',
+      locale: 'zh',
+      cardTick: 0,
+      enter: false,
+      messageCardContext: { sessionId: 'session-1', locale: 'zh', onApplied: () => {}, refresh: () => {}, note: () => {} },
+      onApplied: () => {},
+    }))
+    expect(html).toContain('data-chat-quote-source=""')
+    expect(html).toContain('data-testid="dsh-chat-assistant-body"')
+    expect(html).toContain('可以先收紧第一段的动作描写。')
   })
 })

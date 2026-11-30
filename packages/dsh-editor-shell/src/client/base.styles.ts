@@ -13,6 +13,7 @@ const ROUND_SHAPES = [
   '.history-commit-dot',
   '.image-preview-close',
   '.chat-step-status', '.chat-step-error-dot',
+  '.chat-quote-trigger',
   /* ui 基元的圆/胶囊：:where(*) 超椭圆是作用域规则（(0,2,1)），裸类选择器压不过
      它，所有 radius-full 元素必须经本名单取回 round。 */
   '.dsh-badge',

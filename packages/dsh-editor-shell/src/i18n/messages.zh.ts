@@ -354,6 +354,8 @@ export const zh = {
   'chat.stepFailed': '失败',
   'chat.applyChanges': '应用修改',
   'chat.discardProposal': '放弃',
+  'chat.quoteReply': '引用回复',
+  'chat.quotedExcerpt': '引用内容',
   'chat.inputLabel': '输入消息',
   'chat.stop': '停止',
   'chat.send': '发送',

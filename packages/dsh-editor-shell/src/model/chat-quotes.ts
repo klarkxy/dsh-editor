@@ -1,0 +1,182 @@
+/**
+ * Message quote parsing, Markdown blockquote formatting, and assistant selection
+ * helpers aligned with @deepseek-ai/dsh-message-quotes.
+ */
+
+/** One blockquote span in original UTF-16 text, excluding its trailing line break. */
+export interface MessageQuoteRange {
+  readonly start: number
+  readonly end: number
+}
+
+export type UserTextSegment =
+  | { readonly kind: 'quote'; readonly text: string; readonly raw: string }
+  | { readonly kind: 'text'; readonly text: string }
+
+/**
+ * Remove one Markdown blockquote marker from each explicitly quoted line.
+ * Matches `@deepseek-ai/dsh-message-quotes` (`quoteTextOf`).
+ */
+export function quoteTextOf(text: string): string {
+  return text.replace(/\r\n?/gu, '\n').replace(/^ {0,3}>[ \t]?/gmu, '')
+}
+
+/**
+ * Recognize consecutive explicitly marked Markdown blockquote lines.
+ * Inline `>` characters and blank blockquotes are ignored.
+ */
+export function messageQuoteRanges(text: string): readonly MessageQuoteRange[] {
+  const ranges: MessageQuoteRange[] = []
+  for (const match of text.matchAll(/^ {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gmu)) {
+    if (quoteTextOf(match[0]).trim() !== '') {
+      ranges.push({ start: match.index, end: match.index + match[0].length })
+    }
+  }
+  return ranges
+}
+
+function stripTrailingQuoteSeparator(text: string): string {
+  return text.replace(/(?:\r?\n){1,2}$/u, '')
+}
+
+function stripLeadingQuoteSeparator(text: string): string {
+  return text.replace(/^(?:\r?\n){1,2}/u, '')
+}
+
+/**
+ * Split user message text into ordered quote and plain-text segments so sent
+ * messages can render blockquote excerpts separately without hiding user prose.
+ */
+export function parseQuotedUserText(text: string): readonly UserTextSegment[] {
+  if (!text) return []
+  const ranges = messageQuoteRanges(text)
+  if (ranges.length === 0) return [{ kind: 'text', text }]
+
+  const segments: UserTextSegment[] = []
+  let cursor = 0
+  for (const range of ranges) {
+    if (range.start > cursor) {
+      let gap = text.slice(cursor, range.start)
+      if (segments.at(-1)?.kind === 'quote') gap = stripLeadingQuoteSeparator(gap)
+      gap = stripTrailingQuoteSeparator(gap)
+      if (gap) segments.push({ kind: 'text', text: gap })
+    }
+    const raw = text.slice(range.start, range.end)
+    segments.push({ kind: 'quote', text: quoteTextOf(raw), raw })
+    cursor = range.end
+  }
+  if (cursor < text.length) {
+    const tail = stripLeadingQuoteSeparator(text.slice(cursor))
+    if (tail) segments.push({ kind: 'text', text: tail })
+  }
+  return segments
+}
+
+/**
+ * Format a selected excerpt as a Markdown blockquote string.
+ */
+export function formatQuoteMarkdown(excerpt: string): string {
+  const normalized = excerpt.replace(/\r\n?/gu, '\n').trim()
+  if (!normalized) return ''
+  return normalized
+    .split('\n')
+    .map((line) => (line.length > 0 ? `> ${line}` : '>'))
+    .join('\n')
+}
+
+/**
+ * Prefix a formatted Markdown blockquote to the composer draft without
+ * overwriting existing author text or auto-sending.
+ */
+export function prependQuoteToDraft(draft: string, excerpt: string): string {
+  const quoted = formatQuoteMarkdown(excerpt)
+  if (!quoted) return draft
+  if (draft.trim() === '') return `${quoted}\n\n`
+  const rest = draft.replace(/^(?:\r?\n)+/u, '')
+  return `${quoted}\n\n${rest}`
+}
+
+/** Normalize browser-selected text and reject whitespace-only selections. */
+export function normalizeSelectedExcerpt(raw: string): string | null {
+  const normalized = raw.replace(/\r\n?/gu, '\n').trim()
+  return normalized === '' ? null : normalized
+}
+
+export type AssistantSelectionResult = {
+  readonly source: Element
+  readonly range: Range
+  readonly text: string
+}
+
+function closestElement(node: Node | null, selector: string): Element | null {
+  if (!node) return null
+  const el = 'closest' in node && typeof node.closest === 'function'
+    ? (node as Element)
+    : node.parentElement
+  return el?.closest(selector) ?? null
+}
+
+/**
+ * Validate a non-collapsed single-range selection inside one enabled
+ * assistant reply (`[data-chat-quote-source]`) within `root`.
+ */
+export function readAssistantSelection(
+  root: Element | null,
+  selection: Pick<Selection, 'rangeCount' | 'isCollapsed' | 'getRangeAt' | 'toString'> | null,
+): AssistantSelectionResult | null {
+  if (!root || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return null
+  const range = selection.getRangeAt(0)
+  const startSource = closestElement(range.startContainer, '[data-chat-quote-source]')
+  const endSource = closestElement(range.endContainer, '[data-chat-quote-source]')
+  if (!startSource || startSource !== endSource || !root.contains(startSource)) return null
+  if (
+    closestElement(range.startContainer, '[hidden], [inert], [data-chat-quote-exclude], button')
+    || closestElement(range.endContainer, '[hidden], [inert], [data-chat-quote-exclude], button')
+  ) {
+    return null
+  }
+  const text = normalizeSelectedExcerpt(selection.toString())
+  if (!text) return null
+  return { source: startSource, range, text }
+}
+
+export type RectBox = {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/**
+ * Compute floating trigger coordinates inside `.chat`, preferring placement above
+ * the selection and falling back below when near the top of `.chat-history`.
+ */
+export function computeQuoteTriggerPosition(input: {
+  chatRect: { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
+  historyRect: RectBox
+  anchorRect: RectBox
+}): { readonly left: number; readonly top: number } | null {
+  const { chatRect, historyRect, anchorRect } = input
+  if (
+    anchorRect.bottom <= historyRect.top
+    || anchorRect.top >= historyRect.bottom
+    || anchorRect.right <= historyRect.left
+    || anchorRect.left >= historyRect.right
+  ) {
+    return null
+  }
+  const visibleLeft = Math.max(anchorRect.left, historyRect.left)
+  const visibleRight = Math.min(anchorRect.right, historyRect.right)
+  const centerX = (visibleLeft + visibleRight) / 2 - chatRect.left
+  const horizontalMargin = 56
+  const maxLeft = Math.max(horizontalMargin, chatRect.width - horizontalMargin)
+  const left = Math.round(Math.min(Math.max(centerX, horizontalMargin), maxLeft))
+
+  const minTop = Math.max(4, historyRect.top - chatRect.top + 4)
+  const maxTop = Math.max(minTop, historyRect.bottom - chatRect.top - 36)
+  const aboveTop = anchorRect.top - chatRect.top - 40
+  const belowTop = anchorRect.bottom - chatRect.top + 8
+  const preferredTop = aboveTop >= minTop ? aboveTop : belowTop
+  const top = Math.round(Math.min(Math.max(preferredTop, minTop), maxTop))
+  return { left, top }
+}

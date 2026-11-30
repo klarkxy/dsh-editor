@@ -159,6 +159,9 @@ export const S = Object.freeze({
   composerInput: 'aside.chat textarea[aria-label="输入消息"]',
   composerInputInner: 'textarea[aria-label="输入消息"]',
   chatMarkdown: '.chat-markdown',
+  chatAssistantBody: '[data-testid="dsh-chat-assistant-body"]',
+  chatQuoteTrigger: '[data-testid="dsh-chat-quote-trigger"]',
+  chatUserQuote: '[data-testid="dsh-chat-user-quote"]',
 
   // ---- command palette -------------------------------------------------------
   paletteTrigger: '.palette-trigger',

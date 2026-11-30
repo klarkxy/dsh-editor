@@ -1,0 +1,175 @@
+import { describe, expect, it } from 'vitest'
+import {
+  computeQuoteTriggerPosition,
+  formatQuoteMarkdown,
+  messageQuoteRanges,
+  normalizeSelectedExcerpt,
+  parseQuotedUserText,
+  prependQuoteToDraft,
+  quoteTextOf,
+  readAssistantSelection,
+} from './chat-quotes.ts'
+
+describe('quoteTextOf and messageQuoteRanges', () => {
+  it('decodes single and multiline blockquotes matching @deepseek-ai/dsh-message-quotes', () => {
+    expect(quoteTextOf('> 第一行\n> 第二行')).toBe('第一行\n第二行')
+    expect(quoteTextOf('   > 缩进引用\r\n>\t制表符')).toBe('缩进引用\n制表符')
+    expect(quoteTextOf('> 外层\n> > 内层')).toBe('外层\n> 内层')
+  })
+
+  it('recognizes explicit blockquote spans and ignores inline > and blank quotes', () => {
+    const text = 'a > b\n\n>   \n> \n\n> 有效引用\n> 第二句\n\n后续提问'
+    const ranges = messageQuoteRanges(text)
+    expect(ranges).toHaveLength(1)
+    const slice = text.slice(ranges[0]!.start, ranges[0]!.end)
+    expect(slice).toBe('> 有效引用\n> 第二句')
+    expect(quoteTextOf(slice)).toBe('有效引用\n第二句')
+  })
+
+  it('supports multiple disconnected blockquote spans', () => {
+    const text = '> 第一段\n\n中间正文\n\n> 第二段\n\n结尾问题'
+    const ranges = messageQuoteRanges(text)
+    expect(ranges).toHaveLength(2)
+    expect(quoteTextOf(text.slice(ranges[0]!.start, ranges[0]!.end))).toBe('第一段')
+    expect(quoteTextOf(text.slice(ranges[1]!.start, ranges[1]!.end))).toBe('第二段')
+  })
+})
+
+describe('parseQuotedUserText', () => {
+  it('returns plain text as a single text segment when there are no quotes', () => {
+    expect(parseQuotedUserText('')).toEqual([])
+    expect(parseQuotedUserText('请把这一节改紧凑一点，a > b')).toEqual([
+      { kind: 'text', text: '请把这一节改紧凑一点，a > b' },
+    ])
+  })
+
+  it('splits leading quotes and author reply cleanly without spurious blank lines', () => {
+    expect(parseQuotedUserText('> 雨停的时候，信还没有拆。\n> 她将台灯向桌边移了半寸。\n\n把这里改得更克制。')).toEqual([
+      {
+        kind: 'quote',
+        text: '雨停的时候，信还没有拆。\n她将台灯向桌边移了半寸。',
+        raw: '> 雨停的时候，信还没有拆。\n> 她将台灯向桌边移了半寸。',
+      },
+      { kind: 'text', text: '把这里改得更克制。' },
+    ])
+  })
+
+  it('preserves surrounding text and multiple quote blocks in order', () => {
+    expect(parseQuotedUserText('先看两处：\n\n> 第一处\n\n> 第二处\n\n都收紧一下')).toEqual([
+      { kind: 'text', text: '先看两处：' },
+      { kind: 'quote', text: '第一处', raw: '> 第一处' },
+      { kind: 'quote', text: '第二处', raw: '> 第二处' },
+      { kind: 'text', text: '都收紧一下' },
+    ])
+  })
+
+  it('handles quote-only messages', () => {
+    expect(parseQuotedUserText('> 只有引用')).toEqual([
+      { kind: 'quote', text: '只有引用', raw: '> 只有引用' },
+    ])
+  })
+})
+
+describe('formatQuoteMarkdown and prependQuoteToDraft', () => {
+  it('formats single-line and multi-line excerpts as Markdown blockquotes', () => {
+    expect(formatQuoteMarkdown('  第一句  ')).toBe('> 第一句')
+    expect(formatQuoteMarkdown('第一段\r\n\r\n第二段')).toBe('> 第一段\n>\n> 第二段')
+    expect(formatQuoteMarkdown('   \n\t  ')).toBe('')
+  })
+
+  it('prefixes quotes to empty or existing drafts without overwriting author text', () => {
+    expect(prependQuoteToDraft('', '这段对话节奏太慢')).toBe('> 这段对话节奏太慢\n\n')
+    expect(prependQuoteToDraft('   \n ', '这段对话节奏太慢')).toBe('> 这段对话节奏太慢\n\n')
+    expect(prependQuoteToDraft('帮我改成短句', '第一句\n第二句')).toBe('> 第一句\n> 第二句\n\n帮我改成短句')
+    expect(prependQuoteToDraft('\n\n帮我改成短句', '第一句')).toBe('> 第一句\n\n帮我改成短句')
+    expect(prependQuoteToDraft('保留原有草稿', '   ')).toBe('保留原有草稿')
+  })
+})
+
+describe('assistant selection validation and trigger placement', () => {
+  it('normalizes selected excerpts and rejects whitespace-only selections', () => {
+    expect(normalizeSelectedExcerpt('  a\r\nb  ')).toBe('a\nb')
+    expect(normalizeSelectedExcerpt('  \n\t ')).toBeNull()
+  })
+
+  it('accepts selections inside one assistant source and rejects cross-source or excluded selections', () => {
+    const makeNode = (opts: { source?: object; excluded?: boolean }) => {
+      const node = {
+        closest(selector: string) {
+          if (selector === '[data-chat-quote-source]') return opts.source ?? null
+          if (opts.excluded && selector.includes('[data-chat-quote-exclude]')) return node
+          return null
+        },
+      }
+      return node as unknown as Element
+    }
+
+    const sourceA = {}
+    const sourceB = {}
+    const root = {
+      contains: (target: unknown) => target === sourceA || target === sourceB,
+    } as unknown as Element
+
+    const nodeA1 = makeNode({ source: sourceA })
+    const nodeA2 = makeNode({ source: sourceA })
+    const nodeB = makeNode({ source: sourceB })
+    const nodeExcluded = makeNode({ source: sourceA, excluded: true })
+
+    expect(readAssistantSelection(root, {
+      rangeCount: 1,
+      isCollapsed: false,
+      getRangeAt: () => ({ startContainer: nodeA1, endContainer: nodeA2 }) as unknown as Range,
+      toString: () => '  选中一段回复  ',
+    })).toEqual({
+      source: sourceA,
+      range: { startContainer: nodeA1, endContainer: nodeA2 },
+      text: '选中一段回复',
+    })
+
+    expect(readAssistantSelection(root, {
+      rangeCount: 1,
+      isCollapsed: false,
+      getRangeAt: () => ({ startContainer: nodeA1, endContainer: nodeB }) as unknown as Range,
+      toString: () => '跨消息',
+    })).toBeNull()
+
+    expect(readAssistantSelection(root, {
+      rangeCount: 1,
+      isCollapsed: false,
+      getRangeAt: () => ({ startContainer: nodeA1, endContainer: nodeExcluded }) as unknown as Range,
+      toString: () => '忽略区域',
+    })).toBeNull()
+
+    expect(readAssistantSelection(root, {
+      rangeCount: 1,
+      isCollapsed: true,
+      getRangeAt: () => ({ startContainer: nodeA1, endContainer: nodeA2 }) as unknown as Range,
+      toString: () => '折叠',
+    })).toBeNull()
+  })
+
+  it('positions the trigger above selection, falls back below near top, and hides offscreen', () => {
+    const chatRect = { left: 100, top: 50, width: 360, height: 800 }
+    const historyRect = { left: 100, top: 90, right: 460, bottom: 720 }
+
+    expect(computeQuoteTriggerPosition({
+      chatRect,
+      historyRect,
+      anchorRect: { left: 180, top: 240, right: 320, bottom: 260 },
+    })).toEqual({ left: 150, top: 150 })
+
+    // Near top edge of history viewport -> flips below the selection.
+    expect(computeQuoteTriggerPosition({
+      chatRect,
+      historyRect,
+      anchorRect: { left: 110, top: 96, right: 160, bottom: 116 },
+    })).toEqual({ left: 56, top: 74 })
+
+    // Scrolled completely out of view -> null.
+    expect(computeQuoteTriggerPosition({
+      chatRect,
+      historyRect,
+      anchorRect: { left: 180, top: 20, right: 320, bottom: 40 },
+    })).toBeNull()
+  })
+})

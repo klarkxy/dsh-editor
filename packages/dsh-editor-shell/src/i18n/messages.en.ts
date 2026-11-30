@@ -356,6 +356,8 @@ export const en: { [K in keyof typeof zh]: string } = {
   'chat.stepFailed': 'Failed',
   'chat.applyChanges': 'Apply changes',
   'chat.discardProposal': 'Discard',
+  'chat.quoteReply': 'Quote reply',
+  'chat.quotedExcerpt': 'Quoted text',
   'chat.inputLabel': 'Message',
   'chat.stop': 'Stop',
   'chat.send': 'Send',

@@ -45,6 +45,7 @@ import {
   toolStepTitle,
   turnProcessLabel,
 } from '../model/chat-cards.ts'
+import { parseQuotedUserText } from '../model/chat-quotes.ts'
 
 
 /** DSH DisclosureRow：14px 标记 + 标题 + · + 摘要；作为 Disclosure summary 的行内容，箭头由 Disclosure 提供（样式里移到行尾）。 */
@@ -366,7 +367,7 @@ export function ProjectContextReceiptView({ receipt }: { receipt: ProjectContext
   const matchedByText = (value: string | undefined) => value === 'both' ? t('chat.requestAndDoc') : value === 'saved-document' ? t('chat.currentDoc') : t('chat.thisRequest')
   return (
     <Box asChild>
-      <details className="project-context-receipt">
+      <details className="project-context-receipt" data-chat-quote-exclude="">
         <summary>
           <Text size="1" color="gray">
             {`${t('chat.contextSummary', { included: includedFixed, total: fixed.length, worldbook: worldbook.length })}${receipt.authorPreferencesChars ? t('chat.contextAuthorPref', { count: receipt.authorPreferencesChars }) : ''}${receipt.authorMemoryChars ? t('chat.contextAuthorMemory', { count: receipt.authorMemoryChars }) : ''}`}
@@ -410,6 +411,38 @@ type ChatRowViewProps = {
   onApplied(path: string): void
 }
 
+export function UserBubbleText({ text }: { text: string }) {
+  const segments = parseQuotedUserText(text)
+  if (!segments.some((segment) => segment.kind === 'quote')) {
+    return (
+      <Text size="2" as="p" className="chat-user-text">
+        {text}
+      </Text>
+    )
+  }
+  return (
+    <div className="chat-user-segments">
+      {segments.map((segment, index) => segment.kind === 'quote'
+        ? (
+          <blockquote
+            key={`quote:${index}`}
+            className="chat-user-quote"
+            data-testid="dsh-chat-user-quote"
+            aria-label={t('chat.quotedExcerpt')}>
+            <Text as="p" className="chat-user-quote__text">
+              {segment.text}
+            </Text>
+          </blockquote>
+        )
+        : (
+          <Text key={`text:${index}`} size="2" as="p" className="chat-user-text">
+            {segment.text}
+          </Text>
+        ))}
+    </div>
+  )
+}
+
 /* 单行 memo:流式期间 transcript 每个令牌都换新引用,但 rows 按 nodes 引用缓存,
    未变化的行凭稳定的 row/props 引用跳过重渲染(Markdown 也随之跳过解析);
    locale/cardTick 变化会破坏 memo,保证 t() 文案与插件卡及时更新。 */
@@ -444,9 +477,7 @@ export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
     <ChatEntry className={`chat-row ${row.role}`} enter={props.enter}>
       {row.role === 'user'
         ? <div className="dsh-partner__bubble">
-          <Text size="2" as="p">
-            {row.text || t('chat.noText')}
-          </Text>
+          <UserBubbleText text={row.text || t('chat.noText')} />
           {row.detail ? <Text as="p" size="1" color="gray" mt="1">
             {row.detail}
           </Text> : null}
@@ -454,9 +485,11 @@ export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
         </div>
         : row.role === 'assistant' && row.text
           ? <Box>
-            <Text size="2" as="div">
-              <Markdown text={row.text} />
-            </Text>
+            <div className="chat-assistant-body" data-chat-quote-source="" data-testid="dsh-chat-assistant-body">
+              <Text size="2" as="div">
+                <Markdown text={row.text} />
+              </Text>
+            </div>
             {row.detail ? <Text as="p" size="1" color="gray" mt="1">
               {row.detail}
             </Text> : null}
