@@ -8,6 +8,7 @@ import { ConfirmDialog, TextPromptDialog } from './dialogs.tsx'
 import { FileContextMenu } from '../app/files/file-menu.tsx'
 import { ChapterOpsLayer } from './chapter-ops.tsx'
 import { chapterMenuModel, snapshotFromHandle } from '../model/chapter-ops.ts'
+import { isReferencePreviewPath } from '../model/reference-preview.ts'
 import type { useRootFileActions } from './root-file-actions.ts'
 
 type FileActions = ReturnType<typeof useRootFileActions>
@@ -28,7 +29,7 @@ export function RootTreeCreateDialog({ actions }: { actions: FileActions }) {
 }
 
 export function RootFileDialogs({ actions, ctx, fileSession, files, editorHandleRef,
-  path, chapterFiles, pinnedPath, setPinnedPath, exportDocuments, openDocument }: {
+  path, chapterFiles, pinnedPath, setPinnedPath, exportDocuments, openDocument, openReferencePreview }: {
   actions: FileActions
   ctx: ShellContext
   fileSession: SessionFace
@@ -40,6 +41,7 @@ export function RootFileDialogs({ actions, ctx, fileSession, files, editorHandle
   setPinnedPath(path: string | null): void
   exportDocuments(directory?: string): Promise<void>
   openDocument(path: string): void
+  openReferencePreview?(path: string): void
 }) {
   const {
     fileMenu, setFileMenu, chapterOps, setChapterOps, clipboard, deleteTarget, renameTarget,
@@ -69,7 +71,11 @@ export function RootFileDialogs({ actions, ctx, fileSession, files, editorHandle
     }))}
     onExportDirectory={() => { void exportDocuments(fileMenu.kind === 'directory' ? fileMenu.path : undefined) }}
     onOpen={() => { openDocument(fileMenu.path); setFileMenu(null) }}
-    onPreview={() => { void openImagePreview(fileMenu.path); setFileMenu(null) }}
+    onPreview={() => {
+      if (isReferencePreviewPath(fileMenu.path) && openReferencePreview) openReferencePreview(fileMenu.path)
+      else void openImagePreview(fileMenu.path)
+      setFileMenu(null)
+    }}
     onCopy={() => setClipboardFromMenu('copy', fileMenu.kind, fileMenu.path)}
     onCut={() => setClipboardFromMenu('cut', fileMenu.kind, fileMenu.path)}
     onPaste={() => void pasteFromMenu()}

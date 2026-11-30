@@ -57,6 +57,7 @@ type FilesRailProps = {
   menuTargetPath?: string
   onOpen(path: string): void
   onPreviewImage(path: string): void
+  onOpenReference?(path: string): void
   onFileMenu(kind: FileMenuKind, path: string, position: { x: number; y: number }, trigger?: HTMLElement | null): void
   onCreateFile(directory: string): void
   onCreateFolder(directory: string): void
@@ -158,6 +159,7 @@ export const FilesRail = memo(function FilesRail(props: FilesRailProps) {
             menuTargetPath={props.menuTargetPath}
             onOpen={props.onOpen}
             onPreviewImage={props.onPreviewImage}
+            onOpenReference={props.onOpenReference}
             onFileMenu={props.onFileMenu}
             onCreateFile={props.onCreateFile}
             onCreateFolder={props.onCreateFolder}
