@@ -47,7 +47,7 @@ export function messageQuoteRanges(text: string): readonly MessageQuoteRange[] {
 function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   let i = 0
-  let open: { start: number; marker: string; length: number } | null = null
+  let open: { start: number; marker: string; length: number; closeIndent: number } | null = null
   while (i < text.length) {
     const lineStart = i
     let contentEnd = i
@@ -59,7 +59,7 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
     if (next < text.length && text[next] === '\n') next++
     const line = text.slice(lineStart, contentEnd)
     if (open) {
-      if (isClosingFence(line, open.marker, open.length)) {
+      if (isClosingFence(line, open.marker, open.length, open.closeIndent)) {
         ranges.push({ start: open.start, end: next })
         open = null
       }
@@ -74,9 +74,35 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   return ranges
 }
 
-function openingFence(line: string): { marker: string; length: number } | null {
+/** End of a CommonMark list marker (`- `, `1. `, …), or -1. */
+function listItemMarkerEnd(line: string): number {
   let i = 0
   while (i < 3 && i < line.length && line[i] === ' ') i++
+  if (i >= line.length) return -1
+  const ch = line[i]
+  if (ch === '-' || ch === '*' || ch === '+') {
+    const after = i + 1
+    if (after < line.length && (line[after] === ' ' || line[after] === '\t')) return after + 1
+    return -1
+  }
+  const digitsStart = i
+  while (i < line.length && i - digitsStart < 9 && line[i]! >= '0' && line[i]! <= '9') i++
+  if (i === digitsStart) return -1
+  if (line[i] !== '.' && line[i] !== ')') return -1
+  const after = i + 1
+  if (after < line.length && (line[after] === ' ' || line[after] === '\t')) return after + 1
+  return -1
+}
+
+function openingFence(line: string): { marker: string; length: number; closeIndent: number } | null {
+  const listEnd = listItemMarkerEnd(line)
+  const from = listEnd >= 0 ? listEnd : 0
+  let i = from
+  let indent = 0
+  while (indent < 3 && i < line.length && line[i] === ' ') {
+    indent++
+    i++
+  }
   const marker = line[i]
   if (marker !== '`' && marker !== '~') return null
   let length = 0
@@ -86,12 +112,12 @@ function openingFence(line: string): { marker: string; length: number } | null {
   }
   if (length < 3) return null
   if (marker === '`' && line.slice(i).includes('`')) return null
-  return { marker, length }
+  return { marker, length, closeIndent: from + 3 }
 }
 
-function isClosingFence(line: string, marker: string, minLength: number): boolean {
+function isClosingFence(line: string, marker: string, minLength: number, maxIndent: number): boolean {
   let i = 0
-  while (i < 3 && i < line.length && line[i] === ' ') i++
+  while (i < maxIndent && i < line.length && line[i] === ' ') i++
   let length = 0
   while (i < line.length && line[i] === marker) {
     length++

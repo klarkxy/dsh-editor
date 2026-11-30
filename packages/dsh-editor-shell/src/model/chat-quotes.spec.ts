@@ -118,6 +118,15 @@ describe('parseQuotedUserText', () => {
     expect(ranges).toHaveLength(1)
     expect(text.slice(ranges[0]!.start, ranges[0]!.end)).toBe('> 有效引用')
   })
+
+  it('still quotes after a fenced block nested in a list item', () => {
+    const text = '- ```text\n  示例\n  ```\n\n> 这一句需要修改'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 这一句需要修改'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- ```text\n  示例\n  ```' },
+      { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
+    ])
+  })
 })
 
 describe('formatQuoteMarkdown and prependQuoteToDraft', () => {
