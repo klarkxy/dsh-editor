@@ -127,6 +127,15 @@ describe('parseQuotedUserText', () => {
       { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
     ])
   })
+
+  it('does not open a fence from a non-1 ordered marker that cannot interrupt a paragraph', () => {
+    const text = '版本如下\n2. ```text\n\n> 这一句需要修改'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 这一句需要修改'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '版本如下\n2. ```text' },
+      { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
+    ])
+  })
 })
 
 describe('formatQuoteMarkdown and prependQuoteToDraft', () => {

@@ -44,10 +44,18 @@ export function messageQuoteRanges(text: string): readonly MessageQuoteRange[] {
  * CommonMark fenced code blocks (` ``` ` / `~~~`, 0–3 space indent).
  * Unclosed fences run through the end of the string.
  */
+function isBlankLine(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] !== ' ' && line[i] !== '\t') return false
+  }
+  return true
+}
+
 function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   let i = 0
   let open: { start: number; marker: string; length: number; closeIndent: number } | null = null
+  let inParagraph = false
   while (i < text.length) {
     const lineStart = i
     let contentEnd = i
@@ -62,10 +70,20 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
       if (isClosingFence(line, open.marker, open.length, open.closeIndent)) {
         ranges.push({ start: open.start, end: next })
         open = null
+        inParagraph = false
       }
     } else {
-      const fence = openingFence(line)
-      if (fence) open = { start: lineStart, ...fence }
+      const fence = openingFence(line, inParagraph)
+      if (fence) {
+        open = { start: lineStart, ...fence }
+        inParagraph = false
+      } else if (isBlankLine(line)) {
+        inParagraph = false
+      } else {
+        const prefix = listItemPrefix(line)
+        const listInterrupts = prefix !== null && !(inParagraph && prefix.ordered && prefix.start !== 1)
+        inParagraph = !listInterrupts
+      }
     }
     if (next === i) break
     i = next
@@ -74,29 +92,37 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   return ranges
 }
 
-/** End of a CommonMark list marker (`- `, `1. `, …), or -1. */
-function listItemMarkerEnd(line: string): number {
+/** CommonMark list marker at 0–3 indent, or null. Ordered markers carry their start number. */
+function listItemPrefix(line: string): { end: number; ordered: boolean; start: number } | null {
   let i = 0
   while (i < 3 && i < line.length && line[i] === ' ') i++
-  if (i >= line.length) return -1
+  if (i >= line.length) return null
   const ch = line[i]
   if (ch === '-' || ch === '*' || ch === '+') {
     const after = i + 1
-    if (after < line.length && (line[after] === ' ' || line[after] === '\t')) return after + 1
-    return -1
+    if (after < line.length && (line[after] === ' ' || line[after] === '\t')) {
+      return { end: after + 1, ordered: false, start: 0 }
+    }
+    return null
   }
   const digitsStart = i
   while (i < line.length && i - digitsStart < 9 && line[i]! >= '0' && line[i]! <= '9') i++
-  if (i === digitsStart) return -1
-  if (line[i] !== '.' && line[i] !== ')') return -1
+  if (i === digitsStart) return null
+  if (line[i] !== '.' && line[i] !== ')') return null
   const after = i + 1
-  if (after < line.length && (line[after] === ' ' || line[after] === '\t')) return after + 1
-  return -1
+  if (after < line.length && (line[after] === ' ' || line[after] === '\t')) {
+    return { end: after + 1, ordered: true, start: Number(line.slice(digitsStart, i)) }
+  }
+  return null
 }
 
-function openingFence(line: string): { marker: string; length: number; closeIndent: number } | null {
-  const listEnd = listItemMarkerEnd(line)
-  const from = listEnd >= 0 ? listEnd : 0
+function openingFence(
+  line: string,
+  inParagraph: boolean,
+): { marker: string; length: number; closeIndent: number } | null {
+  const prefix = listItemPrefix(line)
+  if (prefix && inParagraph && prefix.ordered && prefix.start !== 1) return null
+  const from = prefix ? prefix.end : 0
   let i = from
   let indent = 0
   while (indent < 3 && i < line.length && line[i] === ' ') {
