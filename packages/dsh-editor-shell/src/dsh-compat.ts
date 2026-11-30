@@ -298,13 +298,56 @@ export type EditorRemote = {
     /** Streams `{type, state}` events: the full state once, then every change; ends/errors on carrier loss. */
     watch(signal?: AbortSignal): AsyncIterable<AccountUpdate> & { dispose(): void }
   }
+  /* DeepSeek chat export importer limits; absent when the host does not load it. */
+  deepseekChatImport?: {
+    limits(signal?: AbortSignal): Promise<RpcResult<DeepseekChatImportLimits>>
+  }
 }
+
+export type DeepseekChatImportFailureReason =
+  | 'too-large'
+  | 'unreadable-archive'
+  | 'missing-manifest'
+  | 'missing-index'
+  | 'unsupported-version'
+  | 'no-conversations'
+  | 'workspace-not-found'
+  | 'busy'
+
+export type DeepseekChatImportSkip = {
+  conversationId: string
+  title: string | null
+  reason: string
+}
+
+export type DeepseekChatImportResult = {
+  workspaceId: string
+  workspacePath: string
+  sessionIds: string[]
+  conversationCount: number
+  omittedByLimit: number
+  skipped: DeepseekChatImportSkip[]
+}
+
+export type DeepseekChatImportLimits = {
+  maxUploadBytes: number
+  maxArchiveBytes?: number
+}
+
+export type DeepseekChatImportResponse =
+  | { ok: true; value: DeepseekChatImportResult }
+  | { ok: false; error: { reason: DeepseekChatImportFailureReason; message: string } }
+
+export type DeepseekChatImportLine =
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'outcome'; outcome: DeepseekChatImportResponse }
 
 export type EditorSessions = {
   list: ObservableSource<SessionListState>
   create(opts?: { workspaceId?: WorkspaceId; cwd?: string }): Promise<SessionId>
   retain(id: SessionId, options: { source: 'workspaceOperation' | 'mainView'; signal?: AbortSignal }): EditorSessionReference
   binding(id: SessionId): { session: SessionFace } | undefined
+  refresh?(): Promise<void>
 }
 
 export type EditorSessionReference = {

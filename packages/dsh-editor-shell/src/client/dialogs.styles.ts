@@ -53,6 +53,26 @@ defineStyles('dsh.surfaces', 'dsh-dialogs', `
 /* 导入进度行（import-dialog.tsx）。 */
 .radix-themes .import-working { display: flex; align-items: center; gap: var(--dsh-ui-space-2); margin: 0; color: var(--dsh-ui-muted); }
 
+/* 导入 DeepSeek 对话弹框（chat-import-dialog.tsx）。 */
+.radix-themes .file-dialog.chat-import-dialog { max-width: min(560px, calc(100vw - 32px)); width: min(560px, calc(100vw - 32px)); }
+.radix-themes .chat-import-picker {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--dsh-ui-space-3);
+  padding: var(--dsh-ui-space-3);
+  border: 0.5px solid var(--dsh-ui-line); border-radius: var(--dsh-ui-radius-lg);
+  background: var(--dsh-ui-surface);
+}
+.radix-themes .chat-import-picker-info { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: var(--dsh-ui-space-1); }
+.radix-themes .chat-import-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.radix-themes .chat-import-progress { display: flex; flex-direction: column; gap: var(--dsh-ui-space-2); }
+.radix-themes .chat-import-skips {
+  margin: 0; padding-inline-start: var(--dsh-ui-space-4);
+  max-height: 8rem; overflow: auto;
+  display: flex; flex-direction: column; gap: var(--dsh-ui-space-1);
+  color: var(--dsh-ui-muted); font-size: var(--dsh-ui-text-xs);
+}
+.radix-themes .chat-import-skips li { overflow-wrap: anywhere; }
+.radix-themes .chat-import-sessions { display: flex; flex-wrap: wrap; gap: var(--dsh-ui-space-2); }
+
 /* ── 历史与回滚（history-dialog.tsx；原 history-styles.ts 并入本表） ── */
 .radix-themes .file-dialog.history-dialog { max-width: min(860px, calc(100vw - 32px)); width: min(860px, calc(100vw - 32px)); }
 .radix-themes .file-dialog.history-dialog-empty { width: min(560px, calc(100vw - 32px)); }
