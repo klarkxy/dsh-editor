@@ -146,6 +146,7 @@ describe('formatting helpers', () => {
 describe('resolveRowTurnSeqs', () => {
   it('anchors the first visible row of each outline turn onto entry.seq', () => {
     const rows = [
+      { id: 'thinking:10', role: 'thinking', seq: 10 },
       { id: 'user:11', role: 'user', seq: 11 },
       { id: 'thinking:12', role: 'thinking', seq: 12 },
       { id: 'steering:13', role: 'user', seq: 13 },
@@ -159,19 +160,31 @@ describe('resolveRowTurnSeqs', () => {
     ]
     const map = resolveRowTurnSeqs(rows, outline)
     expect([...map.entries()]).toEqual([
-      ['user:11', 10],
+      ['thinking:10', 10],
+      ['user:11', 11],
       ['user:26', 25],
     ])
   })
 
-  it('anchors non-user turn rows when the opening user node was paged out or hidden', () => {
+  it('does not mark a half-truncated turn loaded when the window starts after entry.seq', () => {
     const rows = [
       { id: 'tool-result:15', role: 'tool', seq: 15 },
       { id: 'assistant:16', role: 'assistant', seq: 16 },
     ]
     const outline = [{ turn: 1, seq: 10, prompt: 'first', response: 'done' }]
+    expect([...resolveRowTurnSeqs(rows, outline).entries()]).toEqual([])
+  })
+
+  it('keeps a row inside the next turn from anchoring the previous entry', () => {
+    const rows = [
+      { id: 'assistant:25', role: 'assistant', seq: 25 },
+    ]
+    const outline = [
+      { turn: 1, seq: 10, prompt: 'first', response: 'ok' },
+      { turn: 2, seq: 25, prompt: 'second', response: 'ok' },
+    ]
     expect([...resolveRowTurnSeqs(rows, outline).entries()]).toEqual([
-      ['tool-result:15', 10],
+      ['assistant:25', 25],
     ])
   })
 

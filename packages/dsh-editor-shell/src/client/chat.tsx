@@ -208,12 +208,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const jumpFailedRef = useRef(false)
   const jumpHistoryRef = useRef('')
   const prevLoadingOlderRef = useRef(false)
+  const jumpSessionIdRef = useRef(session.sessionId)
+  const awaitingHistoryRef = useRef(false)
   const [jumpEpoch, setJumpEpoch] = useState(0)
-  useEffect(() => {
-    pendingJumpSeqRef.current = null
-    jumpFailedRef.current = false
-    prevLoadingOlderRef.current = false
-  }, [session.sessionId])
   const scrollToTurnSeq = useCallback((seq: number): boolean => {
     const container = historyRef.current
     if (!container) return false
@@ -245,6 +242,13 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     setJumpEpoch((value) => value + 1)
   }, [scrollToTurnSeq, snapshot.loadingOlder, transcript.nodes])
   useLayoutEffect(() => {
+    if (jumpSessionIdRef.current !== session.sessionId) {
+      jumpSessionIdRef.current = session.sessionId
+      pendingJumpSeqRef.current = null
+      jumpFailedRef.current = false
+      prevLoadingOlderRef.current = snapshot.loadingOlder === true
+      awaitingHistoryRef.current = false
+    }
     const targetSeq = pendingJumpSeqRef.current
     const wasLoading = prevLoadingOlderRef.current
     const nowLoading = snapshot.loadingOlder === true
@@ -253,21 +257,33 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     const targetFound = scrollToTurnSeq(targetSeq)
     if (targetFound) {
       pendingJumpSeqRef.current = null
+      awaitingHistoryRef.current = false
       return
     }
     const loadCycleEnded = wasLoading && !nowLoading
     const currentFp = historyWindowFingerprint(transcript.nodes)
+    const loadFailed = jumpFailedRef.current || (loadCycleEnded && snapshot.historyLoadStatus === 'error')
+    let historyUnchangedAfterLoad = false
+    if (awaitingHistoryRef.current) {
+      awaitingHistoryRef.current = false
+      historyUnchangedAfterLoad = !nowLoading && currentFp === jumpHistoryRef.current
+    } else if (loadCycleEnded && currentFp === jumpHistoryRef.current && !loadFailed) {
+      awaitingHistoryRef.current = true
+      queueMicrotask(() => setJumpEpoch((value) => value + 1))
+      return
+    }
     const phase = decideOutlineJump({
       pendingSeq: targetSeq,
       targetFound: false,
       hasMore: snapshot.hasMore === true,
       loadingOlder: nowLoading,
-      loadFailed: jumpFailedRef.current || (loadCycleEnded && snapshot.historyLoadStatus === 'error'),
-      historyUnchangedAfterLoad: loadCycleEnded && currentFp === jumpHistoryRef.current,
+      loadFailed,
+      historyUnchangedAfterLoad,
     })
     if (phase === 'fail') {
       pendingJumpSeqRef.current = null
       jumpFailedRef.current = false
+      awaitingHistoryRef.current = false
       setNote(t('chat.outlineJumpFailed'))
       return
     }
@@ -470,6 +486,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const partnerHeader = <PartnerHeader
     trailing={<>
       <ChatOutlineTrigger
+        key={session.sessionId}
         locale={locale}
         outline={outlineState}
         stats={statsState}

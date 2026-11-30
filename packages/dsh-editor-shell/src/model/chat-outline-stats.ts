@@ -196,21 +196,34 @@ export function resolveRowTurnSeqs(
     ? [...outline].sort((left, right) => left.seq - right.seq)
     : undefined
   const assignedOutline = new Set<number>()
+  let earliestSeq: number | undefined
+  for (const row of rows) {
+    if (typeof row.seq !== 'number' || !Number.isFinite(row.seq)) continue
+    if (earliestSeq === undefined || row.seq < earliestSeq) earliestSeq = row.seq
+  }
 
   for (const row of rows) {
     if (typeof row.seq !== 'number' || !Number.isFinite(row.seq)) continue
     if (sortedOutline) {
       let matched: TurnOutlineEntry | undefined
+      let nextEntry: TurnOutlineEntry | undefined
       for (const entry of sortedOutline) {
         if (entry.seq <= row.seq) matched = entry
-        else break
+        else {
+          nextEntry = entry
+          break
+        }
       }
       if (matched) {
-        if (!assignedOutline.has(matched.seq)) {
-          assignedOutline.add(matched.seq)
-          result.set(row.id, matched.seq)
-        } else if (row.id.startsWith('user:')) {
-          result.set(row.id, row.seq)
+        const withinTurn = nextEntry === undefined || row.seq < nextEntry.seq
+        const turnStartLoaded = earliestSeq !== undefined && earliestSeq <= matched.seq
+        if (withinTurn && turnStartLoaded) {
+          if (!assignedOutline.has(matched.seq)) {
+            assignedOutline.add(matched.seq)
+            result.set(row.id, matched.seq)
+          } else if (row.id.startsWith('user:')) {
+            result.set(row.id, row.seq)
+          }
         }
         continue
       }
