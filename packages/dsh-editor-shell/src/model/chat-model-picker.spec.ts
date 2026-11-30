@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { resetLocaleForTests, setLocale } from '../i18n/index.ts'
 import { currentModelNeedsKey, effortDisplay, effortTriggerLabel } from './chat-model-picker.ts'
+import { parseRouteKey, routeKey } from '../client/chat-model-picker.tsx'
 import type { ModelsSnapshot } from '../client/settings-models-state.ts'
 
 afterEach(() => {
@@ -60,10 +61,21 @@ describe('reasoning effort labels', () => {
     expect(effortTriggerLabel('high')).not.toBe('思考强度')
   })
 
-  it('switches effort names with the UI locale', () => {
+  it('switches effort names with the UI locale including minimal', () => {
+    expect(effortDisplay('minimal')).toBe('极简')
     setLocale('en')
     expect(effortDisplay('off')).toBe('Off')
+    expect(effortDisplay('minimal')).toBe('Minimal')
     expect(effortDisplay('xhigh')).toBe('Extra high')
     expect(effortTriggerLabel('max')).toBe('Think Max')
+  })
+})
+
+describe('chat model picker route keys', () => {
+  it('roundtrips provider and model ids containing spaces', () => {
+    const key = routeKey('my-provider', 'model with spaces')
+    expect(parseRouteKey(key)).toEqual(['my-provider', 'model with spaces'])
+    expect(parseRouteKey('')).toBeUndefined()
+    expect(parseRouteKey('missing-delimiter')).toBeUndefined()
   })
 })

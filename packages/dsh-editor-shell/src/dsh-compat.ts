@@ -141,17 +141,47 @@ export type SettingsNamespaceView = {
   revision: number
   schema?: unknown
 }
+export type LlmNativeAuth = {
+  env: string[]
+  oauth: boolean
+}
+export type LlmProviderInfo = {
+  id: string
+  provider?: string
+  name?: string
+  displayName?: string
+  active?: boolean
+  declared?: boolean
+  defaultBaseURL?: string
+  baseURLEnv?: string
+  nativeAuth?: LlmNativeAuth
+  error?: string
+  [key: string]: unknown
+}
 export type ConfigurableProviderView = {
   id?: string
   provider?: string
   name?: string
   displayName?: string
+  active?: boolean
+  declared?: boolean
+  defaultBaseURL?: string
+  baseURLEnv?: string
+  nativeAuth?: LlmNativeAuth
+  error?: string
   settingsNs: string
   settingsPath: string[]
   [key: string]: unknown
 }
-export type CredentialView = { configured: boolean; source?: string; writable?: boolean }
-export type DiscoveredModelView = { id: string; name?: string; [key: string]: unknown }
+export type CredentialView = { configured: boolean; source?: string; writable?: boolean; masked?: string }
+export type DiscoveredModelView = {
+  id: string
+  name?: string
+  contextWindow?: number
+  maxTokens?: number
+  inputModalities?: unknown
+  [key: string]: unknown
+}
 
 /* dsh-api-account-controller (0.2.1) remote `account` namespace. Optional on
    the shell's remote proxy: hosts without the account controller leave it
@@ -243,6 +273,7 @@ export type EditorRemote = {
     unset(ref: string): Promise<RpcResult<void>>
   }
   llm: {
+    listProviders?(): Promise<RpcResult<LlmProviderInfo[]>>
     listConfigurableProviders(): Promise<RpcResult<ConfigurableProviderView[]>>
     discoverModels(settingsNs: string, request: unknown, signal?: AbortSignal): Promise<RpcResult<DiscoveredModelView[]>>
   }
