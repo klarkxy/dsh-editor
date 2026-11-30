@@ -20,6 +20,7 @@ import {
   formatArchiveBytes,
   formatImportFailure,
   importDeepseekChatArchive,
+  openImportedChatSession,
   type ChatImportDeps,
   type ChatImportOutcome,
   type ChatImportProgress,
@@ -34,7 +35,8 @@ export type ChatImportDialogProps = {
   workspaceId: WorkspaceId
   workspaceTitle?: string
   returnFocusRef?: RefObject<HTMLElement | null>
-  onOpenSession?(sessionId: SessionId): void | Promise<void>
+  onOpenSession?(sessionId: SessionId): void | boolean | Promise<void | boolean>
+  importRemote?: import('./chat-import-remote.ts').DeepseekChatImportRemote
   /** Test / visual harness hooks. */
   initialLimitsBytes?: number
   initialOutcome?: ChatImportOutcome
@@ -72,6 +74,7 @@ export function ChatImportDialog({
   workspaceTitle,
   returnFocusRef,
   onOpenSession,
+  importRemote,
   initialLimitsBytes,
   initialOutcome,
   initialProgress,
@@ -111,7 +114,7 @@ export function ChatImportDialog({
     const controller = new AbortController()
     setLimitsLoading(true)
     setLimitError(null)
-    void fetchDeepseekChatImportLimits(ctx.remote, controller.signal).then((res) => {
+    void fetchDeepseekChatImportLimits(importRemote ?? ctx.remote, controller.signal).then((res) => {
       if (controller.signal.aborted) return
       if (res.ok) {
         setMaxBytes(res.maxBytes)
@@ -123,7 +126,7 @@ export function ChatImportDialog({
       if (!controller.signal.aborted) setLimitsLoading(false)
     })
     return () => { controller.abort() }
-  }, [open, ctx.remote, initialLimitsBytes, initialOutcome, initialProgress])
+  }, [open, ctx.remote, importRemote, initialLimitsBytes, initialOutcome, initialProgress])
 
   const resetForm = useCallback(() => {
     setSelectedFile(null)
@@ -179,11 +182,13 @@ export function ChatImportDialog({
     setOpeningSession(true)
     setOpenError(null)
     try {
+      let opened: void | boolean = true
       if (onOpenSession) {
-        await onOpenSession(sessionId)
-      } else if (ctx.uiWorkspace?.openSession) {
-        await ctx.uiWorkspace.openSession(sessionId)
+        opened = await onOpenSession(sessionId)
+      } else {
+        await openImportedChatSession(ctx, sessionId)
       }
+      if (opened === false) return
       resetForm()
       onOpenChange(false)
     } catch (error) {
@@ -349,7 +354,7 @@ export function ChatImportDialog({
               ) : null}
               {importedIds.length > 1 ? (
                 <div className="chat-import-sessions" aria-label={t('chatImport.importedSessions')}>
-                  {importedIds.slice(0, 5).map((id, index) => (
+                  {importedIds.map((id, index) => (
                     <Button
                       key={id}
                       type="button"
@@ -381,11 +386,12 @@ export function ChatImportControl(props: {
   ctx: Partial<ShellContext>
   workspaceId: WorkspaceId
   workspaceTitle?: string
-  onOpenSession?(sessionId: SessionId): void | Promise<void>
+  importRemote?: import('./chat-import-remote.ts').DeepseekChatImportRemote
+  onOpenSession?(sessionId: SessionId): void | boolean | Promise<void | boolean>
 }) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
-  if (!canImportDeepseekChat(props.ctx, props.workspaceId)) return null
+  if (!canImportDeepseekChat(props.ctx, props.workspaceId, props.importRemote)) return null
   return (
     <div className="chat-import-bar">
       <Button
@@ -405,6 +411,7 @@ export function ChatImportControl(props: {
         workspaceId={props.workspaceId}
         workspaceTitle={props.workspaceTitle}
         returnFocusRef={triggerRef}
+        importRemote={props.importRemote}
         onOpenSession={props.onOpenSession} />
     </div>
   )

@@ -54,7 +54,8 @@ export async function apply(ctx: Context, config: ShellFeatureConfig = {}): Prom
       else delete preferences.modelsReady
     }
   }, 'shell.writing-model-readiness')
-  if (!ctx.get('deepseekChatImport', true)) {
+  /* Host compositions load this plugin; unit tests of apply() may omit ctx.plugin. */
+  if (typeof ctx.plugin === 'function' && !ctx.get('deepseekChatImport', true)) {
     ctx.plugin(DeepseekChatImportService)
   }
   // models.dev lookups fetch lazily on first call; nothing touches the network here.

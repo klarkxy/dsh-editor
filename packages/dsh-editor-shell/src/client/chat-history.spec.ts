@@ -109,5 +109,20 @@ describe('ChatHistory boundary', () => {
     expect(control?.props.workspaceId).toBe('ws-1')
     expect(control?.props.workspaceTitle).toBe('长篇草稿')
     expect(control?.props.onOpenSession).toBe(onOpenImportedSession)
+
+    const refused = new Proxy({}, {
+      get(_target, prop) {
+        if (prop === 'deepseekChatImport') throw new Error('cannot get property "remote.deepseekChatImport" without inject')
+        return undefined
+      },
+    })
+    expect(() => elements(ChatHistory(props({
+      workspaceId: 'ws-1' as WorkspaceId,
+      ctx: { remote: refused } as ShellContext,
+    })))).not.toThrow()
+    expect(elements(ChatHistory(props({
+      workspaceId: 'ws-1' as WorkspaceId,
+      ctx: { remote: refused } as ShellContext,
+    }))).filter((element) => element.type === ChatImportControl)).toHaveLength(0)
   })
 })

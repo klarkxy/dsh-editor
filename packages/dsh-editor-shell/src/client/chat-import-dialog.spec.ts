@@ -7,6 +7,8 @@ import { UiRoot } from '../ui/index.ts'
 import { ChatImportControl, ChatImportDialog, describeImportProgress, importProgressPercent } from './chat-import-dialog.tsx'
 import { apply as applyHostShell } from '../index.ts'
 import { mountDeepseekChatImportRemote } from '../client.ts'
+import { bindDeepseekChatImportRemote, getDeepseekChatImportRemote } from './chat-import-remote.ts'
+import { canImportDeepseekChat } from '../model/chat-import.ts'
 
 describe('ChatImportDialog and plugin integration', () => {
   it('computes progress labels and percentages accurately', () => {
@@ -110,5 +112,73 @@ describe('ChatImportDialog and plugin integration', () => {
 
   it('exports ChatImportDialog component cleanly', () => {
     expect(typeof ChatImportDialog).toBe('function')
+  })
+
+  it('lists every imported session in the current summary', () => {
+    const sessionIds = ['s1', 's2', 's3', 's4', 's5', 's6']
+    const html = renderToStaticMarkup(
+      createElement(UiRoot, {
+        theme: 'light',
+        children: createElement(ChatImportDialog, {
+          open: true,
+          onOpenChange: () => {},
+          ctx: {},
+          workspaceId: 'ws-1' as WorkspaceId,
+          initialLimitsBytes: 1024,
+          initialOutcome: {
+            ok: true,
+            result: {
+              workspaceId: 'ws-1',
+              workspacePath: '/tmp',
+              sessionIds,
+              conversationCount: 6,
+              omittedByLimit: 0,
+              skipped: [],
+            },
+          },
+        }),
+      }),
+    )
+    expect(html).toContain('打开第 6 段对话')
+    expect(html).toContain('打开第 1 段对话')
+  })
+
+  it('reads remote.deepseekChatImport from a nested inject instead of the mounting fiber', async () => {
+    class Remote extends Service {
+      constructor(ctx: Context) { super(ctx, 'remote') }
+    }
+    class ImportRemote extends Service {
+      constructor(ctx: Context) { super(ctx, 'remote.deepseekChatImport') }
+      limits = async () => ({ ok: true as const, value: { maxUploadBytes: 1024 } })
+    }
+    const root = new Context()
+    new Remote(root)
+    const namespace = root.plugin({
+      name: 'import-namespace-provider',
+      apply(ctx: Context) { new ImportRemote(ctx) },
+    })
+    await namespace
+
+    let parentThrew = false
+    const parent = root.plugin({
+      name: 'shell-like-import-mount',
+      inject: ['remote'],
+      apply(ctx: Context) {
+        try {
+          void (ctx as { remote: { deepseekChatImport?: unknown } }).remote.deepseekChatImport
+        } catch {
+          parentThrew = true
+        }
+        expect(() => canImportDeepseekChat(ctx as never, 'ws-1' as WorkspaceId)).not.toThrow()
+        bindDeepseekChatImportRemote(ctx)
+      },
+    })
+    await parent
+    await vi.waitFor(() => expect(typeof getDeepseekChatImportRemote()?.limits).toBe('function'))
+    expect(parentThrew).toBe(true)
+    expect(canImportDeepseekChat({} as never, 'ws-1' as WorkspaceId, getDeepseekChatImportRemote())).toBe(true)
+    await parent.dispose()
+    expect(getDeepseekChatImportRemote()).toBeUndefined()
+    await namespace.dispose()
   })
 })

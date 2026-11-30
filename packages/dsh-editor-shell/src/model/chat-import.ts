@@ -1,4 +1,5 @@
 import JSZip from 'jszip'
+import { WORKBENCH_RPC_CHANNEL } from 'dsh-editor-workbench/contracts'
 import type {
   DeepseekChatImportFailureReason,
   DeepseekChatImportLimits,
@@ -6,10 +7,12 @@ import type {
   DeepseekChatImportResponse,
   DeepseekChatImportResult,
   EditorRemote,
+  SessionId,
   WorkspaceId,
 } from '../dsh-compat.ts'
 import { t } from '../i18n/index.ts'
-import type { ShellContext } from '../client/shared.ts'
+import { errorMessage, safeRpcCall, type ShellContext } from '../client/shared.ts'
+import type { DeepseekChatImportRemote } from '../client/chat-import-remote.ts'
 
 export type ChatImportProgress =
   | { readonly phase: 'preparing' }
@@ -65,11 +68,42 @@ const INVALID_ANSWER_MESSAGE = 'the server answered with invalid JSON'
 const MISSING_OUTCOME_MESSAGE = 'the server ended the answer without a result'
 const SUPPORTED_EXPORT_FORMAT_VERSION = 3
 
+function asImportRemote(value: unknown): DeepseekChatImportRemote | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  return typeof (value as DeepseekChatImportRemote).limits === 'function' ? value as DeepseekChatImportRemote : undefined
+}
+
+/**
+ * Read the import remote without throwing when Cordis refuses an uninjected
+ * `ctx.remote.deepseekChatImport` access.
+ */
+export function peekDeepseekChatImport(
+  ctx: Partial<ShellContext> | undefined,
+  fallback?: DeepseekChatImportRemote,
+): DeepseekChatImportRemote | undefined {
+  if (fallback && typeof fallback.limits === 'function') return fallback
+  try {
+    if (typeof ctx?.get === 'function') {
+      const fromGet = asImportRemote(ctx.get('remote.deepseekChatImport', true))
+      if (fromGet) return fromGet
+    }
+  } catch { /* get refused in this fiber */ }
+  try {
+    return asImportRemote(ctx?.remote?.deepseekChatImport)
+  } catch {
+    /* Cordis: registered namespace is not on this fiber's inject list. */
+    return undefined
+  }
+}
+
 /** Check whether DeepSeek chat import can run for the active workspace and remote. */
-export function canImportDeepseekChat(ctx: Partial<ShellContext> | undefined, workspaceId?: WorkspaceId): boolean {
+export function canImportDeepseekChat(
+  ctx: Partial<ShellContext> | undefined,
+  workspaceId?: WorkspaceId,
+  importRemote?: DeepseekChatImportRemote,
+): boolean {
   if (!workspaceId) return false
-  const remote = ctx?.remote as EditorRemote | undefined
-  return typeof remote?.deepseekChatImport?.limits === 'function'
+  return typeof peekDeepseekChatImport(ctx, importRemote)?.limits === 'function'
 }
 
 function positiveFinite(value: unknown): number | undefined {
@@ -96,12 +130,22 @@ export function formatArchiveBytes(bytes: number): string {
   return `${rounded} ${units[unit]}`
 }
 
+function limitsFnOf(remote: EditorRemote | DeepseekChatImportRemote | undefined): DeepseekChatImportRemote['limits'] | undefined {
+  const direct = asImportRemote(remote)
+  if (direct) return direct.limits
+  try {
+    return asImportRemote((remote as EditorRemote | undefined)?.deepseekChatImport)?.limits
+  } catch {
+    return undefined
+  }
+}
+
 /** Read host import limits from `ctx.remote.deepseekChatImport.limits`. */
 export async function fetchDeepseekChatImportLimits(
-  remote: EditorRemote | undefined,
+  remote: EditorRemote | DeepseekChatImportRemote | undefined,
   signal?: AbortSignal,
 ): Promise<{ readonly ok: true; readonly limits: DeepseekChatImportLimits; readonly maxBytes: number } | { readonly ok: false; readonly code: ChatImportFailureCode; readonly message?: string }> {
-  const limitsFn = remote?.deepseekChatImport?.limits
+  const limitsFn = limitsFnOf(remote)
   if (typeof limitsFn !== 'function') {
     return { ok: false, code: 'remote-unavailable' }
   }
@@ -147,7 +191,12 @@ function validTimestamp(value: unknown, fallback: string): string | undefined {
   return Number.isFinite(Date.parse(value)) ? value : undefined
 }
 
-function normalizeMessage(raw: unknown, index: number, fallbackTime: string): NormalizedSession['messages'][number] | undefined {
+function normalizeMessage(
+  raw: unknown,
+  index: number,
+  fallbackTime: string,
+  previousId: number | null,
+): NormalizedSession['messages'][number] | undefined {
   if (!isRecord(raw)) return undefined
   const roleUpper = typeof raw.role === 'string' ? raw.role.toUpperCase() : ''
   if (roleUpper !== 'USER' && roleUpper !== 'ASSISTANT') return undefined
@@ -167,7 +216,7 @@ function normalizeMessage(raw: unknown, index: number, fallbackTime: string): No
     ? null
     : (typeof raw.parent_id === 'number' && Number.isInteger(raw.parent_id) && raw.parent_id >= 0
         ? raw.parent_id
-        : (index === 0 ? null : index))
+        : previousId)
   const status = typeof raw.status === 'string' && raw.status.length > 0 ? raw.status : 'FINISHED'
   return { id, parent_id: parentId, role: roleUpper, status, inserted_at: insertedAt, fragments }
 }
@@ -180,10 +229,12 @@ function normalizeConversation(raw: unknown, index: number): NormalizedSession |
   const updatedAt = validTimestamp(raw.updated_at, insertedAt)
   if (!updatedAt) return undefined
   const messages: NormalizedSession['messages'] = []
+  let previousId: number | null = null
   for (let i = 0; i < raw.messages.length; i += 1) {
-    const msg = normalizeMessage(raw.messages[i], i, insertedAt)
+    const msg = normalizeMessage(raw.messages[i], i, insertedAt, previousId)
     if (!msg) return undefined
     messages.push(msg)
+    previousId = msg.id
   }
   const id = typeof raw.id === 'string' && raw.id.trim().length > 0 ? raw.id.trim() : `imported-${index + 1}`
   const title = raw.title === null || raw.title === undefined
@@ -200,6 +251,21 @@ function normalizeConversation(raw: unknown, index: number): NormalizedSession |
     updated_at: updatedAt,
     messages,
   }
+}
+
+/** One ZIP path segment for `chat_sessions/{id}.json`; unique within the archive. */
+export function archiveSessionId(raw: string, used: Set<string>): string {
+  const last = raw.split(/[/\\]/).filter((part) => part !== '' && part !== '.' && part !== '..').pop() ?? ''
+  const cleaned = last.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^\.+/, '').slice(0, 120)
+  const base = cleaned.length > 0 ? cleaned : 'imported'
+  let id = base
+  let n = 2
+  while (used.has(id)) {
+    id = `${base}-${n}`
+    n += 1
+  }
+  used.add(id)
+  return id
 }
 
 /** Convert supported DeepSeek JSON export shapes into an in-memory v3 export `.zip` archive. */
@@ -244,6 +310,11 @@ export async function buildDeepseekZipFromJson(parsed: unknown): Promise<{ reado
     }
   } else {
     return { ok: false, code: 'unsupported-json' }
+  }
+
+  const usedIds = new Set<string>()
+  for (const session of sessions) {
+    session.id = archiveSessionId(session.id, usedIds)
   }
 
   const zip = new JSZip()
@@ -541,8 +612,7 @@ export async function importDeepseekChatArchive(
   deps?: ChatImportDeps,
 ): Promise<ChatImportOutcome> {
   if (signal?.aborted) return { ok: false, code: 'aborted' }
-  const remote = ctx.remote as EditorRemote | undefined
-  const limitCheck = await fetchDeepseekChatImportLimits(remote, signal)
+  const limitCheck = await fetchDeepseekChatImportLimits(peekDeepseekChatImport(ctx) ?? ctx.remote, signal)
   if (!limitCheck.ok) return limitCheck
 
   onProgress({ phase: 'preparing' })
@@ -566,6 +636,27 @@ export async function importDeepseekChatArchive(
   } finally {
     await ctx.sessions?.refresh?.()?.catch(() => {})
   }
+}
+
+/**
+ * Make an imported conversation the work's current companion segment, then
+ * switch the visible chat to it. Does not confirm unsaved drafts; the Shell
+ * wraps this with `canLeaveAssistantDraft`.
+ */
+export async function openImportedChatSession(
+  ctx: Partial<ShellContext>,
+  sessionId: SessionId,
+): Promise<void> {
+  const rpc = ctx.connection?.rpc
+  if (rpc) {
+    const attached = await safeRpcCall(() => rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.attach', {
+      sessionId,
+      reason: 'first',
+    }))
+    if (!attached.ok) throw new Error(errorMessage(attached))
+  }
+  if (!ctx.uiWorkspace?.openSession) throw new Error('session switcher is unavailable')
+  await ctx.uiWorkspace.openSession(sessionId)
 }
 
 /** Map a structured import failure code to a localized message. */

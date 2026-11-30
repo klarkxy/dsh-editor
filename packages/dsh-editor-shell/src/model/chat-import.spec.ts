@@ -3,14 +3,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { EditorRemote, WorkspaceId } from '../dsh-compat.ts'
 import type { ShellContext } from '../client/shared.ts'
 import {
+  archiveSessionId,
   buildArchiveUploadUrl,
+  buildDeepseekZipFromJson,
   canImportDeepseekChat,
   createNdjsonAnswerCollector,
   fetchDeepseekChatImportLimits,
   formatArchiveBytes,
   formatImportFailure,
   importDeepseekChatArchive,
+  openImportedChatSession,
   parseDeepseekChatImportLine,
+  peekDeepseekChatImport,
   prepareDeepseekChatArchive,
   resolveMaxArchiveBytes,
   uploadDeepseekChatArchive,
@@ -30,6 +34,17 @@ describe('DeepSeek chat import model helpers', () => {
     expect(canImportDeepseekChat({
       remote: { deepseekChatImport: { limits: vi.fn() } } as unknown as EditorRemote,
     }, 'ws-1' as WorkspaceId)).toBe(true)
+    const refused = new Proxy({}, {
+      get(_target, prop) {
+        if (prop === 'deepseekChatImport') throw new Error('cannot get property "remote.deepseekChatImport" without inject')
+        return undefined
+      },
+    })
+    expect(() => canImportDeepseekChat({ remote: refused } as never, 'ws-1' as WorkspaceId)).not.toThrow()
+    expect(canImportDeepseekChat({ remote: refused } as never, 'ws-1' as WorkspaceId)).toBe(false)
+    expect(peekDeepseekChatImport({ remote: refused } as never)).toBeUndefined()
+    const passed = { limits: vi.fn() }
+    expect(canImportDeepseekChat({ remote: refused } as never, 'ws-1' as WorkspaceId, passed)).toBe(true)
   })
 
   it('resolves max archive byte limits and formats sizes', () => {
@@ -92,6 +107,55 @@ describe('DeepSeek chat import model helpers', () => {
     expect(index[0].id).toBe('conv-1')
     expect(conv.title).toBe('第一章大纲讨论')
     expect(conv.messages).toHaveLength(2)
+  })
+
+  it('links omitted parent_id to the previous message id, not the array index', async () => {
+    const packed = await buildDeepseekZipFromJson({
+      id: 'sparse',
+      inserted_at: '2026-01-01T00:00:00Z',
+      messages: [
+        { id: 10, role: 'USER', inserted_at: '2026-01-01T00:00:01Z', content: '问' },
+        { id: 20, role: 'ASSISTANT', inserted_at: '2026-01-01T00:00:02Z', content: '答' },
+      ],
+    })
+    expect(packed.ok).toBe(true)
+    if (!packed.ok) return
+    const zip = await JSZip.loadAsync(packed.bytes)
+    const conv = JSON.parse(await zip.file('chat_sessions/sparse.json')!.async('string'))
+    expect(conv.messages[0]).toMatchObject({ id: 10, parent_id: null })
+    expect(conv.messages[1]).toMatchObject({ id: 20, parent_id: 10 })
+  })
+
+  it('keeps JSON conversation files on a single unique path segment', async () => {
+    const used = new Set<string>()
+    expect(archiveSessionId('../etc/passwd', used)).toBe('passwd')
+    expect(archiveSessionId('foo/bar', used)).toBe('bar')
+    expect(archiveSessionId('bar', used)).toBe('bar-2')
+    expect(archiveSessionId('..', used)).toBe('imported')
+
+    const packed = await buildDeepseekZipFromJson([
+      { id: '../etc/passwd', inserted_at: '2026-01-01T00:00:00Z', messages: [{ role: 'USER', content: 'a', inserted_at: '2026-01-01T00:00:01Z' }] },
+      { id: '../etc/passwd', inserted_at: '2026-01-01T00:00:00Z', messages: [{ role: 'USER', content: 'b', inserted_at: '2026-01-01T00:00:01Z' }] },
+    ])
+    expect(packed.ok).toBe(true)
+    if (!packed.ok) return
+    const zip = await JSZip.loadAsync(packed.bytes)
+    expect(zip.file('chat_sessions/passwd.json')).toBeTruthy()
+    expect(zip.file('chat_sessions/passwd-2.json')).toBeTruthy()
+    expect(zip.file('chat_session_index.json')).toBeTruthy()
+    const index = JSON.parse(await zip.file('chat_session_index.json')!.async('string'))
+    expect(index.map((row: { id: string }) => row.id)).toEqual(['passwd', 'passwd-2'])
+  })
+
+  it('attaches an imported session as the current companion before opening it', async () => {
+    const call = vi.fn(async () => ({ ok: true as const, value: {} }))
+    const openSession = vi.fn(async () => {})
+    await openImportedChatSession({
+      connection: { rpc: { call } },
+      uiWorkspace: { openSession },
+    } as never, 'imported-1')
+    expect(call).toHaveBeenCalledWith(expect.any(String), 'bot.attach', { sessionId: 'imported-1', reason: 'first' })
+    expect(openSession).toHaveBeenCalledWith('imported-1')
   })
 
   it('collects streamed NDJSON progress and final outcome cleanly', () => {
