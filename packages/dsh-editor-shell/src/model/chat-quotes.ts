@@ -45,6 +45,8 @@ export function messageQuoteRanges(text: string): readonly MessageQuoteRange[] {
  * Unclosed fences run through the end of the containing list item, or the
  * string if the fence is not inside a list.
  */
+const TAB_SIZE = 4
+
 function isBlankLine(line: string): boolean {
   for (let i = 0; i < line.length; i++) {
     if (line[i] !== ' ' && line[i] !== '\t') return false
@@ -52,22 +54,69 @@ function isBlankLine(line: string): boolean {
   return true
 }
 
-function leadingSpaces(line: string): number {
-  let i = 0
-  while (i < line.length && line[i] === ' ') i++
-  return i
+function advanceColumn(column: number, ch: string): number {
+  return ch === '\t' ? column + (TAB_SIZE - (column % TAB_SIZE)) : column + 1
+}
+
+function columnAt(line: string, endIndex: number): number {
+  let column = 0
+  for (let i = 0; i < endIndex; i++) column = advanceColumn(column, line[i]!)
+  return column
+}
+
+/** Walk until `targetColumn`, allowing a tab to overshoot the stop. */
+function skipColumns(line: string, targetColumn: number): { index: number; column: number } {
+  let index = 0
+  let column = 0
+  while (index < line.length && column < targetColumn) {
+    column = advanceColumn(column, line[index]!)
+    index++
+  }
+  return { index, column }
+}
+
+/** Leading whitespace as CommonMark columns (tab stops of 4). */
+function leadingIndent(line: string): { column: number; index: number } {
+  let column = 0
+  let index = 0
+  while (index < line.length) {
+    const ch = line[index]
+    if (ch !== ' ' && ch !== '\t') break
+    column = advanceColumn(column, ch)
+    index++
+  }
+  return { column, index }
+}
+
+/** Consume 0–3 columns of indent relative to `fromColumn`. */
+function skipRelativeIndent(line: string, fromColumn: number): { index: number; column: number; indent: number } | null {
+  const skipped = skipColumns(line, fromColumn)
+  if (skipped.column < fromColumn) return null
+  let { index, column } = skipped
+  let indent = column - fromColumn
+  while (index < line.length && indent < 4) {
+    const ch = line[index]!
+    if (ch !== ' ' && ch !== '\t') break
+    const next = advanceColumn(column, ch)
+    if (next - fromColumn > 3) break
+    index++
+    column = next
+    indent = column - fromColumn
+  }
+  if (indent > 3) return null
+  return { index, column, indent }
 }
 
 /** Blank lines and lines indented to the list item's content column stay in the item. */
-function continuesListItem(line: string, contentIndent: number): boolean {
-  return isBlankLine(line) || leadingSpaces(line) >= contentIndent
+function continuesListItem(line: string, contentColumn: number): boolean {
+  return isBlankLine(line) || leadingIndent(line).column >= contentColumn
 }
 
 /** CommonMark ATX heading: 0–3 indent, 1–6 `#`, then space/tab or end of line. */
-function isAtxHeading(line: string): boolean {
-  let i = 0
-  while (i < 3 && i < line.length && line[i] === ' ') i++
-  if (i >= line.length || line[i] !== '#') return false
+function isAtxHeading(line: string, fromColumn = 0): boolean {
+  const pos = skipRelativeIndent(line, fromColumn)
+  if (!pos || pos.index >= line.length || line[pos.index] !== '#') return false
+  let i = pos.index
   let hashes = 0
   while (hashes < 6 && i < line.length && line[i] === '#') {
     hashes++
@@ -77,6 +126,27 @@ function isAtxHeading(line: string): boolean {
   return i === line.length || line[i] === ' ' || line[i] === '\t'
 }
 
+/** CommonMark thematic break relative to the containing block. */
+function isThematicBreak(line: string, fromColumn = 0): boolean {
+  const pos = skipRelativeIndent(line, fromColumn)
+  if (!pos || pos.index >= line.length) return false
+  const ch = line[pos.index]!
+  if (ch !== '-' && ch !== '_' && ch !== '*') return false
+  let i = pos.index
+  let count = 0
+  while (i < line.length) {
+    if (line[i] === ch) {
+      count++
+      i++
+    } else if (line[i] === ' ' || line[i] === '\t') {
+      i++
+    } else {
+      return false
+    }
+  }
+  return count >= 3
+}
+
 function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   let i = 0
@@ -84,12 +154,11 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
     start: number
     marker: string
     length: number
-    closeIndent: number
-    listContentIndent: number | null
+    closeMaxColumn: number
+    listContentColumn: number | null
   } | null = null
   let inParagraph = false
-  let listOpen = false
-  let listContentIndent = 0
+  const lists: { contentColumn: number }[] = []
   while (i < text.length) {
     const lineStart = i
     let contentEnd = i
@@ -100,61 +169,45 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
     if (next < text.length && text[next] === '\r') next++
     if (next < text.length && text[next] === '\n') next++
     const line = text.slice(lineStart, contentEnd)
-    let consumeAsFence = open !== null
-    if (
-      consumeAsFence
-      && open
-      && open.listContentIndent !== null
-      && !continuesListItem(line, open.listContentIndent)
-    ) {
-      ranges.push({ start: open.start, end: lineStart })
-      open = null
-      inParagraph = false
-      listOpen = false
-      consumeAsFence = false
-    }
-    if (consumeAsFence && open) {
-      if (isClosingFence(line, open.marker, open.length, open.closeIndent)) {
+    let consumed = false
+    if (open) {
+      if (open.listContentColumn !== null && !continuesListItem(line, open.listContentColumn)) {
+        ranges.push({ start: open.start, end: lineStart })
+        open = null
+        inParagraph = false
+      } else if (isClosingFence(line, open.marker, open.length, open.closeMaxColumn)) {
         ranges.push({ start: open.start, end: next })
         open = null
         inParagraph = false
+        consumed = true
+      } else {
+        consumed = true
       }
-    } else {
-      if (listOpen && !continuesListItem(line, listContentIndent)) {
-        listOpen = false
+    }
+    if (!consumed) {
+      while (lists.length > 0 && !continuesListItem(line, lists[lists.length - 1]!.contentColumn)) {
+        lists.pop()
         inParagraph = false
       }
-      const fence = openingFence(line, inParagraph)
+      const containerColumn = lists.at(-1)?.contentColumn ?? 0
+      const prefix = listItemPrefix(line, containerColumn)
+      const canOpenList = prefix !== null && !(inParagraph && prefix.ordered && prefix.start !== 1)
+      if (canOpenList && prefix) lists.push({ contentColumn: prefix.contentColumn })
+      const fromColumn = lists.at(-1)?.contentColumn ?? 0
+      const fence = openingFence(line, fromColumn)
       if (fence) {
-        const prefix = listItemPrefix(line)
-        if (prefix) {
-          listOpen = true
-          listContentIndent = prefix.end
-        }
         open = {
           start: lineStart,
           ...fence,
-          listContentIndent: listOpen ? listContentIndent : null,
+          listContentColumn: lists.length > 0 ? lists[lists.length - 1]!.contentColumn : null,
         }
         inParagraph = false
       } else if (isBlankLine(line)) {
         inParagraph = false
+      } else if (isAtxHeading(line, containerColumn)) {
+        inParagraph = false
       } else {
-        const prefix = listItemPrefix(line)
-        const listInterrupts: boolean = prefix !== null && !(inParagraph && prefix.ordered && prefix.start !== 1)
-        if (listInterrupts && prefix) {
-          listOpen = true
-          listContentIndent = prefix.end
-          inParagraph = true
-        } else if (isAtxHeading(line)) {
-          inParagraph = false
-          if (leadingSpaces(line) < listContentIndent) listOpen = false
-        } else if (listOpen && leadingSpaces(line) >= listContentIndent) {
-          inParagraph = true
-        } else {
-          inParagraph = true
-          listOpen = false
-        }
+        inParagraph = true
       }
     }
     if (next === i) break
@@ -164,45 +217,60 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   return ranges
 }
 
-/** CommonMark list marker at 0–3 indent, or null. Ordered markers carry their start number. */
-function listItemPrefix(line: string): { end: number; ordered: boolean; start: number } | null {
-  let i = 0
-  while (i < 3 && i < line.length && line[i] === ' ') i++
-  if (i >= line.length) return null
-  const ch = line[i]
+/**
+ * CommonMark list marker at 0–3 indent relative to `fromColumn`, or null.
+ * Padding follows the 1–4 space (tab-stop) rule; thematic breaks are not lists.
+ */
+function listItemPrefix(
+  line: string,
+  fromColumn = 0,
+): { contentColumn: number; ordered: boolean; start: number } | null {
+  if (isThematicBreak(line, fromColumn)) return null
+  const pos = skipRelativeIndent(line, fromColumn)
+  if (!pos || pos.index >= line.length) return null
+  let i = pos.index
+  const ch = line[i]!
+  let markerEnd = i
+  let ordered = false
+  let start = 0
   if (ch === '-' || ch === '*' || ch === '+') {
-    const after = i + 1
-    if (after < line.length && (line[after] === ' ' || line[after] === '\t')) {
-      return { end: after + 1, ordered: false, start: 0 }
+    markerEnd = i + 1
+  } else {
+    const digitsStart = i
+    while (markerEnd < line.length && markerEnd - digitsStart < 9 && line[markerEnd]! >= '0' && line[markerEnd]! <= '9') {
+      markerEnd++
     }
-    return null
+    if (markerEnd === digitsStart) return null
+    if (line[markerEnd] !== '.' && line[markerEnd] !== ')') return null
+    ordered = true
+    start = Number(line.slice(digitsStart, markerEnd))
+    markerEnd++
   }
-  const digitsStart = i
-  while (i < line.length && i - digitsStart < 9 && line[i]! >= '0' && line[i]! <= '9') i++
-  if (i === digitsStart) return null
-  if (line[i] !== '.' && line[i] !== ')') return null
-  const after = i + 1
-  if (after < line.length && (line[after] === ' ' || line[after] === '\t')) {
-    return { end: after + 1, ordered: true, start: Number(line.slice(digitsStart, i)) }
+  if (markerEnd >= line.length) return null
+  if (line[markerEnd] !== ' ' && line[markerEnd] !== '\t') return null
+  const markerColumn = columnAt(line, markerEnd)
+  let padIndex = markerEnd
+  let padColumn = markerColumn
+  while (padIndex < line.length) {
+    const pad = line[padIndex]!
+    if (pad !== ' ' && pad !== '\t') break
+    padColumn = advanceColumn(padColumn, pad)
+    padIndex++
   }
-  return null
+  const spacesAfterMarker = padColumn - markerColumn
+  const padding = padIndex >= line.length || spacesAfterMarker >= 5 ? 1 : spacesAfterMarker
+  return { contentColumn: markerColumn + padding, ordered, start }
 }
 
 function openingFence(
   line: string,
-  inParagraph: boolean,
-): { marker: string; length: number; closeIndent: number } | null {
-  const prefix = listItemPrefix(line)
-  if (prefix && inParagraph && prefix.ordered && prefix.start !== 1) return null
-  const from = prefix ? prefix.end : 0
-  let i = from
-  let indent = 0
-  while (indent < 3 && i < line.length && line[i] === ' ') {
-    indent++
-    i++
-  }
-  const marker = line[i]
+  fromColumn: number,
+): { marker: string; length: number; closeMaxColumn: number } | null {
+  const pos = skipRelativeIndent(line, fromColumn)
+  if (!pos || pos.index >= line.length) return null
+  const marker = line[pos.index]
   if (marker !== '`' && marker !== '~') return null
+  let i = pos.index
   let length = 0
   while (i < line.length && line[i] === marker) {
     length++
@@ -210,12 +278,20 @@ function openingFence(
   }
   if (length < 3) return null
   if (marker === '`' && line.slice(i).includes('`')) return null
-  return { marker, length, closeIndent: from + 3 }
+  return { marker, length, closeMaxColumn: fromColumn + 3 }
 }
 
-function isClosingFence(line: string, marker: string, minLength: number, maxIndent: number): boolean {
+function isClosingFence(line: string, marker: string, minLength: number, closeMaxColumn: number): boolean {
   let i = 0
-  while (i < maxIndent && i < line.length && line[i] === ' ') i++
+  let column = 0
+  while (i < line.length) {
+    const ch = line[i]!
+    if (ch !== ' ' && ch !== '\t') break
+    const next = advanceColumn(column, ch)
+    if (next > closeMaxColumn) break
+    i++
+    column = next
+  }
   let length = 0
   while (i < line.length && line[i] === marker) {
     length++

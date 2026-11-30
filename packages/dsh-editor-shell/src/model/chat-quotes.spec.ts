@@ -181,6 +181,42 @@ describe('parseQuotedUserText', () => {
       { kind: 'quote', text: '有效引用', raw: '> 有效引用' },
     ])
   })
+
+  it('uses CommonMark tab stops so tab-indented list fences keep inner > as code', () => {
+    const text = '- ~~~\n\t示例\n  > 代码原文\n  ~~~\n\n> 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- ~~~\n\t示例\n  > 代码原文\n  ~~~' },
+      { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
+    ])
+  })
+
+  it('does not treat an independent fence after a wide list marker as list content', () => {
+    const text = '-   说明\n\n  ~~~\n> 代码原文\n  ~~~\n\n> 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '-   说明\n\n  ~~~\n> 代码原文\n  ~~~' },
+      { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
+    ])
+  })
+
+  it('does not treat a thematic break as a list item that swallows a following fence', () => {
+    const text = '- - -\n\n  ~~~\n> 代码原文\n  ~~~\n\n> 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- - -\n\n  ~~~\n> 代码原文\n  ~~~' },
+      { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
+    ])
+  })
+
+  it('keeps the outer list when a nested fence dedents and still quotes after the outer fence', () => {
+    const text = '- 外层\n  - ~~~\n    内层代码\n  ~~~\n  外层代码\n\n> 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- 外层\n  - ~~~\n    内层代码\n  ~~~\n  外层代码' },
+      { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
+    ])
+  })
 })
 
 describe('formatQuoteMarkdown and prependQuoteToDraft', () => {
