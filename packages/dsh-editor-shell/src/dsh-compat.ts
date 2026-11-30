@@ -196,6 +196,61 @@ export type AccountProfileView = {
 /** `AccountDetails['profile']`: profile and balance failures resolve independently. */
 export type AccountProfileResult = { status: 'ready'; value: AccountProfileView } | { status: 'failed' }
 
+/* @deepseek-ai/dsh-mcp-manager (0.2.2-rc.5) remote `mcpManager` namespace. */
+export type McpCloseResult = {
+  closeConfirmed: boolean
+  cleanupError?: string
+}
+
+export type McpConnectionStatus =
+  | { state: 'closed'; result: McpCloseResult }
+  | { state: 'waiting-credentials'; lastError: string }
+  | { state: 'connecting'; attempt: number }
+  | { state: 'connected'; toolCount: number; connectedAt: number }
+  | {
+    state: 'reconnecting'
+    attempt: number
+    maxAttempts: number
+    nextRetryAtMs: number
+    lastError: string
+  }
+  | {
+    state: 'failed'
+    reason: 'gave-up' | 'reconnect-disabled' | 'unclosed-generation'
+    lastError?: string
+  }
+
+export type McpManagedServerStatus =
+  | McpConnectionStatus
+  | { state: 'disabled' }
+  | { state: 'failed'; reason: 'load'; lastError: string }
+  | { state: 'failed'; reason: 'cleanup'; result: McpCloseResult }
+
+export type McpManagedServerView = {
+  name: string
+  configured: boolean
+  status: McpManagedServerStatus
+}
+
+export type McpProbeStage = 'connect' | 'list'
+
+export type McpProbeSuccess = {
+  ok: true
+  serverInfo?: { name: string; version: string }
+  toolNames: string[]
+  truncated: boolean
+  durationMs: number
+}
+
+export type McpProbeFailure = {
+  ok: false
+  stage: McpProbeStage
+  message: string
+  durationMs: number
+}
+
+export type McpProbeResult = (McpProbeSuccess | McpProbeFailure) & McpCloseResult
+
 export type SettingsScopeSnapshot<T> = {
   status: 'loading' | 'ready' | 'unavailable'
   value: T | undefined
@@ -274,6 +329,14 @@ export type EditorRemote = {
     hasRunningAccountTasks(): Promise<RpcResult<boolean>>
     /** Streams `{type, state}` events: the full state once, then every change; ends/errors on carrier loss. */
     watch(signal?: AbortSignal): AsyncIterable<AccountUpdate> & { dispose(): void }
+  }
+  /* MCP server manager controller namespace; absent when the host composition
+     does not load `@deepseek-ai/dsh-mcp-manager`. */
+  mcpManager?: {
+    /** Streams the complete server list on open and after each status or entry change. */
+    watch(signal?: AbortSignal): AsyncIterable<McpManagedServerView[]> & { dispose(): void }
+    probe(name: string, signal?: AbortSignal): Promise<RpcResult<McpProbeResult>>
+    restart(name: string): Promise<RpcResult<void>>
   }
 }
 

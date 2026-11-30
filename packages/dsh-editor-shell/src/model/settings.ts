@@ -13,6 +13,7 @@ export type SettingsSectionId =
   | 'shortcuts'
   | 'plugins-installed'
   | 'plugins-discovery'
+  | 'mcp'
   | 'usage'
   | 'about'
   | 'advanced'
@@ -43,6 +44,7 @@ const APP_GROUP: readonly SettingsNavItem[] = [
 const PLUGINS_GROUP: readonly SettingsNavItem[] = [
   { id: 'plugins-installed', label: 'settings.pluginsInstalled' },
   { id: 'plugins-discovery', label: 'settings.pluginsDiscovery' },
+  { id: 'mcp', label: 'settings.mcp' },
 ]
 
 const MORE_GROUP: readonly SettingsNavItem[] = [
@@ -66,7 +68,7 @@ export function composeSettingsNavGroups(assistantEnabled: boolean): SettingsNav
 
 const FIXED_SECTION_IDS: readonly string[] = [
   'writing', 'models', 'assistant', 'appearance', 'shortcuts',
-  'plugins-installed', 'plugins-discovery',
+  'plugins-installed', 'plugins-discovery', 'mcp',
   'usage', 'about', 'advanced',
 ]
 

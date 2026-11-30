@@ -486,4 +486,43 @@ defineStyles('dsh.surfaces', 'dsh-settings-page', `
 .radix-themes .plugin-install-log { margin: 0; font-family: var(--dsh-ui-font-mono); font-size: var(--dsh-ui-text-xs); max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .radix-themes .plugin-install-builds { display: flex; flex-direction: column; gap: var(--dsh-ui-space-2); margin-top: var(--dsh-ui-space-3); }
 .radix-themes .plugin-install-builds > p { margin: 0; font-size: var(--dsh-ui-text-sm); }
+
+/* ── MCP 服务分区：平铺列表 + hairline 分隔 + 表单对话框 ── */
+.radix-themes .dsh-mcp-section { display: flex; flex-direction: column; gap: var(--dsh-ui-space-4); min-width: 0; }
+.radix-themes .dsh-mcp-toolbar { min-width: 0; }
+.radix-themes .dsh-mcp-intro { margin: 0; flex: 1 1 240px; min-width: 0; }
+.radix-themes .dsh-mcp-loading { max-width: 420px; margin-top: var(--dsh-ui-space-2); }
+.radix-themes .dsh-mcp-empty { padding-block: var(--dsh-ui-space-6); }
+.dsh-settings-page .settings-block > .dsh-mcp-list { margin-block: 0; }
+.radix-themes .dsh-mcp-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 0;
+  border-bottom: 0.5px solid var(--dsh-ui-line);
+}
+.radix-themes .dsh-mcp-row {
+  display: flex; flex-direction: column; gap: var(--dsh-ui-space-2);
+  padding: var(--dsh-ui-space-3) 0; min-width: 0;
+}
+.radix-themes .dsh-mcp-row + .dsh-mcp-row { border-top: 0.5px solid var(--dsh-ui-line); }
+.radix-themes .dsh-mcp-row__main {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--dsh-ui-space-3); min-width: 0; flex-wrap: wrap;
+}
+.radix-themes .dsh-mcp-row__info {
+  display: flex; flex-direction: column; gap: var(--dsh-ui-space-1);
+  flex: 1 1 240px; min-width: 0;
+}
+.radix-themes .dsh-mcp-row__head { min-width: 0; }
+.radix-themes .dsh-mcp-row__name { font-family: var(--dsh-ui-font-mono); overflow-wrap: anywhere; }
+.radix-themes .dsh-mcp-row__summary {
+  margin: 0; font-family: var(--dsh-ui-font-mono); overflow-wrap: anywhere; min-width: 0;
+}
+.radix-themes .dsh-mcp-row__detail { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.radix-themes .dsh-mcp-row__actions {
+  display: flex; align-items: center; gap: var(--dsh-ui-space-2); flex-wrap: wrap; flex: none;
+}
+.radix-themes .dsh-mcp-status-badge { display: inline-flex; align-items: center; gap: var(--dsh-ui-space-1); }
+.radix-themes .dsh-mcp-probe-notice { min-width: 0; }
+.radix-themes .dsh-mcp-probe-tools { font-family: var(--dsh-ui-font-mono); overflow-wrap: anywhere; }
+.radix-themes .dsh-mcp-form { display: flex; flex-direction: column; gap: var(--dsh-ui-space-3); min-width: 0; }
 `)
