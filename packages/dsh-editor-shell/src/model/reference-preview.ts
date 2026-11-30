@@ -106,14 +106,23 @@ function defaultUrlApi(): Pick<BlobUrlFactory, 'createObjectURL' | 'revokeObject
 }
 
 const PDF_MAGIC = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])
+/** PDFium accepts `%PDF-` starting anywhere in the first 1024 bytes. */
+const PDF_MAGIC_MAX_OFFSET = 1024
 
-/** True when `bytes` start with the `%PDF-` header. */
+/** True when `%PDF-` appears within the first 1024 bytes of `bytes`. */
 export function hasPdfMagic(bytes: Uint8Array): boolean {
-  if (bytes.byteLength < PDF_MAGIC.byteLength) return false
-  for (let i = 0; i < PDF_MAGIC.byteLength; i++) {
-    if (bytes[i] !== PDF_MAGIC[i]) return false
+  const lastStart = Math.min(bytes.byteLength - PDF_MAGIC.byteLength, PDF_MAGIC_MAX_OFFSET)
+  for (let start = 0; start <= lastStart; start++) {
+    let matched = true
+    for (let i = 0; i < PDF_MAGIC.byteLength; i++) {
+      if (bytes[start + i] !== PDF_MAGIC[i]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return true
   }
-  return true
+  return false
 }
 
 /** Create a Blob URL from PDF bytes, copying into an owned ArrayBuffer-backed Uint8Array. */

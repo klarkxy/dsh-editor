@@ -128,6 +128,27 @@ describe('reference preview model', () => {
     expect(url).toBe('blob:dsh-preview/1')
     expect(() => createPdfBlobUrl(new Uint8Array([0x25, 0x50, 0x44, 0x46]), PREVIEW_PDF_MIME, { createObjectURL })).toThrow(/invalid PDF/)
 
+    const leading = new Uint8Array(8 + bytes.byteLength)
+    leading.set([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07])
+    leading.set(bytes, 8)
+    expect(hasPdfMagic(leading)).toBe(true)
+    const atLimit = new Uint8Array(1024 + bytes.byteLength)
+    atLimit.set(bytes, 1024)
+    expect(hasPdfMagic(atLimit)).toBe(true)
+    const pastLimit = new Uint8Array(1025 + bytes.byteLength)
+    pastLimit.set(bytes, 1025)
+    expect(hasPdfMagic(pastLimit)).toBe(false)
+    expect(hasPdfMagic(new Uint8Array(32))).toBe(false)
+
+    const leadingCreateObjectURL = vi.fn((blob: Blob) => {
+      expect(blob.type).toBe(PREVIEW_PDF_MIME)
+      expect(blob.size).toBe(leading.byteLength)
+      return 'blob:dsh-preview/leading'
+    })
+    expect(createPdfBlobUrl(leading, PREVIEW_PDF_MIME, { createObjectURL: leadingCreateObjectURL })).toBe('blob:dsh-preview/leading')
+    expect(() => createPdfBlobUrl(pastLimit, PREVIEW_PDF_MIME, { createObjectURL })).toThrow(/invalid PDF/)
+    expect(() => createPdfBlobUrl(new Uint8Array(32), PREVIEW_PDF_MIME, { createObjectURL })).toThrow(/invalid PDF/)
+
     revokePreviewBlobUrl(url, revokeObjectURL)
     revokePreviewBlobUrl(null, revokeObjectURL)
     revokePreviewBlobUrl('', revokeObjectURL)

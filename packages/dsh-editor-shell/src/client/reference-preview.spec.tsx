@@ -282,6 +282,49 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
     expect(element.props.status).toBe('ready')
   })
 
+  it('previews PDFs whose %PDF- header sits after leading bytes', async () => {
+    const leadingPdf = new Uint8Array(13)
+    leadingPdf.set([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07])
+    leadingPdf.set([0x25, 0x50, 0x44, 0x46, 0x2d], 8)
+    const readBytes = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        absolutePath: '/work/leading.pdf',
+        version: 'v1',
+        offset: 0,
+        eof: true,
+        data: leadingPdf,
+      },
+    }))
+    const ctx = { remote: { workspaceFiles: { readBytes } } } as never
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/leading.pdf', onClose() {} }))
+    await flushAsync()
+    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/leading.pdf', onClose() {} }))
+    expect(element.props.status).toBe('ready')
+    expect(element.props.blobUrl).toBe('blob:test/1')
+    expect(createdUrls).toEqual(['blob:test/1'])
+  })
+
+  it('rejects non-PDF bytes even when the path says .pdf', async () => {
+    const readBytes = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        absolutePath: '/work/junk.pdf',
+        version: 'v1',
+        offset: 0,
+        eof: true,
+        data: new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]),
+      },
+    }))
+    const ctx = { remote: { workspaceFiles: { readBytes } } } as never
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/junk.pdf', onClose() {} }))
+    await flushAsync()
+    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/junk.pdf', onClose() {} }))
+    expect(element.props.status).toBe('error')
+    expect(element.props.errorMessage).toBe(referencePreviewErrorMessage('invalid'))
+    expect(createdUrls).toEqual([])
+  })
+
   it('surfaces unavailable service and reloads cleanly on retry', async () => {
     const ctxWithoutOffice = { remote: {} } as never
     renderHookTree(() => ReferencePreview({ ctx: ctxWithoutOffice, sessionId: 's1', path: '资料/表格.xlsx', onClose() {} }))
