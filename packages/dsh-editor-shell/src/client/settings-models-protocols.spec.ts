@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   allowsExplicitApiKey,
   BUILTIN_PROVIDER_PROTOCOLS,
+  CATALOG_PROVIDER_META,
   endpointsMatch,
   filterAddableRows,
   formatCapacity,
   GEMINI_PROTOCOL,
   GEMINI_REASONING_LEVELS,
+  HIDDEN_SETTINGS_PROVIDER_IDS,
+  isHiddenSettingsProvider,
   isSpecialAuthProvider,
   parseCapacity,
   planLiveConnectionProbe,
@@ -15,6 +18,9 @@ import {
   protocolNeedsKey,
   providerFriendlyName,
   providerPickerLabel,
+  settingsAddableRows,
+  settingsConfiguredRows,
+  settingsVisibleRows,
   sortAddableRows,
 } from './settings-models-protocols.ts'
 import type { ProviderRow } from './settings-models-store.ts'
@@ -63,7 +69,7 @@ describe('settings-models-protocols', () => {
   it('sorts popular providers ahead of cloud/OAuth providers and matches aliases like gemini', () => {
     const rows = [
       row('google-vertex', { nativeAuth: { env: [], oauth: false } }),
-      row('openai-codex', { nativeAuth: { env: [], oauth: true } }),
+      row('azure-openai-responses', { nativeAuth: { env: [], oauth: false } }),
       row('google', { nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false } }),
       row('openai', { nativeAuth: { env: ['OPENAI_API_KEY'], oauth: false } }),
       row('acme'),
@@ -74,7 +80,7 @@ describe('settings-models-protocols', () => {
       'openai',
       'acme',
       'google-vertex',
-      'openai-codex',
+      'azure-openai-responses',
     ])
     expect(providerFriendlyName(rows[2]!.entry, 'zh')).toBe('Google Gemini')
     expect(providerPickerLabel(rows[2]!.entry, 'en')).toBe('Google Gemini (google)')
@@ -84,6 +90,50 @@ describe('settings-models-protocols', () => {
     const matched = filterAddableRows(sorted, 'gemini', 'zh')
     expect(matched.map((r) => r.entry.provider)).toEqual(['google', 'google-vertex'])
     expect(filterAddableRows(sorted, 'GEMINI_API_KEY', 'zh').map((r) => r.entry.provider)).toEqual(['google'])
+  })
+
+  it('hides native OAuth providers from catalog, search, add-endpoint candidates, and saved rows', () => {
+    const hidden = HIDDEN_SETTINGS_PROVIDER_IDS.map((id) => row(id, { nativeAuth: { env: [], oauth: true } }))
+    const savedHidden = hidden.map((item) => ({ ...item, configured: true }))
+    const visible = [
+      row('google', { nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false } }),
+      row('google-vertex', { nativeAuth: { env: [], oauth: false } }),
+      row('amazon-bedrock', { nativeAuth: { env: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'], oauth: false } }),
+      row('azure-openai-responses', { nativeAuth: { env: [], oauth: false } }),
+      { ...row('openai'), configured: true },
+    ]
+    const mixed = [...hidden, ...savedHidden, ...visible]
+
+    for (const id of HIDDEN_SETTINGS_PROVIDER_IDS) {
+      expect(isHiddenSettingsProvider(id)).toBe(true)
+      expect(CATALOG_PROVIDER_META[id]).toBeDefined()
+    }
+    expect(isHiddenSettingsProvider('google')).toBe(false)
+    expect(isHiddenSettingsProvider('google-vertex')).toBe(false)
+    expect(isHiddenSettingsProvider('amazon-bedrock')).toBe(false)
+    expect(isHiddenSettingsProvider('azure-openai-responses')).toBe(false)
+
+    expect(settingsVisibleRows(mixed).map((item) => item.entry.provider)).toEqual([
+      'google',
+      'google-vertex',
+      'amazon-bedrock',
+      'azure-openai-responses',
+      'openai',
+    ])
+    expect(settingsConfiguredRows(mixed).map((item) => item.entry.provider)).toEqual(['openai'])
+
+    const catalog = settingsAddableRows(mixed, '', 'zh').map((item) => item.entry.provider)
+    expect(catalog).toEqual(['google', 'google-vertex', 'amazon-bedrock', 'azure-openai-responses'])
+    for (const id of HIDDEN_SETTINGS_PROVIDER_IDS) expect(catalog).not.toContain(id)
+
+    for (const query of ['oauth', 'codex', 'copilot', 'antigravity', 'gemini cli', 'google-gemini-cli', 'openai-codex', 'github-copilot']) {
+      const found = settingsAddableRows(mixed, query, 'zh').map((item) => item.entry.provider)
+      for (const id of HIDDEN_SETTINGS_PROVIDER_IDS) expect(found).not.toContain(id)
+    }
+    expect(settingsAddableRows(mixed, 'gemini', 'zh').map((item) => item.entry.provider)).toEqual(['google', 'google-vertex'])
+    expect(settingsAddableRows(mixed, 'vertex', 'zh').map((item) => item.entry.provider)).toEqual(['google-vertex'])
+    expect(settingsAddableRows(mixed, 'bedrock', 'zh').map((item) => item.entry.provider)).toEqual(['amazon-bedrock'])
+    expect(settingsAddableRows(mixed, 'azure', 'zh').map((item) => item.entry.provider)).toEqual(['azure-openai-responses'])
   })
 
   it('keeps an API key field for OpenAI Codex and for OAuth providers that already store a key', () => {

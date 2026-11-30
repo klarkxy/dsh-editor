@@ -1,7 +1,7 @@
 /** Protocol rules, capacity formatting, and curated provider directory helpers. */
 import type { ConfigurableProviderView } from '../dsh-compat.ts'
 import type { Locale, MessageKey } from '../i18n/index.ts'
-import { isLoopbackHost, nativeAuthEnvRefs, normalizeBaseURL, providerIdOf, type ProviderRow } from './settings-models-store.ts'
+import { addableRows, isLoopbackHost, nativeAuthEnvRefs, normalizeBaseURL, providerIdOf, type ProviderRow } from './settings-models-store.ts'
 
 export const GEMINI_PROTOCOL = 'google-generative-ai'
 
@@ -196,6 +196,34 @@ export const CATALOG_PROVIDER_META: Readonly<Record<string, CatalogProviderMeta>
   'github-copilot': { zh: 'GitHub Copilot (OAuth)', en: 'GitHub Copilot (OAuth)', aliases: ['copilot', 'github', 'oauth'], rank: 96, specialAuth: true },
 }
 
+/** DSH-native OAuth routes the settings UI must not offer or list. */
+export const HIDDEN_SETTINGS_PROVIDER_IDS = [
+  'google-gemini-cli',
+  'google-antigravity',
+  'openai-codex',
+  'github-copilot',
+] as const
+
+const HIDDEN_SETTINGS_PROVIDERS: ReadonlySet<string> = new Set(HIDDEN_SETTINGS_PROVIDER_IDS)
+
+/** True when the models settings page should omit this provider id. */
+export function isHiddenSettingsProvider(id: string): boolean {
+  return HIDDEN_SETTINGS_PROVIDERS.has(id)
+}
+
+/** Rows the settings lists may render. Saved hidden routes stay in the store. */
+export function settingsVisibleRows(rows: ProviderRow[]): ProviderRow[] {
+  return rows.filter((row) => !isHiddenSettingsProvider(providerIdOf(row.entry)))
+}
+
+export function settingsConfiguredRows(rows: ProviderRow[]): ProviderRow[] {
+  return settingsVisibleRows(rows).filter((row) => row.configured)
+}
+
+export function settingsAddableRows(rows: ProviderRow[], query: string, locale: Locale): ProviderRow[] {
+  return filterAddableRows(sortAddableRows(addableRows(settingsVisibleRows(rows)), locale), query, locale)
+}
+
 export function providerFriendlyName(entry: ConfigurableProviderView, locale: Locale): string {
   const displayName = entry.displayName
   if (typeof displayName === 'string' && displayName.trim().length > 0) return displayName.trim()
@@ -230,9 +258,10 @@ export function sortAddableRows(rows: ProviderRow[], locale: Locale): ProviderRo
 }
 
 export function filterAddableRows(rows: ProviderRow[], query: string, locale: Locale): ProviderRow[] {
+  const visible = settingsVisibleRows(rows)
   const needle = query.trim().toLowerCase()
-  if (needle === '') return rows
-  return rows.filter((row) => {
+  if (needle === '') return visible
+  return visible.filter((row) => {
     const id = providerIdOf(row.entry)
     const meta = CATALOG_PROVIDER_META[id]
     const candidates = [

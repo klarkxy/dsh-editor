@@ -177,6 +177,16 @@ describe('pathOps', () => {
     expect(ops).toEqual([{ op: 'set', path: ['providers', 'minimax-cn', 'api'], value: 'anthropic' }])
   })
 
+  it('does not unset sibling hidden OAuth provider entries when another route is patched', () => {
+    const ops = pathOps(
+      ['providers', 'google'],
+      { api: 'google-generative-ai' },
+      { api: 'google-generative-ai', models: [{ id: 'gemini-2.5-pro' }] },
+    )
+    expect(ops.every((op) => op.path[0] === 'providers' && op.path[1] === 'google')).toBe(true)
+    expect(ops.some((op) => op.path.includes('openai-codex') || op.path.includes('github-copilot') || op.path.includes('google-gemini-cli') || op.path.includes('google-antigravity'))).toBe(false)
+  })
+
   it('emits an unset op for every key in before that after no longer names', () => {
     const ops = pathOps(['providers', 'minimax-cn'], { api: 'openai', baseURL: 'https://x', models: [1] }, { api: 'openai' })
     expect(ops).toEqual([
@@ -404,6 +414,40 @@ describe('joinProviderRows', () => {
     )
     expect(rows[0]?.apiKeyEnv).toBeUndefined()
     expect(rows[0]?.credential).toBe(cred)
+  })
+
+  it('keeps saved native OAuth provider rows in the joined store so hiding them is a UI concern', () => {
+    const schema = makeSchema()
+    const value = {
+      providers: {
+        google: { api: 'google-generative-ai' },
+        'openai-codex': { api: 'openai-responses' },
+        'github-copilot': {},
+        'google-gemini-cli': {},
+        'google-antigravity': {},
+      },
+    }
+    const ns = namespace({ value, user: value })
+    const rows = joinProviderRows(
+      [
+        entry({ provider: 'google', settingsPath: ['providers', 'google'] }),
+        entry({ provider: 'openai-codex', settingsPath: ['providers', 'openai-codex'] }),
+        entry({ provider: 'github-copilot', settingsPath: ['providers', 'github-copilot'] }),
+        entry({ provider: 'google-gemini-cli', settingsPath: ['providers', 'google-gemini-cli'] }),
+        entry({ provider: 'google-antigravity', settingsPath: ['providers', 'google-antigravity'] }),
+      ],
+      new Map([['llm-pi-ai', ns]]),
+      {},
+      schema,
+    )
+    expect(rows.map((row) => row.entry.provider)).toEqual([
+      'google',
+      'openai-codex',
+      'github-copilot',
+      'google-gemini-cli',
+      'google-antigravity',
+    ])
+    expect(rows.every((row) => row.configured)).toBe(true)
   })
 })
 

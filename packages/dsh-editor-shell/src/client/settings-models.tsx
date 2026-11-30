@@ -1,8 +1,8 @@
 /** Models settings entry points and provider page orchestration. */
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { SettingsNamespaceView, SettingsScope } from '../dsh-compat.ts'
-import { addableRows, credentialDot, isAccountRow, modelDrafts, needsSetup, protocolChoices, providerIdOf, providerUsable, type ProviderRow } from './settings-models-store.ts'
-import { filterAddableRows, isSpecialAuthProvider, providerFriendlyName, providerPickerLabel, sortAddableRows } from './settings-models-protocols.ts'
+import { credentialDot, isAccountRow, modelDrafts, needsSetup, protocolChoices, providerIdOf, providerUsable, type ProviderRow } from './settings-models-store.ts'
+import { isHiddenSettingsProvider, isSpecialAuthProvider, providerFriendlyName, providerPickerLabel, settingsAddableRows, settingsConfiguredRows } from './settings-models-protocols.ts'
 import { accountPresence, useDeepseekAccount, useDeepseekAccountControls, type DeepseekAccountStatus } from './settings-models-account.tsx'
 import { Badge, Box, Button, Card, Flex, Heading, Notice, SearchField, Text } from '../ui/index.ts'
 import { Select } from './select.tsx'
@@ -230,6 +230,7 @@ function Loaded(props: {
       const setups = new Map(current.setups)
       for (const row of state.rows) {
         const id = providerIdOf(row.entry)
+        if (isHiddenSettingsProvider(id)) continue
         const namespace = state.namespaces.get(row.entry.settingsNs)
         if (namespace && needsSetup(row, anyUsable) && !current.dismissing.has(id) && !setups.has(id)) setups.set(id, { row, namespace })
       }
@@ -287,15 +288,16 @@ function Loaded(props: {
 
   const writable = state.writable
   const anyUsable = state.rows.some((row) => providerUsable(row, presence))
-  const configured = state.rows.filter((row) => row.configured)
-  if (!section.adding && section.editing && !configured.some((row) => providerIdOf(row.entry) === providerIdOf(section.editing!.entry))) {
+  const configured = settingsConfiguredRows(state.rows)
+  if (!section.adding && section.editing && !isHiddenSettingsProvider(providerIdOf(section.editing.entry)) && !configured.some((row) => providerIdOf(row.entry) === providerIdOf(section.editing!.entry))) {
     configured.push(section.editing)
   }
   for (const { row } of section.setups.values()) {
+    if (isHiddenSettingsProvider(providerIdOf(row.entry))) continue
     if (!configured.some((entry) => providerIdOf(entry.entry) === providerIdOf(row.entry))) configured.push(row)
   }
-  const addable = sortAddableRows(addableRows(state.rows), locale)
-  const filteredAddable = filterAddableRows(addable, section.providerSearch, locale)
+  const addable = settingsAddableRows(state.rows, '', locale)
+  const filteredAddable = settingsAddableRows(state.rows, section.providerSearch, locale)
   const piAiNamespace = state.namespaces.get('llm-pi-ai')
   const protocols = protocolChoices(piAiNamespace, ctx.settingsSchema)
   const rawAddTarget = section.adding ? section.editing : undefined
