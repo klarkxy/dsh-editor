@@ -1,9 +1,11 @@
 /** Provider settings mirror and host refresh coordination for the models page. */
 import type { ConfigurableProviderView, CredentialView, EditorRemote, SettingsNamespaceView } from '../dsh-compat.ts'
 import type { SettingsDescribeFace } from './shared.ts'
-import { apiKeyEnvOf, deriveKeyRef, joinProviderRows, providerIdOf, type ProviderRow, type SettingsSchemaOps } from './settings-models-store.ts'
+import { apiKeyEnvOf, deriveKeyRef, isSettingsConflict, joinProviderDirectory, joinProviderRows, nativeAuthEnvRefs, providerIdOf, type ProviderRow, type SettingsSchemaOps } from './settings-models-store.ts'
 import { failureMessage, text } from './settings-models-copy.ts'
 import { t } from '../i18n/index.ts'
+
+const CREDENTIAL_BATCH = 64
 
 /* Settings snapshot the page renders from. Mirrors the upstream store's
    observable: status drives the top of the page, rows drive the list,
@@ -71,13 +73,23 @@ export class ModelsStore {
     let writable: boolean
     let views: SettingsNamespaceView[]
     try {
-      const [providersResponse] = await Promise.all([this.api.llm.listConfigurableProviders(), this.describeFace.ensure()])
+      const listedPromise = typeof this.api.llm.listProviders === 'function'
+        ? this.api.llm.listProviders().catch(() => ({ ok: false as const }))
+        : Promise.resolve({ ok: false as const })
+      const [providersResponse, listedResponse] = await Promise.all([
+        this.api.llm.listConfigurableProviders(),
+        listedPromise,
+        this.describeFace.ensure(),
+      ])
       if (generation !== this.generation) return
       const providersResult = providersResponse
       if (!providersResult.ok) throw new Error(failureMessage(providersResult))
       const mirrored = this.describeFace.getSnapshot()
       if (mirrored.view === undefined) throw new Error(mirrored.error ?? t('common.unavailable'))
-      providers = providersResult.value
+      const listed = listedResponse.ok && 'value' in listedResponse && Array.isArray(listedResponse.value)
+        ? listedResponse.value
+        : []
+      providers = joinProviderDirectory(providersResult.value, listed)
       writable = mirrored.view.writable
       views = [...mirrored.view.namespaces]
     } catch (error) {
@@ -94,17 +106,28 @@ export class ModelsStore {
 
     const namespaces = new Map(views.map((view) => [view.ns, view]))
     const refs = [...new Set(providers.flatMap((entry) => {
-      const ref = apiKeyEnvOf(namespaces.get(entry.settingsNs), entry.settingsPath, this.schema)
-      return ref === undefined ? [] : [ref]
+      const ns = namespaces.get(entry.settingsNs)
+      const explicitRef = apiKeyEnvOf(ns, entry.settingsPath, this.schema)
+      const configured = ns !== undefined && (entry.settingsPath.length === 0 || this.schema.getPath(ns.value, entry.settingsPath) !== undefined)
+      const candidateRefs = nativeAuthEnvRefs(entry)
+      if (explicitRef !== undefined) candidateRefs.unshift(explicitRef)
+      else if (configured) candidateRefs.push(deriveKeyRef(providerIdOf(entry)))
+      return candidateRefs
     }))]
-    let credentials: Record<string, CredentialView> = {}
+    const credentials: Record<string, CredentialView> = {}
     let credentialError: string | null = null
     if (refs.length > 0) {
       try {
-        const response = await this.api.credentials.describe(refs)
-        const result = response
-        if (result.ok) credentials = result.value
-        else credentialError = failureMessage(result)
+        for (let at = 0; at < refs.length; at += CREDENTIAL_BATCH) {
+          const batch = refs.slice(at, at + CREDENTIAL_BATCH)
+          const response = await this.api.credentials.describe(batch)
+          if (generation !== this.generation) return
+          if (response.ok) Object.assign(credentials, response.value)
+          else {
+            credentialError = failureMessage(response)
+            break
+          }
+        }
       } catch (error) {
         credentialError = error instanceof Error ? error.message : String(error)
       }
@@ -144,6 +167,35 @@ export function managedCredentialRef(row: ProviderRow): string | undefined {
   return managedRef
 }
 
+/** True when another provider still resolves keys through this credential ref. */
+export function credentialHasOtherUsers(rows: ProviderRow[], ref: string, exceptProviderId: string): boolean {
+  return rows.some((row) => {
+    const id = providerIdOf(row.entry)
+    if (id === exceptProviderId) return false
+    return (row.apiKeyEnv ?? deriveKeyRef(id)) === ref
+  })
+}
+
+/**
+ * Whether clearing this row should also delete the vault entry.
+ * Unbind the current provider's `apiKeyEnv` regardless; only delete a
+ * credential this page owns and no other provider still references.
+ */
+export function shouldDeleteCredentialOnClear(row: ProviderRow, rows: ProviderRow[]): boolean {
+  const managed = managedCredentialRef(row)
+  if (managed === undefined) return false
+  return !credentialHasOtherUsers(rows, managed, providerIdOf(row.entry))
+}
+
+/**
+ * True when unbinding `ref` would still leave this provider authenticated:
+ * another row keeps the vault entry, and nativeAuth.env reads that same name.
+ */
+export function nativeEnvWouldReuseClearedKey(row: ProviderRow, rows: ProviderRow[], ref: string): boolean {
+  if (!nativeAuthEnvRefs(row.entry).includes(ref)) return false
+  return credentialHasOtherUsers(rows, ref, providerIdOf(row.entry))
+}
+
 /* Drop a user-added provider and (if its key is one this page owns) the
    matching stored credential. The unset lands first so a settings-rejected
    second step leaves the row visible and the operation safely retryable.
@@ -165,7 +217,7 @@ export async function removeProviderProfile(api: EditorRemote, store: ModelsStor
   )
   const result = response
   if (!result.ok) {
-    if (result.error?.code === 'settings-conflict') throw new Error(text().conflict)
+    if (isSettingsConflict(result.error?.code)) throw new Error(text().conflict)
     throw new Error(failureMessage(result))
   }
   await store.load()

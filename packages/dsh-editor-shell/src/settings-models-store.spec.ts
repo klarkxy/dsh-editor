@@ -3,6 +3,7 @@ import type { ConfigurableProviderView, CredentialView, SettingsNamespaceView, S
 import {
   ACCOUNT_PROVIDER,
   ENV_LINE,
+  GEMINI_STANDARD_REASONING_EFFORTS,
   LEGAL_API_KEY,
   PROBE_ROUTE,
   ROUTE_PATTERN,
@@ -19,7 +20,9 @@ import {
   isLocalNetworkHost,
   isLoopbackHost,
   isQuoted,
+  isSettingsConflict,
   isValidEndpointBaseURL,
+  joinProviderDirectory,
   joinProviderRows,
   layoutOf,
   modelDrafts,
@@ -172,6 +175,16 @@ describe('pathOps', () => {
   it('emits a set op for every key whose value changed', () => {
     const ops = pathOps(['providers', 'minimax-cn'], { api: 'openai' }, { api: 'anthropic' })
     expect(ops).toEqual([{ op: 'set', path: ['providers', 'minimax-cn', 'api'], value: 'anthropic' }])
+  })
+
+  it('does not unset sibling hidden OAuth provider entries when another route is patched', () => {
+    const ops = pathOps(
+      ['providers', 'google'],
+      { api: 'google-generative-ai' },
+      { api: 'google-generative-ai', models: [{ id: 'gemini-2.5-pro' }] },
+    )
+    expect(ops.every((op) => op.path[0] === 'providers' && op.path[1] === 'google')).toBe(true)
+    expect(ops.some((op) => op.path.includes('openai-codex') || op.path.includes('github-copilot') || op.path.includes('google-gemini-cli') || op.path.includes('google-antigravity'))).toBe(false)
   })
 
   it('emits an unset op for every key in before that after no longer names', () => {
@@ -401,6 +414,40 @@ describe('joinProviderRows', () => {
     )
     expect(rows[0]?.apiKeyEnv).toBeUndefined()
     expect(rows[0]?.credential).toBe(cred)
+  })
+
+  it('keeps saved native OAuth provider rows in the joined store so hiding them is a UI concern', () => {
+    const schema = makeSchema()
+    const value = {
+      providers: {
+        google: { api: 'google-generative-ai' },
+        'openai-codex': { api: 'openai-responses' },
+        'github-copilot': {},
+        'google-gemini-cli': {},
+        'google-antigravity': {},
+      },
+    }
+    const ns = namespace({ value, user: value })
+    const rows = joinProviderRows(
+      [
+        entry({ provider: 'google', settingsPath: ['providers', 'google'] }),
+        entry({ provider: 'openai-codex', settingsPath: ['providers', 'openai-codex'] }),
+        entry({ provider: 'github-copilot', settingsPath: ['providers', 'github-copilot'] }),
+        entry({ provider: 'google-gemini-cli', settingsPath: ['providers', 'google-gemini-cli'] }),
+        entry({ provider: 'google-antigravity', settingsPath: ['providers', 'google-antigravity'] }),
+      ],
+      new Map([['llm-pi-ai', ns]]),
+      {},
+      schema,
+    )
+    expect(rows.map((row) => row.entry.provider)).toEqual([
+      'google',
+      'openai-codex',
+      'github-copilot',
+      'google-gemini-cli',
+      'google-antigravity',
+    ])
+    expect(rows.every((row) => row.configured)).toBe(true)
   })
 })
 
@@ -862,5 +909,60 @@ describe('protocolOrder', () => {
     expect(protocolOrder(['anthropic-messages', 'google-generative-ai']))
       .toEqual(['anthropic-messages', 'google-generative-ai'])
     expect(protocolOrder([])).toEqual([])
+  })
+})
+
+describe('Gemini, nativeAuth, and directory parity', () => {
+  it('recognizes both settings/conflict and settings-conflict codes', () => {
+    expect(isSettingsConflict('settings/conflict')).toBe(true)
+    expect(isSettingsConflict('settings-conflict')).toBe(true)
+    expect(isSettingsConflict('other')).toBe(false)
+    expect(isSettingsConflict(undefined)).toBe(false)
+  })
+
+  it('normalizes bare generativelanguage host to include /v1beta for google-generative-ai', () => {
+    expect(normalizeBaseURL('https://generativelanguage.googleapis.com', 'google-generative-ai'))
+      .toBe('https://generativelanguage.googleapis.com/v1beta')
+    expect(normalizeBaseURL('generativelanguage.googleapis.com/v1alpha', 'google-generative-ai'))
+      .toBe('https://generativelanguage.googleapis.com/v1alpha')
+  })
+
+  it('validates Gemini reasoning efforts and protocol-aware standard presets', () => {
+    expect(reasoningEffortsFor('standard', 'google-generative-ai')).toEqual(GEMINI_STANDARD_REASONING_EFFORTS)
+    expect(reasoningChoiceOf({ reasoningEfforts: { ...GEMINI_STANDARD_REASONING_EFFORTS } }, 'google-generative-ai')).toBe('standard')
+    expect(validateModels([{ id: 'gemini-2.5-pro', reasoningEfforts: { minimal: 'minimal', low: 'low' } }], 'google-generative-ai')).toBeUndefined()
+    expect(validateModels([{ id: 'gemini-2.5-pro', reasoningEfforts: { off: null, high: 'high' } }], 'google-generative-ai'))
+      .toEqual({ index: 0, key: 'modelReasoningGeminiInvalid' })
+    expect(validateModels([{ id: 'gemini-2.5-pro', reasoningEfforts: { low: 'medium' } }], 'google-generative-ai'))
+      .toEqual({ index: 0, key: 'modelReasoningGeminiInvalid' })
+    expect(validateModels([{ id: 'custom', reasoningEfforts: { off: null } }]))
+      .toEqual({ index: 0, key: 'modelReasoningNeedsLevel' })
+    expect(validateModels([{ id: 'custom', reasoningEfforts: { low: '' } }]))
+      .toEqual({ index: 0, key: 'modelReasoningValueRequired' })
+  })
+
+  it('diffs nested plain objects recursively in pathOps', () => {
+    expect(pathOps(['providers', 'g'], { extra: { a: 1, b: 2 } }, { extra: { a: 1, b: 3 } })).toEqual([
+      { op: 'set', path: ['providers', 'g', 'extra', 'b'], value: 3 },
+    ])
+  })
+
+  it('joins listProviders metadata and reflects nativeAuth env status on dot and usability', () => {
+    const joined = joinProviderDirectory(
+      [{ provider: 'google', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'google'] }],
+      [{ id: 'google', active: true, defaultBaseURL: 'https://generativelanguage.googleapis.com/v1beta', nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false } }],
+    )
+    expect(joined[0]?.defaultBaseURL).toBe('https://generativelanguage.googleapis.com/v1beta')
+    const ns = new Map<string, SettingsNamespaceView>([
+      ['llm-pi-ai', { ns: 'llm-pi-ai', revision: 1, value: { providers: { google: {} } }, user: { providers: { google: {} } }, base: {} }],
+    ])
+    const opsSchema = makeSchema()
+    const envReady = joinProviderRows(joined, ns, { GEMINI_API_KEY: { configured: true, source: 'environment', writable: false } }, opsSchema)
+    expect(credentialDot(envReady[0]!)).toBe('configured')
+    expect(providerUsable(envReady[0]!)).toBe(true)
+
+    const envMissing = joinProviderRows(joined, ns, { GEMINI_API_KEY: { configured: false, writable: false } }, opsSchema)
+    expect(credentialDot(envMissing[0]!)).toBe('missing')
+    expect(providerUsable(envMissing[0]!)).toBe(false)
   })
 })

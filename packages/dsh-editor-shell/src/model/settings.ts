@@ -13,6 +13,7 @@ export type SettingsSectionId =
   | 'shortcuts'
   | 'plugins-installed'
   | 'plugins-discovery'
+  | 'mcp'
   | 'usage'
   | 'about'
   | 'advanced'
@@ -43,6 +44,7 @@ const APP_GROUP: readonly SettingsNavItem[] = [
 const PLUGINS_GROUP: readonly SettingsNavItem[] = [
   { id: 'plugins-installed', label: 'settings.pluginsInstalled' },
   { id: 'plugins-discovery', label: 'settings.pluginsDiscovery' },
+  { id: 'mcp', label: 'settings.mcp' },
 ]
 
 const MORE_GROUP: readonly SettingsNavItem[] = [
@@ -66,17 +68,27 @@ export function composeSettingsNavGroups(assistantEnabled: boolean): SettingsNav
 
 const FIXED_SECTION_IDS: readonly string[] = [
   'writing', 'models', 'assistant', 'appearance', 'shortcuts',
-  'plugins-installed', 'plugins-discovery',
+  'plugins-installed', 'plugins-discovery', 'mcp',
   'usage', 'about', 'advanced',
 ]
 
-/** 插件分组里的动态配置分区沿用插件页的 id 前缀规则。 */
+/** 插件分组里的动态配置分区沿用插件页的 id 前缀规则。不含 MCP：设置页首屏不得挂载其状态流。 */
 export function isPluginsSection(id: string): boolean {
   return id === 'plugins-installed' || id === 'plugins-discovery'
     || id.startsWith('official:')
     || id.startsWith('model:')
     || id === 'zhihu'
     || id.startsWith('plugin:')
+}
+
+/** 插件入口应保留的分区，含「MCP 服务」。 */
+export function isPluginsEntrySection(id: string): boolean {
+  return id === 'mcp' || isPluginsSection(id)
+}
+
+/** 关闭后再打开插件入口时保留当前插件分区，否则回到「已安装」。 */
+export function preservePluginsEntrySection(current: string): string {
+  return isPluginsEntrySection(current) ? current : 'plugins-installed'
 }
 
 const LEGACY_SECTION_MAP: Record<string, string> = {

@@ -141,17 +141,47 @@ export type SettingsNamespaceView = {
   revision: number
   schema?: unknown
 }
+export type LlmNativeAuth = {
+  env: string[]
+  oauth: boolean
+}
+export type LlmProviderInfo = {
+  id: string
+  provider?: string
+  name?: string
+  displayName?: string
+  active?: boolean
+  declared?: boolean
+  defaultBaseURL?: string
+  baseURLEnv?: string
+  nativeAuth?: LlmNativeAuth
+  error?: string
+  [key: string]: unknown
+}
 export type ConfigurableProviderView = {
   id?: string
   provider?: string
   name?: string
   displayName?: string
+  active?: boolean
+  declared?: boolean
+  defaultBaseURL?: string
+  baseURLEnv?: string
+  nativeAuth?: LlmNativeAuth
+  error?: string
   settingsNs: string
   settingsPath: string[]
   [key: string]: unknown
 }
-export type CredentialView = { configured: boolean; source?: string; writable?: boolean }
-export type DiscoveredModelView = { id: string; name?: string; [key: string]: unknown }
+export type CredentialView = { configured: boolean; source?: string; writable?: boolean; masked?: string }
+export type DiscoveredModelView = {
+  id: string
+  name?: string
+  contextWindow?: number
+  maxTokens?: number
+  inputModalities?: unknown
+  [key: string]: unknown
+}
 
 /* dsh-api-account-controller (0.2.1) remote `account` namespace. Optional on
    the shell's remote proxy: hosts without the account controller leave it
@@ -195,6 +225,61 @@ export type AccountProfileView = {
 
 /** `AccountDetails['profile']`: profile and balance failures resolve independently. */
 export type AccountProfileResult = { status: 'ready'; value: AccountProfileView } | { status: 'failed' }
+
+/* @deepseek-ai/dsh-mcp-manager (0.2.2-rc.5) remote `mcpManager` namespace. */
+export type McpCloseResult = {
+  closeConfirmed: boolean
+  cleanupError?: string
+}
+
+export type McpConnectionStatus =
+  | { state: 'closed'; result: McpCloseResult }
+  | { state: 'waiting-credentials'; lastError: string }
+  | { state: 'connecting'; attempt: number }
+  | { state: 'connected'; toolCount: number; connectedAt: number }
+  | {
+    state: 'reconnecting'
+    attempt: number
+    maxAttempts: number
+    nextRetryAtMs: number
+    lastError: string
+  }
+  | {
+    state: 'failed'
+    reason: 'gave-up' | 'reconnect-disabled' | 'unclosed-generation'
+    lastError?: string
+  }
+
+export type McpManagedServerStatus =
+  | McpConnectionStatus
+  | { state: 'disabled' }
+  | { state: 'failed'; reason: 'load'; lastError: string }
+  | { state: 'failed'; reason: 'cleanup'; result: McpCloseResult }
+
+export type McpManagedServerView = {
+  name: string
+  configured: boolean
+  status: McpManagedServerStatus
+}
+
+export type McpProbeStage = 'connect' | 'list'
+
+export type McpProbeSuccess = {
+  ok: true
+  serverInfo?: { name: string; version: string }
+  toolNames: string[]
+  truncated: boolean
+  durationMs: number
+}
+
+export type McpProbeFailure = {
+  ok: false
+  stage: McpProbeStage
+  message: string
+  durationMs: number
+}
+
+export type McpProbeResult = (McpProbeSuccess | McpProbeFailure) & McpCloseResult
 
 export type SettingsScopeSnapshot<T> = {
   status: 'loading' | 'ready' | 'unavailable'
@@ -243,6 +328,7 @@ export type EditorRemote = {
     unset(ref: string): Promise<RpcResult<void>>
   }
   llm: {
+    listProviders?(): Promise<RpcResult<LlmProviderInfo[]>>
     listConfigurableProviders(): Promise<RpcResult<ConfigurableProviderView[]>>
     discoverModels(settingsNs: string, request: unknown, signal?: AbortSignal): Promise<RpcResult<DiscoveredModelView[]>>
   }
@@ -274,6 +360,14 @@ export type EditorRemote = {
     hasRunningAccountTasks(): Promise<RpcResult<boolean>>
     /** Streams `{type, state}` events: the full state once, then every change; ends/errors on carrier loss. */
     watch(signal?: AbortSignal): AsyncIterable<AccountUpdate> & { dispose(): void }
+  }
+  /* MCP server manager controller namespace; absent when the host composition
+     does not load `@deepseek-ai/dsh-mcp-manager`. */
+  mcpManager?: {
+    /** Streams the complete server list on open and after each status or entry change. */
+    watch(signal?: AbortSignal): AsyncIterable<McpManagedServerView[]> & { dispose(): void }
+    probe(name: string, signal?: AbortSignal): Promise<RpcResult<McpProbeResult>>
+    restart(name: string): Promise<RpcResult<void>>
   }
   /* DeepSeek chat export importer limits; absent when the host does not load it. */
   deepseekChatImport?: {

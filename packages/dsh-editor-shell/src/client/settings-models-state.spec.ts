@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ConfigurableProviderView, CredentialView, EditorRemote, RpcResult, SettingsNamespaceView } from '../dsh-compat.ts'
 import type { SettingsDescribeFace, SettingsMirrorSnapshot } from './shared.ts'
 import type { ProviderRow, SettingsSchemaOps } from './settings-models-store.ts'
-import { managedCredentialRef, ModelsStore, removeProviderProfile } from './settings-models-state.ts'
+import { managedCredentialRef, ModelsStore, nativeEnvWouldReuseClearedKey, removeProviderProfile, shouldDeleteCredentialOnClear } from './settings-models-state.ts'
 import { t } from '../i18n/index.ts'
 
 const provider: ConfigurableProviderView = { provider: 'example', settingsNs: 'models', settingsPath: ['example'] }
@@ -146,6 +146,44 @@ describe('provider deletion', () => {
     expect(managedCredentialRef({ ...row, credential: undefined })).toBeUndefined()
   })
 
+  it('deletes a managed credential only when no other provider still references it', () => {
+    const other: ProviderRow = {
+      entry: { provider: 'relay', settingsNs: 'models', settingsPath: ['relay'] },
+      configured: true,
+      removable: true,
+      apiKeyEnv: 'EXAMPLE_API_KEY',
+      credential: { configured: true, writable: true },
+    }
+    expect(shouldDeleteCredentialOnClear(row, [row])).toBe(true)
+    expect(shouldDeleteCredentialOnClear(row, [row, other])).toBe(false)
+    expect(shouldDeleteCredentialOnClear({ ...row, apiKeyEnv: 'SHARED_KEY' }, [row])).toBe(false)
+  })
+
+  it('detects a shared native env key that nativeAuth would keep using after unbind', () => {
+    const openai: ProviderRow = {
+      entry: {
+        provider: 'openai',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'openai'],
+        nativeAuth: { env: ['OPENAI_API_KEY'], oauth: false },
+      },
+      configured: true,
+      removable: false,
+      apiKeyEnv: 'OPENAI_API_KEY',
+      credential: { configured: true, writable: true },
+    }
+    const relay: ProviderRow = {
+      entry: { provider: 'relay', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'relay'] },
+      configured: true,
+      removable: true,
+      apiKeyEnv: 'OPENAI_API_KEY',
+      credential: { configured: true, writable: true },
+    }
+    expect(nativeEnvWouldReuseClearedKey(openai, [openai], 'OPENAI_API_KEY')).toBe(false)
+    expect(nativeEnvWouldReuseClearedKey(openai, [openai, relay], 'OPENAI_API_KEY')).toBe(true)
+    expect(nativeEnvWouldReuseClearedKey(openai, [openai, relay], 'SHARED_KEY')).toBe(false)
+  })
+
   it('unsets its managed key before deleting the settings path with the loaded revision', async () => {
     const { store, api, unset, mutate } = fixture()
     await store.load()
@@ -177,7 +215,34 @@ describe('provider deletion', () => {
     mutate.mockResolvedValueOnce({ ok: false, error: { code: 'settings-conflict', message: 'raw conflict' } })
     await expect(removeProviderProfile(api, store, row)).rejects.toThrow(t('models.conflict'))
     expect(store.getSnapshot().rows).toHaveLength(1)
+    mutate.mockResolvedValueOnce({ ok: false, error: { code: 'settings/conflict', message: 'namespaced conflict' } })
+    await expect(removeProviderProfile(api, store, row)).rejects.toThrow(t('models.conflict'))
     mutate.mockResolvedValueOnce({ ok: false, error: { message: 'settings storage unavailable' } })
     await expect(removeProviderProfile(api, store, row)).rejects.toThrow('settings storage unavailable')
+  })
+
+  it('merges listProviders metadata and checks nativeAuth env variables', async () => {
+    const { api, store, list, credentials } = fixture()
+    list.mockResolvedValueOnce({
+      ok: true,
+      value: [{ id: 'google', provider: 'google', settingsNs: 'models', settingsPath: ['providers', 'google'] }],
+    })
+    ;(api.llm as unknown as { listProviders?: () => Promise<unknown> }).listProviders = async () => ({
+      ok: true,
+      value: [{
+        id: 'google',
+        defaultBaseURL: 'https://generativelanguage.googleapis.com/v1beta',
+        nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false },
+      }],
+    })
+    credentials.mockResolvedValueOnce({
+      ok: true,
+      value: { GEMINI_API_KEY: { configured: true, source: 'environment', writable: false } },
+    })
+    await store.load()
+    expect(credentials).toHaveBeenCalledWith(['GEMINI_API_KEY'])
+    const row = store.getSnapshot().rows[0]!
+    expect(row.entry.defaultBaseURL).toBe('https://generativelanguage.googleapis.com/v1beta')
+    expect(row.credentialChecks?.['GEMINI_API_KEY']?.configured).toBe(true)
   })
 })

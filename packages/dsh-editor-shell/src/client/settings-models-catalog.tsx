@@ -1,8 +1,9 @@
 /** Model catalog drafts, discovery and candidate selection for provider cards. */
 import { Fragment, useState, type ReactNode } from 'react'
-import { Badge, Button, Card, Checkbox, Flex, Heading, IconButton, Input, Notice, Text } from '../ui/index.ts'
+import { Badge, Button, Card, Checkbox, Flex, Heading, IconButton, Input, Notice, SearchField, Text } from '../ui/index.ts'
 import type { DiscoveredModelView } from '../dsh-compat.ts'
-import { catalogFill, inputFieldFor, reasoningChoiceOf, reasoningEffortsFor, type CatalogFacts, type CatalogField, type ModelFamily, type ReasoningChoice } from './settings-models-store.ts'
+import { catalogFill, GEMINI_REASONING_EFFORTS, GEMINI_STANDARD_REASONING_EFFORTS, inputFieldFor, reasoningChoiceOf, reasoningEffortsFor, type CatalogFacts, type CatalogField, type ModelFamily, type ReasoningChoice } from './settings-models-store.ts'
+import { formatCapacity, GEMINI_PROTOCOL, GEMINI_REASONING_LEVELS, parseCapacity } from './settings-models-protocols.ts'
 import { SHELL_RPC_CHANNEL } from '../capabilities.ts'
 import { Select } from './select.tsx'
 import type { SelectOption } from '../model/select.ts'
@@ -11,6 +12,7 @@ import { ActivityDots, Dialog, DialogDescription, DialogTitle } from './ui/index
 
 import { safeRpcCall, type ShellContext } from './shared.ts'
 import { failureMessage, joinList, text } from './settings-models-copy.ts'
+import { t as i18nT } from '../i18n/index.ts'
 
 export type { ModelFamily }
 
@@ -59,18 +61,21 @@ export function ModelListEditor(props: {
   apiKey: string | undefined
   family: ModelFamily
   catalogBacked: boolean
+  onRestoreDefaults?(): void
   disabled?: boolean
   /* models.dev 查询进行中报 true,让外层卡片先禁用保存/创建。 */
   onBusyChange?(busy: boolean): void
   onChange(models: Record<string, unknown>[]): void
   t: ReturnType<typeof text>
 }): ReactNode {
-  const { ctx, models, onChange, onBusyChange, settingsNs, provider, baseURL, api, apiKey, family, catalogBacked, disabled = false, t } = props
+  const { ctx, models, onChange, onBusyChange, onRestoreDefaults, settingsNs, provider, baseURL, api, apiKey, family, catalogBacked, disabled = false, t } = props
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set())
+  const [capacityDrafts, setCapacityDrafts] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | undefined>(undefined)
   const [candidates, setCandidates] = useState<DiscoveredModelView[] | undefined>(undefined)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
+  const [candidateQuery, setCandidateQuery] = useState('')
   const [catalogBusy, setCatalogBusy] = useState(false)
   const [statuses, setStatuses] = useState<Record<number, string>>({})
   /* Mutable bookkeeping shared across renders: input types seen on discovery
@@ -109,6 +114,46 @@ export function ModelListEditor(props: {
       return merged
     }))
   }
+  const capacityDraftKey = (index: number, field: 'contextWindow' | 'maxTokens'): string => `${index}:${field}`
+  const capacityText = (index: number, field: 'contextWindow' | 'maxTokens', stored: unknown): string => {
+    const key = capacityDraftKey(index, field)
+    if (Object.prototype.hasOwnProperty.call(capacityDrafts, key)) return capacityDrafts[key]!
+    if (typeof stored === 'number') return formatCapacity(stored)
+    return typeof stored === 'string' ? stored : ''
+  }
+  const dropCapacityDraft = (key: string): void => {
+    setCapacityDrafts((current) => {
+      if (!(key in current)) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }
+  const editCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (raw: string): void => {
+    setCapacityDrafts((current) => ({ ...current, [capacityDraftKey(index, field)]: raw }))
+    if (raw.trim() === '') patch(index, { [field]: undefined })
+    else {
+      const n = parseCapacity(raw)
+      patch(index, { [field]: n !== undefined ? n : raw })
+    }
+  }
+  const commitCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (): void => {
+    const key = capacityDraftKey(index, field)
+    const raw = capacityDrafts[key]
+    if (raw === undefined) return
+    if (raw.trim() === '') {
+      patch(index, { [field]: undefined })
+      dropCapacityDraft(key)
+      return
+    }
+    const n = parseCapacity(raw)
+    if (n === undefined) {
+      patch(index, { [field]: raw })
+      return
+    }
+    patch(index, { [field]: n })
+    dropCapacityDraft(key)
+  }
   const remove = (index: number): void => {
     onChange(models.filter((_, at) => at !== index))
     // 行号键的状态都跟行走:删掉被删行的项,后面的行号减一。
@@ -126,6 +171,15 @@ export function ModelListEditor(props: {
       for (const [key, value] of Object.entries(current)) {
         const moved = shifted(Number(key))
         if (moved !== undefined) next[moved] = value
+      }
+      return next
+    })
+    setCapacityDrafts((current) => {
+      const next: Record<string, string> = {}
+      for (const [key, value] of Object.entries(current)) {
+        const sep = key.indexOf(':')
+        const moved = shifted(Number(sep === -1 ? key : key.slice(0, sep)))
+        if (moved !== undefined) next[`${moved}${sep === -1 ? '' : key.slice(sep)}`] = value
       }
       return next
     })
@@ -301,6 +355,7 @@ export function ModelListEditor(props: {
   const closePicker = (): void => {
     setCandidates(undefined)
     setPicked(new Set())
+    setCandidateQuery('')
   }
   const adoptPicked = (): void => {
     if (candidates === undefined) return
@@ -311,7 +366,8 @@ export function ModelListEditor(props: {
     }
     for (const candidate of candidates) {
       if (!picked.has(candidate.id)) continue
-      const next: Record<string, unknown> = { id: candidate.id }
+      const existing = byId.get(candidate.id)
+      const next: Record<string, unknown> = existing ? { ...existing, id: candidate.id } : { id: candidate.id }
       if (candidate.name !== undefined) next['name'] = candidate.name
       if (candidate.contextWindow !== undefined) next['contextWindow'] = candidate.contextWindow
       if (candidate.maxTokens !== undefined) next['maxTokens'] = candidate.maxTokens
@@ -329,6 +385,28 @@ export function ModelListEditor(props: {
     closePicker()
     // 下一次渲染前 lookup 就已经在读 refs.latest;先同步过去,采纳结果不丢。
     refs.latest = next
+    /* 容量输入优先展示按行号存放的草稿。重新采纳会改写模型上的
+       contextWindow/maxTokens,必须清掉对应草稿,否则旧的无效输入会
+       盖住新值,失焦时再写回去把保存卡死。 */
+    setCapacityDrafts((current) => {
+      const drop = new Set<string>()
+      next.forEach((model, index) => {
+        if (typeof model['id'] !== 'string' || !picked.has(model['id'] as string)) return
+        drop.add(capacityDraftKey(index, 'contextWindow'))
+        drop.add(capacityDraftKey(index, 'maxTokens'))
+      })
+      if (drop.size === 0) return current
+      let changed = false
+      const remaining: Record<string, string> = {}
+      for (const [key, value] of Object.entries(current)) {
+        if (drop.has(key)) {
+          changed = true
+          continue
+        }
+        remaining[key] = value
+      }
+      return changed ? remaining : current
+    })
     /* 采纳候选自带字段也算自动写入:作者随后改 ID 时,没被手改的字段
        跟 models.dev 补的一样被清掉。 */
     next.forEach((model, index) => {
@@ -354,35 +432,56 @@ export function ModelListEditor(props: {
       return next
     })
   }
-  const allPicked = candidates !== undefined && candidates.length > 0 && candidates.every((candidate) => picked.has(candidate.id))
+  const normalizedCandidateQuery = candidateQuery.trim().toLowerCase()
+  const filteredCandidates = (candidates ?? []).filter((candidate) => {
+    if (normalizedCandidateQuery === '') return true
+    return candidate.id.toLowerCase().includes(normalizedCandidateQuery)
+      || (typeof candidate.name === 'string' && candidate.name.toLowerCase().includes(normalizedCandidateQuery))
+  })
+  const allPicked = filteredCandidates.length > 0 && filteredCandidates.every((candidate) => picked.has(candidate.id))
   const toggleAll = (): void => {
     if (candidates === undefined) return
     setPicked((current) => {
-      if (candidates.every((candidate) => current.has(candidate.id))) return new Set()
-      return new Set(candidates.map((candidate) => candidate.id))
+      const next = new Set(current)
+      if (filteredCandidates.every((candidate) => next.has(candidate.id))) {
+        for (const candidate of filteredCandidates) next.delete(candidate.id)
+      } else {
+        for (const candidate of filteredCandidates) next.add(candidate.id)
+      }
+      return next
     })
   }
 
   return (
     <section className="models-catalog" aria-label={t.models}>
-      <Flex className="models-catalog-head" align="center" justify="between" gap="2">
+      <Flex className="models-catalog-head" align="center" justify="between" gap="2" wrap="wrap">
         <Text size="2" weight="medium" className="models-catalog-title">
           {t.models}
         </Text>
-        <Button
-          variant="secondary"
-          className="models-button"
-          disabled={disabled || busy || !fetchable}
-          onClick={() => void fetch()}>
-          {busy ? <Fragment>
-            <ActivityDots />
-            {t.fetching}
-          </Fragment> : t.fetchModels}
-        </Button>
+        <Flex align="center" gap="2" wrap="wrap">
+          {catalogBacked && models.length > 0 && onRestoreDefaults !== undefined ? <Button
+            variant="secondary"
+            size="sm"
+            className="models-button"
+            disabled={disabled || busy}
+            onClick={onRestoreDefaults}>
+            {t.restoreDefaults}
+          </Button> : null}
+          <Button
+            variant="secondary"
+            className="models-button"
+            disabled={disabled || busy || !fetchable}
+            onClick={() => void fetch()}>
+            {busy ? <Fragment>
+              <ActivityDots />
+              {t.fetching}
+            </Fragment> : t.fetchModels}
+          </Button>
+        </Flex>
       </Flex>
       {models.length === 0
         ? <Text size="1" color="gray" className="models-empty">
-        {t.noneAdded}
+        {catalogBacked ? t.modelsInherited : t.noneAdded}
       </Text>
         : null}
       {models.map((model, index) => <Card
@@ -458,21 +557,15 @@ export function ModelListEditor(props: {
               {t.modelContext}
             </Text>
             <Input
-              type="number"
+              type="text"
+              inputMode="decimal"
               className="models-input"
-              min={1}
-              step={1}
-              value={typeof model['contextWindow'] === 'number' ? String(model['contextWindow']) : ''}
+              value={capacityText(index, 'contextWindow', model['contextWindow'])}
               placeholder={catalogBacked ? t.followCatalog : '256000'}
               aria-label={`${t.modelContext} ${index + 1}`}
               disabled={disabled}
-              onChange={(raw) => {
-                if (raw === '') patch(index, { contextWindow: undefined })
-                else {
-                  const n = Number(raw)
-                  patch(index, { contextWindow: Number.isFinite(n) ? n : raw })
-                }
-              }} />
+              onChange={editCapacity(index, 'contextWindow')}
+              onBlur={commitCapacity(index, 'contextWindow')} />
             </label>
           </Flex>
           <Flex asChild align="center" gap="3" className="models-field models-field-row">
@@ -481,21 +574,15 @@ export function ModelListEditor(props: {
               {t.modelMax}
             </Text>
             <Input
-              type="number"
+              type="text"
+              inputMode="decimal"
               className="models-input"
-              min={1}
-              step={1}
-              value={typeof model['maxTokens'] === 'number' ? String(model['maxTokens']) : ''}
+              value={capacityText(index, 'maxTokens', model['maxTokens'])}
               placeholder={catalogBacked ? t.followCatalog : '8192'}
               aria-label={`${t.modelMax} ${index + 1}`}
               disabled={disabled}
-              onChange={(raw) => {
-                if (raw === '') patch(index, { maxTokens: undefined })
-                else {
-                  const n = Number(raw)
-                  patch(index, { maxTokens: Number.isFinite(n) ? n : raw })
-                }
-              }} />
+              onChange={editCapacity(index, 'maxTokens')}
+              onBlur={commitCapacity(index, 'maxTokens')} />
             </label>
           </Flex>
           {inputKey !== undefined ? <Flex align="center" gap="3" className="models-field models-field-row">
@@ -534,17 +621,17 @@ export function ModelListEditor(props: {
               {t.modelReasoning}
             </Text>
             <Select
-              value={catalogBacked && model['reasoningEfforts'] === undefined ? 'catalog' : reasoningChoiceOf(model)}
+              value={catalogBacked && model['reasoningEfforts'] === undefined ? 'catalog' : reasoningChoiceOf(model, api)}
               options={
                 catalogBacked && model['reasoningEfforts'] === undefined
                   ? [
                     { value: 'catalog', label: t.followCatalog },
-                    { value: 'standard', label: t.modelReasoningStandard },
+                    { value: 'standard', label: api === GEMINI_PROTOCOL ? t.modelReasoningGeminiStandard : t.modelReasoningStandard },
                   ]
                   : [
                     { value: 'off', label: t.modelReasoningOff },
-                    { value: 'standard', label: t.modelReasoningStandard },
-                    ...(reasoningChoiceOf(model) === 'custom'
+                    { value: 'standard', label: api === GEMINI_PROTOCOL ? t.modelReasoningGeminiStandard : t.modelReasoningStandard },
+                    ...(reasoningChoiceOf(model, api) === 'custom'
                       ? [{
                         value: 'custom',
                         // 自定义档位只读;标签列出除 off 外的键,方便对照手写配置。
@@ -557,10 +644,39 @@ export function ModelListEditor(props: {
               onChange={(choice) => {
                 // custom 与 catalog 都是只读态:前者回写手会清掉手写键,后者只是占位的继承提示。
                 if (choice === 'custom' || choice === 'catalog') return
-                patch(index, { reasoningEfforts: reasoningEffortsFor(choice as ReasoningChoice) })
+                patch(index, { reasoningEfforts: reasoningEffortsFor(choice as ReasoningChoice, api) })
               }} />
             </label>
           </Flex>
+          {api === GEMINI_PROTOCOL && typeof model['reasoningEfforts'] === 'object' && model['reasoningEfforts'] !== null && !Array.isArray(model['reasoningEfforts'])
+            ? <Flex direction="column" gap="2" className="models-field">
+              <div className="models-reasoning-levels">
+                {GEMINI_REASONING_LEVELS.map((level) => {
+                  const efforts = model['reasoningEfforts'] as Record<string, unknown>
+                  const checked = efforts[level] === level
+                  const selected = GEMINI_REASONING_LEVELS.filter((k) => efforts[k] === k)
+                  return (
+                    <Checkbox
+                      key={level}
+                      checked={checked}
+                      disabled={disabled || (checked && selected.length <= 1)}
+                      label={level}
+                      onCheckedChange={(nextChecked) => {
+                        const nextLevels = GEMINI_REASONING_LEVELS.filter((k) =>
+                          k === level ? nextChecked === true : efforts[k] === k,
+                        )
+                        if (nextLevels.length === 0) return
+                        const map = Object.fromEntries(nextLevels.map((k) => [k, k]))
+                        patch(index, {
+                          reasoningEfforts: Object.keys(map).length === 0 ? { ...GEMINI_STANDARD_REASONING_EFFORTS } : map,
+                        })
+                      }} />
+                  )
+                })}
+              </div>
+              <Text size="1" color="gray" className="models-hint">{i18nT('models.reasoningGeminiHint')}</Text>
+            </Flex>
+            : null}
           {!catalogBacked ? <Flex align="center" gap="2" className="models-field models-field-row">
             <Button
               variant="secondary"
@@ -609,14 +725,24 @@ export function ModelListEditor(props: {
             {t.candidateClose}
           </Button>
         </header>
-        <Flex className="models-candidate-actions" justify="end" gap="2" mb="2">
+        <Flex className="models-candidate-actions" justify="between" align="center" gap="2" mb="2" wrap="wrap">
+          <SearchField
+            value={candidateQuery}
+            placeholder={t.candidateSearch}
+            aria-label={t.candidateSearch}
+            clearLabel={t.candidateClose}
+            data-testid="dsh-models-candidate-search"
+            onClear={() => setCandidateQuery('')}
+            onChange={setCandidateQuery} />
           <Button variant="secondary" className="models-button" onClick={toggleAll}>
             {allPicked ? t.candidateDeselectAll : t.candidateSelectAll}
           </Button>
         </Flex>
-        <Flex asChild direction="column" gap="1" m="0" p="0">
+        {filteredCandidates.length === 0
+          ? <Text size="1" color="gray" className="models-hint">{t.candidateNoMatch}</Text>
+          : <Flex asChild direction="column" gap="1" m="0" p="0">
           <ul className="models-candidate-list">
-          {(candidates ?? []).map((candidate) => <Card asChild key={candidate.id}>
+          {filteredCandidates.map((candidate) => <Card asChild key={candidate.id}>
             <li className="models-candidate">
             <Flex className="models-candidate-label" align="center" gap="2">
               <Checkbox
@@ -633,7 +759,7 @@ export function ModelListEditor(props: {
             </li>
           </Card>)}
           </ul>
-        </Flex>
+        </Flex>}
         <Flex asChild justify="end" gap="2">
           <footer>
           <Button variant="secondary" className="models-button" onClick={closePicker}>
