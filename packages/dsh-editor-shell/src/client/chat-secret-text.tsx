@@ -1,6 +1,6 @@
 import { Fragment, memo, useMemo, useState } from 'react'
 import { t, useLocale } from '../i18n/index.ts'
-import { MASK, scanSecretSegments } from '../model/secret-mask.ts'
+import { MASK, scanSecretSegments, type SecretTextSegment } from '../model/secret-mask.ts'
 import { EyeIcon, EyeOffIcon } from '../ui/icons.tsx'
 
 const MASK_RUNS = new RegExp(`(\\${MASK}+)`, 'u')
@@ -47,9 +47,21 @@ export function SecretTokenSpan({ raw, masked }: { raw: string; masked: string }
 /**
  * Render sent user text with recognized API keys/tokens masked by default and
  * toggleable per value without mutating the underlying message text.
+ * Pass `segments` to reuse credentials scanned from a longer source string
+ * (quote/body slices that would not match on their own).
  */
-export const ChatSecretText = memo(function ChatSecretText({ text }: { text: string }) {
-  const segments = useMemo(() => scanSecretSegments(text), [text])
+export const ChatSecretText = memo(function ChatSecretText({
+  text,
+  segments: preset,
+}: {
+  text: string
+  segments?: readonly SecretTextSegment[]
+}) {
+  const scanned = useMemo(
+    () => preset ?? scanSecretSegments(text),
+    [preset, text],
+  )
+  const segments = scanned
   if (segments.length === 0) return null
   if (segments.length === 1 && segments[0]?.kind === 'text') return <Fragment>{text}</Fragment>
   return (

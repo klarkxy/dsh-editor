@@ -1,6 +1,7 @@
 import {
   Fragment,
   memo,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -46,7 +47,8 @@ import {
   toolStepTitle,
   turnProcessLabel,
 } from '../model/chat-cards.ts'
-
+import { parseQuotedUserSlices } from '../model/chat-quotes.ts'
+import { projectSecretSegments, scanSecretSegments } from '../model/secret-mask.ts'
 
 /** DSH DisclosureRow：14px 标记 + 标题 + · + 摘要；作为 Disclosure summary 的行内容，箭头由 Disclosure 提供（样式里移到行尾）。 */
 export function ChatStepHead(props: {
@@ -370,7 +372,7 @@ export function ProjectContextReceiptView({ receipt }: { receipt: ProjectContext
   const matchedByText = (value: string | undefined) => value === 'both' ? t('chat.requestAndDoc') : value === 'saved-document' ? t('chat.currentDoc') : t('chat.thisRequest')
   return (
     <Box asChild>
-      <details className="project-context-receipt">
+      <details className="project-context-receipt" data-chat-quote-exclude="">
         <summary>
           <Text size="1" color="gray">
             {`${t('chat.contextSummary', { included: includedFixed, total: fixed.length, worldbook: worldbook.length })}${receipt.authorPreferencesChars ? t('chat.contextAuthorPref', { count: receipt.authorPreferencesChars }) : ''}${receipt.authorMemoryChars ? t('chat.contextAuthorMemory', { count: receipt.authorMemoryChars }) : ''}`}
@@ -413,6 +415,47 @@ type ChatRowViewProps = {
   messageCards?: ShellMessageCardRegistry
   messageCardContext: ShellMessageCardContext
   onApplied(path: string): void
+}
+
+export function UserBubbleText({ text }: { text: string }) {
+  const slices = useMemo(() => parseQuotedUserSlices(text), [text])
+  const quoted = slices.some((slice) => slice.kind === 'quote')
+  const sourceSecrets = useMemo(() => quoted ? scanSecretSegments(text) : [], [quoted, text])
+  if (!quoted) {
+    return (
+      <Text size="2" as="p" className="chat-user-text">
+        <ChatSecretText text={text} />
+      </Text>
+    )
+  }
+  return (
+    <div className="chat-user-segments">
+      {slices.map((slice, index) => {
+        const secrets = projectSecretSegments(
+          sourceSecrets,
+          slice.text,
+          (displayIndex) => slice.sourceIndices[displayIndex] ?? -1,
+        )
+        return slice.kind === 'quote'
+          ? (
+            <blockquote
+              key={`quote:${index}`}
+              className="chat-user-quote"
+              data-testid="dsh-chat-user-quote"
+              aria-label={t('chat.quotedExcerpt')}>
+              <Text as="p" className="chat-user-quote__text">
+                <ChatSecretText text={slice.text} segments={secrets} />
+              </Text>
+            </blockquote>
+          )
+          : (
+            <Text key={`text:${index}`} size="2" as="p" className="chat-user-text">
+              <ChatSecretText text={slice.text} segments={secrets} />
+            </Text>
+          )
+      })}
+    </div>
+  )
 }
 
 /* 单行 memo:流式期间 transcript 每个令牌都换新引用,但 rows 按 nodes 引用缓存,
@@ -462,9 +505,7 @@ export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
     <ChatEntry className={`chat-row ${row.role}`} enter={props.enter} data-turn-seq={props.turnSeq}>
       {row.role === 'user'
         ? <div className="dsh-partner__bubble">
-          <Text size="2" as="p">
-            {row.text ? <ChatSecretText text={row.text} /> : t('chat.noText')}
-          </Text>
+          <UserBubbleText text={row.text || t('chat.noText')} />
           {row.detail ? <Text as="p" size="1" color="gray" mt="1">
             {row.detail}
           </Text> : null}
@@ -472,9 +513,11 @@ export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
         </div>
         : row.role === 'assistant' && row.text
           ? <Box>
-            <Text size="2" as="div">
-              <Markdown text={row.text} />
-            </Text>
+            <div className="chat-assistant-body" data-chat-quote-source="" data-testid="dsh-chat-assistant-body">
+              <Text size="2" as="div">
+                <Markdown text={row.text} />
+              </Text>
+            </div>
             {row.detail ? <Text as="p" size="1" color="gray" mt="1">
               {row.detail}
             </Text> : null}

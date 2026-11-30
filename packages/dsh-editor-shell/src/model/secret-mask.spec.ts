@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MASK, scanSecretSegments } from './secret-mask.ts'
+import { MASK, projectSecretSegments, scanSecretSegments } from './secret-mask.ts'
 
 describe('scanSecretSegments', () => {
   it('returns empty array for empty text and plain segment when no credentials exist', () => {
@@ -139,6 +139,63 @@ describe('scanSecretSegments', () => {
     ])
   })
 
+  it('projects a quote-split private key so the body without a header stays masked', () => {
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----'
+    const source = `> ${pem}`
+    const secrets = scanSecretSegments(source)
+    expect(secrets.some((segment) => segment.kind === 'secret' && segment.raw.includes('MIIEpAIBAAKCAQEA'))).toBe(true)
+
+    const header = '-----BEGIN RSA PRIVATE KEY-----'
+    const body = 'MIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----'
+    const headerStart = source.indexOf(header)
+    const bodyStart = source.indexOf('MIIEpAIBAAKCAQEA')
+    const headerProjected = projectSecretSegments(secrets, header, (index) => headerStart + index)
+    const bodyProjected = projectSecretSegments(secrets, body, (index) => bodyStart + index)
+
+    expect(headerProjected).toEqual([{ kind: 'text', text: header }])
+    expect(bodyProjected.some((segment) => segment.kind === 'secret')).toBe(true)
+    expect(bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.masked : segment.text
+    )).join('')).not.toContain('MIIEpAIBAAKCAQEA')
+    expect(bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.raw : segment.text
+    )).join('')).toContain('MIIEpAIBAAKCAQEA')
+  })
+
+  it('projects URL passwords with non-BMP characters without leaking the tail', () => {
+    const cases = [
+      `pass\u{1F511}word`,
+      `secret\u{1F511}`,
+      `\u{1F511}`,
+      `ab\u{1D400}cd`,
+    ]
+    for (const password of cases) {
+      const source = `> postgres://admin:${password}@db.example.com`
+      const secrets = scanSecretSegments(source)
+      const scanned = secrets.find((segment) => segment.kind === 'secret')
+      expect(scanned).toMatchObject({ kind: 'secret', raw: password })
+      expect(scanned && scanned.kind === 'secret' ? scanned.masked : '').toBe(
+        MASK.repeat([...password].length),
+      )
+
+      const display = `postgres://admin:${password}@db.example.com`
+      const displayStart = source.indexOf(display)
+      const projected = projectSecretSegments(secrets, display, (index) => displayStart + index)
+      const shown = projected.map((segment) => (
+        segment.kind === 'secret' ? segment.masked : segment.text
+      )).join('')
+      const passwordSegment = projected.find((segment) => segment.kind === 'secret' && segment.raw === password)
+
+      expect(shown).not.toContain(password)
+      expect(shown).not.toContain('\u{1F511}')
+      expect(shown).not.toContain('\u{1D400}')
+      expect(passwordSegment).toBeDefined()
+      expect(passwordSegment && passwordSegment.kind === 'secret'
+        ? [...passwordSegment.masked].every((ch) => ch === MASK)
+        : false).toBe(true)
+    }
+  })
+
   it('stays linear on repeated header citations and still masks a later truncated body', () => {
     const citation = 'A -----BEGIN PRIVATE KEY----- header only.\n'
     const many = citation.repeat(10_000)
@@ -156,5 +213,50 @@ describe('scanSecretSegments', () => {
       start: citation.length * 50,
       end: mixed.length,
     })
+  })
+
+  it('projects a truncated private key across fragments in linear time, including surrogates and newlines', () => {
+    const header = '-----BEGIN PRIVATE KEY-----'
+    const keyBody = 'MIIEpAIBAAKCAQEA'
+    const logLine = `diag \u{1F511} dump\n`
+    const logs = logLine.repeat(1_500)
+    const source = `> ${header}\n${keyBody}\n${logs}`
+    const secrets = scanSecretSegments(source)
+    const scanned = secrets.find((segment) => segment.kind === 'secret')
+    expect(scanned).toMatchObject({ kind: 'secret', start: source.indexOf(header), end: source.length })
+
+    const headerStart = source.indexOf(header)
+    const body = `${keyBody}\n${logs}`
+    const bodyStart = source.indexOf(keyBody)
+    const headerProjected = projectSecretSegments(secrets, header, (index) => headerStart + index)
+
+    const started = Date.now()
+    const bodyProjected = projectSecretSegments(secrets, body, (index) => bodyStart + index)
+    expect(Date.now() - started).toBeLessThan(250)
+
+    expect(headerProjected).toEqual([{ kind: 'text', text: header }])
+    expect(bodyProjected.some((segment) => segment.kind === 'secret')).toBe(true)
+    const shown = bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.masked : segment.text
+    )).join('')
+    expect(shown).not.toContain(keyBody)
+    expect(shown).not.toContain('dump')
+    expect(shown).not.toContain('\u{1F511}')
+    expect(shown).toContain('\n')
+    expect(bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.raw : segment.text
+    )).join('')).toBe(body)
+
+    const later = logLine
+    const laterStart = source.lastIndexOf(logLine)
+    const laterProjected = projectSecretSegments(secrets, later, (index) => laterStart + index)
+    const laterShown = laterProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.masked : segment.text
+    )).join('')
+    expect(laterProjected.some((segment) => segment.kind === 'secret')).toBe(true)
+    expect(laterShown).not.toContain('dump')
+    expect(laterShown).not.toContain('\u{1F511}')
+    expect(laterShown).toContain('\n')
+    expect([...laterShown.replaceAll('\n', '')].every((ch) => ch === MASK)).toBe(true)
   })
 })

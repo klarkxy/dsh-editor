@@ -81,6 +81,59 @@ describe('ChatSecretText', () => {
     expect(assistantHtml).toContain(key)
   })
 
+  it('masks a private-key body in a user bubble after quote parsing splits off the header', () => {
+    const body = 'MIIEpAIBAAKCAQEA'
+    const userRow = {
+      id: 'u1',
+      role: 'user' as const,
+      text: `> -----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----`,
+    }
+    const html = renderToStaticMarkup(createElement(ChatRowView, {
+      row: userRow,
+      ctx: {} as ShellContext,
+      sessionId: 's1',
+      locale: 'zh',
+      cardTick: 0,
+      enter: false,
+      messageCardContext: { sessionId: 's1', locale: 'zh', onApplied: () => {}, refresh: () => {}, note: () => {} },
+      onApplied: () => {},
+    }))
+    expect(html).toContain('dsh-partner__bubble')
+    expect(html).toContain('data-testid="dsh-chat-user-quote"')
+    expect(html).toContain('data-testid="dsh-chat-secret"')
+    expect(html).toContain('-----BEGIN RSA PRIVATE KEY-----')
+    expect(html).not.toContain(body)
+    expect(userRow.text).toContain(body)
+  })
+
+  it('masks a quoted URL password that contains non-BMP characters', () => {
+    const password = `pass\u{1F511}word`
+    const userRow = {
+      id: 'u1',
+      role: 'user' as const,
+      text: `> postgres://admin:${password}@db.example.com\n\n请帮我看这条连接`,
+    }
+    const html = renderToStaticMarkup(createElement(ChatRowView, {
+      row: userRow,
+      ctx: {} as ShellContext,
+      sessionId: 's1',
+      locale: 'zh',
+      cardTick: 0,
+      enter: false,
+      messageCardContext: { sessionId: 's1', locale: 'zh', onApplied: () => {}, refresh: () => {}, note: () => {} },
+      onApplied: () => {},
+    }))
+    expect(html).toContain('dsh-partner__bubble')
+    expect(html).toContain('data-testid="dsh-chat-user-quote"')
+    expect(html).toContain('data-testid="dsh-chat-secret"')
+    expect(html).toContain('postgres://admin:')
+    expect(html).toContain('@db.example.com')
+    expect(html).not.toContain(password)
+    expect(html).not.toContain('word')
+    expect(html).not.toContain('\u{1F511}')
+    expect(userRow.text).toContain(password)
+  })
+
   it('toggles reveal/hide state and re-masks when credential raw value changes', () => {
     let state: string | undefined
     const setState = (next: unknown) => {

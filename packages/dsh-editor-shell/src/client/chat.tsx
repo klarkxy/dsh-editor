@@ -100,8 +100,14 @@ import {
   ChatStepItem,
   PendingCard,
   ProjectContextReceiptView,
+  UserBubbleText,
 } from './chat-cards.tsx'
 import { clusterChatRows } from '../model/chat-cards.ts'
+import {
+  computeQuoteTriggerPosition,
+  prependQuoteToDraft,
+  readAssistantSelection,
+} from '../model/chat-quotes.ts'
 export async function settleConversationStop(input: {
   cancel(): Promise<unknown>
   releaseOutgoing(): void
@@ -184,7 +190,12 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const [modelState, setModelState] = useState<ModelPickerState>('loading')
   const modelBlocked = modelState === 'empty' || modelState === 'unavailable'
   const retryModels = () => setModelRevision((value) => value + 1)
+  const chatRef = useRef<HTMLElement | null>(null)
   const historyRef = useRef<HTMLDivElement | null>(null)
+  const selectionSurfaceRef = useRef<HTMLDivElement | null>(null)
+  const selectingQuoteRef = useRef(false)
+  const quoteRangeRef = useRef<Range | null>(null)
+  const [selectionQuote, setSelectionQuote] = useState<{ text: string; left: number; top: number } | null>(null)
   const bottomPinnedRef = useRef(true)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
   useEffect(() => {
@@ -465,10 +476,125 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   }
   /* §5 空状态建议：点击只填入草稿并聚焦输入框，绝不发送。 */
   const fillComposerDraft = (text: string) => {
+    draftRef.current = text
     if (nativeInput.current) nativeInput.current.setDraft(text)
     else projectNativeDraft(text)
     composerRef.current?.focus()
   }
+  const quoteCanApply = !hidden && !snapshot.removed && !voiceActive
+  const dismissSelectionQuote = useCallback(() => {
+    quoteRangeRef.current = null
+    setSelectionQuote(null)
+  }, [])
+  const syncSelectionQuote = useCallback(() => {
+    if (!quoteCanApply) {
+      dismissSelectionQuote()
+      return
+    }
+    const chatEl = chatRef.current
+    const historyEl = historyRef.current
+    if (!chatEl || !historyEl) {
+      dismissSelectionQuote()
+      return
+    }
+    const doc = chatEl.ownerDocument
+    if (selectionSurfaceRef.current?.contains(doc.activeElement)) return
+    const hit = readAssistantSelection(historyEl, doc.getSelection())
+    if (!hit) {
+      dismissSelectionQuote()
+      return
+    }
+    const historyRect = historyEl.getBoundingClientRect()
+    const chatRect = chatEl.getBoundingClientRect()
+    const clientRects = Array.from(hit.range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0)
+    const anchorRect = clientRects.find((rect) => rect.bottom > historyRect.top && rect.top < historyRect.bottom)
+      ?? hit.range.getBoundingClientRect()
+    const position = computeQuoteTriggerPosition({ chatRect, historyRect, anchorRect })
+    if (!position) {
+      dismissSelectionQuote()
+      return
+    }
+    quoteRangeRef.current = hit.range.cloneRange()
+    setSelectionQuote({ text: hit.text, ...position })
+  }, [dismissSelectionQuote, quoteCanApply])
+
+  useEffect(() => {
+    if (!quoteCanApply) {
+      dismissSelectionQuote()
+      return
+    }
+    const historyEl = historyRef.current
+    const doc = historyEl?.ownerDocument
+    if (!historyEl || !doc) return
+    const onPointerDown = () => { selectingQuoteRef.current = true }
+    const onPointerUp = () => {
+      if (!selectingQuoteRef.current) return
+      selectingQuoteRef.current = false
+      syncSelectionQuote()
+    }
+    const onPointerInterrupt = () => {
+      selectingQuoteRef.current = false
+    }
+    const onSelectionChange = () => {
+      if (selectingQuoteRef.current) return
+      syncSelectionQuote()
+    }
+    const onScroll = () => {
+      if (quoteRangeRef.current !== null) syncSelectionQuote()
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && quoteRangeRef.current !== null) {
+        dismissSelectionQuote()
+      }
+    }
+    historyEl.addEventListener('pointerdown', onPointerDown)
+    historyEl.addEventListener('scroll', onScroll, { passive: true })
+    doc.addEventListener('pointerup', onPointerUp)
+    doc.addEventListener('pointercancel', onPointerInterrupt)
+    doc.addEventListener('dragend', onPointerInterrupt)
+    doc.addEventListener('selectionchange', onSelectionChange)
+    doc.addEventListener('keydown', onKeyDown)
+    return () => {
+      selectingQuoteRef.current = false
+      historyEl.removeEventListener('pointerdown', onPointerDown)
+      historyEl.removeEventListener('scroll', onScroll)
+      doc.removeEventListener('pointerup', onPointerUp)
+      doc.removeEventListener('pointercancel', onPointerInterrupt)
+      doc.removeEventListener('dragend', onPointerInterrupt)
+      doc.removeEventListener('selectionchange', onSelectionChange)
+      doc.removeEventListener('keydown', onKeyDown)
+    }
+  }, [dismissSelectionQuote, quoteCanApply, syncSelectionQuote])
+
+  useEffect(() => {
+    dismissSelectionQuote()
+  }, [dismissSelectionQuote, session.sessionId])
+
+  const quoteIntoComposer = useCallback((excerpt: string) => {
+    if (!quoteCanApply) return
+    const next = prependQuoteToDraft(draftRef.current, excerpt)
+    if (next === draftRef.current) return
+    fillComposerDraft(next)
+    requestAnimationFrame(() => {
+      const el = composerRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(next.length, next.length)
+    })
+  }, [quoteCanApply])
+
+  const applySelectionQuote = useCallback(() => {
+    const doc = chatRef.current?.ownerDocument
+    const live = doc ? readAssistantSelection(historyRef.current, doc.getSelection()) : null
+    const excerpt = live?.text ?? selectionQuote?.text ?? ''
+    if (!excerpt) {
+      dismissSelectionQuote()
+      return
+    }
+    quoteIntoComposer(excerpt)
+    doc?.getSelection()?.removeAllRanges()
+    dismissSelectionQuote()
+  }, [dismissSelectionQuote, quoteIntoComposer, selectionQuote])
   const stitched = <>
     {initTurnActive ? <div className="chat-bot-init"><ActivityDots /> {t('chat.botInitializing')}</div> : null}
     {bot.hiddenSegments > 0 ? <UiButton
@@ -516,6 +642,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     </>} />
   return (
     <aside
+      ref={chatRef}
       className={overlay ? 'chat chat-overlay' : 'chat'}
       aria-label={t('chat.assistant')}
       hidden={hidden}
@@ -552,6 +679,30 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
               onPick={fillComposerDraft} />))
           : null}
         />
+      {selectionQuote && quoteCanApply ? (
+        <div
+          ref={selectionSurfaceRef}
+          className="chat-quote-selection"
+          style={{ left: `${selectionQuote.left}px`, top: `${selectionQuote.top}px` }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              dismissSelectionQuote()
+            }
+          }}>
+          <UiButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            className="chat-quote-trigger"
+            data-testid="dsh-chat-quote-trigger"
+            aria-label={t('chat.quoteReply')}
+            onPointerDown={(event) => { event.preventDefault() }}
+            onClick={applySelectionQuote}>
+            {t('chat.quoteReply')}
+          </UiButton>
+        </div>
+      ) : null}
       <form className="composer" onSubmit={submit}>
         {bot.rolling ? <div className="composer-status" role="status">
           <ActivityDots />
@@ -667,4 +818,5 @@ export {
   clusterChatRows,
   PendingCard,
   ProjectContextReceiptView,
+  UserBubbleText,
 }

@@ -27,6 +27,32 @@ defineStyles('dsh.surfaces', 'dsh-chat', `
 
 .radix-themes .chat-row { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 :is(.shell, .dsh-drawer) .chat-row.user { align-self: flex-end; width: fit-content; max-width: 92%; }
+:is(.shell, .dsh-drawer) .chat-user-segments {
+  display: flex; flex-direction: column; gap: var(--dsh-ui-space-2); min-width: 0;
+}
+:is(.shell, .dsh-drawer) .chat-user-text {
+  margin: 0; font-size: var(--dsh-ui-text-base); line-height: var(--dsh-ui-leading-relaxed);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+:is(.shell, .dsh-drawer) .chat-user-quote {
+  margin: 0; padding: var(--dsh-ui-space-1) 0 var(--dsh-ui-space-1) var(--dsh-ui-space-2-5);
+  border-left: 2px solid var(--dsh-ui-accent);
+  max-height: 9rem; overflow-y: auto;
+}
+:is(.shell, .dsh-drawer) .chat-user-quote__text {
+  margin: 0; color: var(--dsh-ui-muted);
+  font-size: var(--dsh-ui-text-sm); line-height: var(--dsh-ui-leading-normal);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+:is(.shell, .dsh-drawer) .chat-assistant-body { min-width: 0; user-select: text; }
+:is(.shell, .dsh-drawer) .chat-quote-selection {
+  position: absolute; z-index: var(--dsh-ui-z-sticky);
+  pointer-events: auto; transform: translateX(-50%);
+}
+:is(.shell, .dsh-drawer) .chat-quote-trigger {
+  border-radius: var(--dsh-ui-radius-full);
+  box-shadow: var(--dsh-ui-elevation-panel);
+}
 /* 搭档回复与作者气泡同用 UI 正文号（无独立聊天字号设置；原稿基准 14px），
    标题/列表在 prose 内保持相对层级。 */
 :is(.shell, .dsh-drawer) :is(.chat-row.assistant, .chat-markdown) {

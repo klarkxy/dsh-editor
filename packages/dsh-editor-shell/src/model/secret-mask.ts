@@ -611,6 +611,8 @@ export type SecretTextSegment =
       readonly end: number
     }
 
+type SecretSpan = Extract<SecretTextSegment, { kind: 'secret' }>
+
 let sharedScanner: CredentialScanner | undefined
 
 /** Create a standalone credential scanner instance. */
@@ -641,6 +643,100 @@ export function scanSecretSegments(text: string): SecretTextSegment[] {
   }
   if (cursor < text.length) {
     segments.push({ kind: 'text', text: text.slice(cursor) })
+  }
+  return segments
+}
+
+/**
+ * UTF-16 index → code-point offset table used by CredentialMasks.
+ * A low-surrogate index maps to the same code point as its high surrogate so a
+ * supplementary-plane character stays one mask slot, matching `range` / `lines`.
+ * Slot `text.length` holds the total code-point count.
+ */
+function codePointOffsetTable(text: string): Uint32Array {
+  const table = new Uint32Array(text.length + 1)
+  let offset = 0
+  for (let index = 0; index < text.length; ) {
+    table[index] = offset
+    const code = text.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        table[index + 1] = offset
+        index += 2
+        offset++
+        continue
+      }
+    }
+    index++
+    offset++
+  }
+  table[text.length] = offset
+  return table
+}
+
+function codePointOffsetAt(table: Uint32Array, textLength: number, utf16Offset: number): number {
+  const end = Math.min(Math.max(0, utf16Offset), textLength)
+  return table[end] as number
+}
+
+/**
+ * Map credentials found in `sourceText` onto a display slice via original indices.
+ * Display characters that belong to one original credential stay one secret span;
+ * a slice whose characters are all still visible (for example a PEM header) stays text.
+ */
+export function projectSecretSegments(
+  sourceSecrets: readonly SecretTextSegment[],
+  displayText: string,
+  sourceIndexAt: (displayIndex: number) => number,
+): SecretTextSegment[] {
+  if (!displayText) return []
+  const secrets = sourceSecrets.filter((segment): segment is SecretSpan => (
+    segment.kind === 'secret'
+  ))
+  if (secrets.length === 0) return [{ kind: 'text', text: displayText }]
+
+  const owner: (SecretSpan | null)[] = Array(displayText.length)
+  for (let displayIndex = 0; displayIndex < displayText.length; displayIndex++) {
+    const sourceIndex = sourceIndexAt(displayIndex)
+    owner[displayIndex] = secrets.find((secret) => secret.start <= sourceIndex && sourceIndex < secret.end) ?? null
+  }
+
+  // One linear pass per credential; reused across the display fragments of that credential.
+  const offsetTables = new Map<SecretSpan, Uint32Array>()
+  const tableOf = (secret: SecretSpan): Uint32Array => {
+    let table = offsetTables.get(secret)
+    if (!table) {
+      table = codePointOffsetTable(secret.raw)
+      offsetTables.set(secret, table)
+    }
+    return table
+  }
+
+  const segments: SecretTextSegment[] = []
+  let cursor = 0
+  while (cursor < displayText.length) {
+    const current = owner[cursor] ?? null
+    let end = cursor + 1
+    while (end < displayText.length && owner[end] === current) end++
+    const raw = displayText.slice(cursor, end)
+    if (!current) {
+      segments.push({ kind: 'text', text: raw })
+    } else {
+      const table = tableOf(current)
+      let masked = ''
+      for (let displayIndex = cursor; displayIndex < end; displayIndex++) {
+        const sourceIndex = sourceIndexAt(displayIndex)
+        const maskIndex = codePointOffsetAt(table, current.raw.length, sourceIndex - current.start)
+        masked += current.masked[maskIndex] ?? MASK
+      }
+      if (masked === raw) {
+        segments.push({ kind: 'text', text: raw })
+      } else {
+        segments.push({ kind: 'secret', raw, masked, start: cursor, end })
+      }
+    }
+    cursor = end
   }
   return segments
 }
