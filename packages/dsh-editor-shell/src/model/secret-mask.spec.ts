@@ -125,4 +125,36 @@ describe('scanSecretSegments', () => {
       },
     ])
   })
+
+  it('masks truncated keys whose header line has trailing spaces', () => {
+    const truncated = '-----BEGIN PRIVATE KEY----- \t\nMIIEpAIBAAKCAQEA'
+    expect(scanSecretSegments(truncated)).toEqual([
+      {
+        kind: 'secret',
+        raw: truncated,
+        masked: `-----BEGIN PRIVATE KEY----- \t\n${MASK.repeat(16)}`,
+        start: 0,
+        end: truncated.length,
+      },
+    ])
+  })
+
+  it('stays linear on repeated header citations and still masks a later truncated body', () => {
+    const citation = 'A -----BEGIN PRIVATE KEY----- header only.\n'
+    const many = citation.repeat(10_000)
+    const started = Date.now()
+    expect(scanSecretSegments(many)).toEqual([{ kind: 'text', text: many }])
+    expect(Date.now() - started).toBeLessThan(1000)
+
+    const truncated = '-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA'
+    const mixed = `${citation.repeat(50)}${truncated}`
+    const segments = scanSecretSegments(mixed)
+    expect(segments.at(-1)).toEqual({
+      kind: 'secret',
+      raw: truncated,
+      masked: `-----BEGIN PRIVATE KEY-----\n${MASK.repeat(16)}`,
+      start: citation.length * 50,
+      end: mixed.length,
+    })
+  })
 })

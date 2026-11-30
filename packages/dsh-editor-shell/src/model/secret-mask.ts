@@ -290,7 +290,9 @@ const BLOCK_FROM = 23
 const BLOCK_END_START = 24
 const BLOCK_END = 25
 const CANDIDATE_START = 26
-const MEMO_SIZE = 27
+/** Earliest header from which this text has no valid `-----END` marker. */
+const BLOCK_NO_END_FROM = 27
+const MEMO_SIZE = 28
 
 function isWideSpace(code: number): boolean {
   return code === 0xa0 || code === 0x1680 || (code >= 0x2000 && code <= 0x200a) || code === 0x2028 || code === 0x2029
@@ -489,18 +491,29 @@ export class CredentialScanner {
     const text = this.text
     let endStart = -1
     let end = -1
-    for (let line = text.indexOf('-----END ', header); line >= 0; line = text.indexOf('-----END ', line + 1)) {
-      const found = this.labelEnd(line + '-----END '.length)
-      if (found < 0) continue
-      endStart = line
-      end = found
-      break
+    const noEndFrom = this.slot(BLOCK_NO_END_FROM)
+    const skipEndSearch = noEndFrom >= 0 && header >= noEndFrom
+    if (!skipEndSearch) {
+      for (let line = text.indexOf('-----END ', header); line >= 0; line = text.indexOf('-----END ', line + 1)) {
+        const found = this.labelEnd(line + '-----END '.length)
+        if (found < 0) continue
+        endStart = line
+        end = found
+        break
+      }
+      if (end < 0) this.memo[BLOCK_NO_END_FROM] = header
     }
     if (end < 0) {
       let body = header
+      while (body < text.length) {
+        const code = text.charCodeAt(body)
+        if (code !== 32 && code !== 9) break
+        body++
+      }
+      const afterHeaderLine = body
       if (text.charCodeAt(body) === 13) body++
       if (text.charCodeAt(body) === 10) body++
-      if (body <= header || body >= text.length) return -1
+      if (body === afterHeaderLine || body >= text.length) return -1
       endStart = text.length
       end = text.length
     }
