@@ -61,12 +61,15 @@ export default defineConfig([
     deps: {
       neverBundle: ['react', 'react-dom', 'react/jsx-runtime'],
       alwaysBundle: [
+        '@deepseek-ai/dsh-deepseek-chat-import/remote',
+        '@deepseek-ai/dsh-typert-protocol/remote-info',
         '@deepseek-ai/dsh-util-workspace-path',
         'dsh-editor-seats',
         'dsh-editor-workbench/contracts',
         'dsh-editor-workspace-kit/natural-order',
         'dsh-editor-novel-kernel/contracts',
         'dsh-manuscript/client/editor-core',
+        'zod',
         // cmdk + @radix-ui/react-dialog 没有自己的 CSS,tsdown 默认会把
         // package.json 里的 production dep 当 external,所以必须显式列进
         // alwaysBundle,让它们进 bundle 而不是运行时 require。
