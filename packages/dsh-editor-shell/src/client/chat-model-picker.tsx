@@ -12,6 +12,20 @@ import { currentModelNeedsKey, effortDisplay } from '../model/chat-model-picker.
 /* 'unavailable' = 目录请求失败（有 note）；'empty' = 请求成功但没有任何可用模型组。 */
 export type ModelPickerState = 'loading' | 'ready' | 'empty' | 'unavailable'
 
+const ROUTE_DELIMITER = '\u001f'
+
+export function routeKey(provider: string, model: string): string {
+  return `${provider}${ROUTE_DELIMITER}${model}`
+}
+
+export function parseRouteKey(value: string): [string, string] | undefined {
+  const index = value.indexOf(ROUTE_DELIMITER)
+  if (index <= 0) return undefined
+  const provider = value.slice(0, index)
+  const model = value.slice(index + ROUTE_DELIMITER.length)
+  return provider && model ? [provider, model] : undefined
+}
+
 export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSetup = true, onSelectModel, disabled }: {
   ctx: ShellContext
   session: SessionFace
@@ -97,10 +111,10 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
     );
   }
   const options = models.groups.flatMap((group) => group.models.map((model) => ({
-    value: `${group.id} ${model.id}`,
+    value: routeKey(group.id, model.id),
     label: `${group.name} · ${model.name || model.id}`,
   })))
-  const currentValue = `${models.current.provider} ${models.current.model}`
+  const currentValue = routeKey(models.current.provider, models.current.model)
   const currentCatalogModel = models.groups
     .find((group) => group.id === models.current.provider)?.models
     .find((model) => model.id === models.current.model)
@@ -126,8 +140,8 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
         disabled={busy || disabled}
         options={options}
         onChange={(next) => {
-          const [provider, model] = next.split(' ')
-          if (provider && model) void choose(provider, model)
+          const parsed = parseRouteKey(next)
+          if (parsed) void choose(parsed[0], parsed[1])
         }} />
       {efforts.length > 0 ? <Flex className="model-effort" flexShrink="0">
         <Select

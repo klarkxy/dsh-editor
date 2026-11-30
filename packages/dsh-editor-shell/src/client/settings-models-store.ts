@@ -10,9 +10,14 @@
 import type {
   ConfigurableProviderView,
   CredentialView,
+  LlmProviderInfo,
   SettingsNamespaceView,
   SettingsPathOpView,
 } from '../dsh-compat.ts'
+
+export function isSettingsConflict(code: string | undefined): boolean {
+  return code === 'settings/conflict' || code === 'settings-conflict'
+}
 
 export function providerIdOf(entry: ConfigurableProviderView): string {
   const provider = entry['provider']
@@ -80,6 +85,40 @@ export type SettingsSchemaOps = {
   hasPath(value: unknown, path: string[]): boolean
 }
 
+export function nativeAuthEnvRefs(entry: Pick<ConfigurableProviderView, 'nativeAuth'>): string[] {
+  const env = entry.nativeAuth?.env
+  if (!Array.isArray(env)) return []
+  return env.filter((ref): ref is string => typeof ref === 'string' && ref.length > 0)
+}
+
+/** Merge `llm/providers` runtime directory metadata into `listConfigurableProviders()` entries. */
+export function joinProviderDirectory(
+  configurable: ConfigurableProviderView[],
+  listed: LlmProviderInfo[],
+): ConfigurableProviderView[] {
+  if (listed.length === 0) return configurable
+  const byId = new Map<string, LlmProviderInfo>()
+  for (const item of listed) {
+    const id = typeof item.provider === 'string' && item.provider.length > 0 ? item.provider : item.id
+    if (id) byId.set(id, item)
+  }
+  return configurable.map((entry) => {
+    const meta = byId.get(providerIdOf(entry))
+    if (meta === undefined) return entry
+    return {
+      ...entry,
+      ...(entry.displayName === undefined && meta.displayName !== undefined ? { displayName: meta.displayName } : {}),
+      ...(entry.name === undefined && meta.name !== undefined ? { name: meta.name } : {}),
+      ...(entry.active === undefined && meta.active !== undefined ? { active: meta.active } : {}),
+      ...(entry.declared === undefined && meta.declared !== undefined ? { declared: meta.declared } : {}),
+      ...(entry.defaultBaseURL === undefined && meta.defaultBaseURL !== undefined ? { defaultBaseURL: meta.defaultBaseURL } : {}),
+      ...(entry.baseURLEnv === undefined && meta.baseURLEnv !== undefined ? { baseURLEnv: meta.baseURLEnv } : {}),
+      ...(entry.nativeAuth === undefined && meta.nativeAuth !== undefined ? { nativeAuth: meta.nativeAuth } : {}),
+      ...(entry.error === undefined && meta.error !== undefined ? { error: meta.error } : {}),
+    }
+  })
+}
+
 /** One joined row the editor renders: provider entry + its settings address + its credential view. */
 export type ProviderRow = {
   entry: ConfigurableProviderView
@@ -87,6 +126,7 @@ export type ProviderRow = {
   removable: boolean
   apiKeyEnv: string | undefined
   credential: CredentialView | undefined
+  credentialChecks?: Record<string, CredentialView>
 }
 
 /** The credential reference a resolved profile names, or undefined when the profile has no `apiKeyEnv`. */
@@ -133,6 +173,11 @@ export function joinProviderRows(
     const namespace = namespaces.get(entry.settingsNs)
     const apiKeyEnv = apiKeyEnvOf(namespace, entry.settingsPath, schema)
     const ref = apiKeyEnv ?? deriveKeyRef(providerIdOf(entry))
+    const checks: Record<string, CredentialView> = {}
+    if (credentials[ref] !== undefined) checks[ref] = credentials[ref]
+    for (const envRef of nativeAuthEnvRefs(entry)) {
+      if (credentials[envRef] !== undefined) checks[envRef] = credentials[envRef]
+    }
     return {
       entry,
       configured:
@@ -145,6 +190,7 @@ export function joinProviderRows(
         !schema.hasPath(namespace.base, entry.settingsPath),
       apiKeyEnv,
       credential: credentials[ref],
+      ...(Object.keys(checks).length > 0 ? { credentialChecks: checks } : {}),
     }
   })
 }
@@ -164,12 +210,26 @@ export function isAccountRow(row: ProviderRow): boolean {
 
 export type AccountPresence = 'signed-in' | 'signed-out' | undefined
 
+function nativeEnvCredentials(row: ProviderRow): CredentialView[] {
+  const envRefs = nativeAuthEnvRefs(row.entry)
+  if (envRefs.length === 0 || row.credentialChecks === undefined) return []
+  return envRefs.map((ref) => row.credentialChecks?.[ref]).filter((view): view is CredentialView => view !== undefined)
+}
+
 /** Whether a row can serve model requests as it stands. */
 export function providerUsable(row: ProviderRow, account?: AccountPresence): boolean {
   if (isAccountRow(row)) return row.entry.active !== false && account === 'signed-in'
   if (row.entry.active === false) return false
-  if (row.apiKeyEnv === undefined) return true
-  return row.credential?.configured === true
+  if (row.credential?.configured === true) return true
+  if (row.apiKeyEnv === undefined) {
+    const envCreds = nativeEnvCredentials(row)
+    if (envCreds.some((cred) => cred.configured === true)) return true
+    if (row.entry.nativeAuth !== undefined && row.entry.nativeAuth.env.length > 0 && row.entry.nativeAuth.oauth !== true) {
+      return false
+    }
+    return true
+  }
+  return false
 }
 
 /** The status dot a row shows next to its name: configured, missing, or no dot. */
@@ -181,6 +241,11 @@ export function credentialDot(row: ProviderRow, account?: AccountPresence): 'con
   }
   if (row.credential?.configured === true) return 'configured'
   if (row.apiKeyEnv !== undefined && row.credential?.configured === false) return 'missing'
+  if (row.apiKeyEnv === undefined) {
+    const envCreds = nativeEnvCredentials(row)
+    if (envCreds.some((cred) => cred.configured === true)) return 'configured'
+    if (row.entry.nativeAuth?.oauth !== true && envCreds.some((cred) => cred.configured === false)) return 'missing'
+  }
   return null
 }
 
@@ -233,13 +298,21 @@ export function protocolChoices(namespace: SettingsNamespaceView | undefined, sc
  * produce no op, which is why edits are path-addressed rather than a rebuilt
  * section.
  */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 export function pathOps(base: string[], before: unknown, after: Record<string, unknown>): SettingsPathOpView[] {
-  const previous =
-    typeof before === 'object' && before !== null && !Array.isArray(before) ? (before as Record<string, unknown>) : {}
+  const previous = isPlainObject(before) ? before : {}
   const ops: SettingsPathOpView[] = []
   for (const [key, value] of Object.entries(after)) {
-    if (JSON.stringify(previous[key]) === JSON.stringify(value)) continue
-    ops.push({ op: 'set', path: [...base, key], value })
+    const prev = previous[key]
+    if (JSON.stringify(prev) === JSON.stringify(value)) continue
+    if (isPlainObject(prev) && isPlainObject(value)) {
+      ops.push(...pathOps([...base, key], prev, value))
+    } else {
+      ops.push({ op: 'set', path: [...base, key], value })
+    }
   }
   for (const key of Object.keys(previous)) {
     if (!(key in after)) ops.push({ op: 'unset', path: [...base, key] })
@@ -271,23 +344,32 @@ export const STANDARD_REASONING_EFFORTS: Readonly<Record<string, string | null>>
   max: 'max',
 }
 
+export const GEMINI_STANDARD_REASONING_EFFORTS: Readonly<Record<string, string | null>> = {
+  minimal: 'minimal',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+}
+
 export type ReasoningChoice = 'off' | 'standard' | 'custom'
 
 /** Classify one model draft's reasoningEfforts for the editor select. */
-export function reasoningChoiceOf(model: Record<string, unknown>): ReasoningChoice {
+export function reasoningChoiceOf(model: Record<string, unknown>, api?: string): ReasoningChoice {
   const value = model['reasoningEfforts']
   if (value === undefined || value === false) return 'off'
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return 'custom'
   const entries = Object.entries(value)
-  const standard = Object.entries(STANDARD_REASONING_EFFORTS)
+  const expected = api === 'google-generative-ai' ? GEMINI_STANDARD_REASONING_EFFORTS : STANDARD_REASONING_EFFORTS
+  const standard = Object.entries(expected)
   return entries.length === standard.length && standard.every(([key, wire]) => (value as Record<string, unknown>)[key] === wire)
     ? 'standard'
     : 'custom'
 }
 
 /** The reasoningEfforts value a choice writes; `undefined` clears the field (patch() deletes undefined keys). */
-export function reasoningEffortsFor(choice: ReasoningChoice): Record<string, string | null> | undefined {
-  return choice === 'standard' ? { ...STANDARD_REASONING_EFFORTS } : undefined
+export function reasoningEffortsFor(choice: ReasoningChoice, api?: string): Record<string, string | null> | undefined {
+  if (choice !== 'standard') return undefined
+  return api === 'google-generative-ai' ? { ...GEMINI_STANDARD_REASONING_EFFORTS } : { ...STANDARD_REASONING_EFFORTS }
 }
 
 /*
@@ -397,16 +479,44 @@ export function modelDrafts(value: unknown): Record<string, unknown>[] {
 /** One validation failure: the offending row's index and the i18n key to surface. */
 export type ModelFailure = {
   index: number
-  key: 'modelIdRequired' | 'modelIdDuplicate' | 'modelNameInvalid' | 'modelContextInvalid' | 'modelMaxTokensInvalid'
+  key:
+    | 'modelIdRequired'
+    | 'modelIdDuplicate'
+    | 'modelNameInvalid'
+    | 'modelContextInvalid'
+    | 'modelMaxTokensInvalid'
+    | 'modelReasoningGeminiInvalid'
+    | 'modelReasoningValueRequired'
+    | 'modelReasoningNeedsLevel'
+}
+
+export function validateReasoningEfforts(
+  value: unknown,
+  api?: string,
+): 'modelReasoningGeminiInvalid' | 'modelReasoningValueRequired' | 'modelReasoningNeedsLevel' | undefined {
+  if (value === undefined || value === false) return undefined
+  if (!isPlainObject(value)) return 'modelReasoningNeedsLevel'
+  const entries = Object.entries(value)
+  const nonOff = entries.filter(([key]) => key !== 'off')
+  if (nonOff.length === 0) return 'modelReasoningNeedsLevel'
+  for (const [key, wire] of entries) {
+    if (key !== 'off' && (typeof wire !== 'string' || wire.trim().length === 0)) {
+      return 'modelReasoningValueRequired'
+    }
+    if (api === 'google-generative-ai') {
+      if (!GEMINI_REASONING_EFFORTS.has(key) || wire !== key) return 'modelReasoningGeminiInvalid'
+    }
+  }
+  return undefined
 }
 
 /**
  * Validate the constraints the serialized schema cannot express: required id,
- * unique id, and the numeric fields being positive integers. The first
- * offending row wins, in declaration order, so the editor can scroll the user
- * to it.
+ * unique id, numeric fields being positive integers, and protocol-compatible
+ * reasoning efforts. The first offending row wins, in declaration order, so
+ * the editor can scroll the user to it.
  */
-export function validateModels(value: unknown): ModelFailure | undefined {
+export function validateModels(value: unknown, api?: string): ModelFailure | undefined {
   if (value === undefined) return undefined
   const models = modelDrafts(value)
   const seen = new Set<string>()
@@ -428,6 +538,8 @@ export function validateModels(value: unknown): ModelFailure | undefined {
     if (maxTokens !== undefined && (typeof maxTokens !== 'number' || !Number.isInteger(maxTokens) || maxTokens <= 0)) {
       return { index, key: 'modelMaxTokensInvalid' }
     }
+    const reasoningError = validateReasoningEfforts(model['reasoningEfforts'], api)
+    if (reasoningError !== undefined) return { index, key: reasoningError }
   }
   return undefined
 }
@@ -567,6 +679,9 @@ export function normalizeBaseURL(raw: string, protocol?: string): string {
   }
   if (protocol === 'anthropic-messages' && pathname.toLowerCase().endsWith('/v1')) {
     pathname = pathname.slice(0, pathname.length - '/v1'.length).replace(/\/+$/, '')
+  }
+  if (protocol === 'google-generative-ai' && pathname === '' && parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com') {
+    pathname = '/v1beta'
   }
   return `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}${parsed.hash}`
 }
