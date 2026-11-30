@@ -50,6 +50,32 @@ describe('reference preview model', () => {
     expect(referenceDocumentExtension('no-ext')).toBe('')
   })
 
+  it('preserves significant leading spaces in root-level and nested file names', () => {
+    expect(classifyReferenceDocument(' 设定.pdf')).toEqual({
+      path: ' 设定.pdf',
+      filename: ' 设定.pdf',
+      directory: '',
+      extension: 'pdf',
+      kind: 'pdf',
+      source: 'workspaceFiles',
+      previewMime: PREVIEW_PDF_MIME,
+      sourceMime: PREVIEW_PDF_MIME,
+    })
+    expect(classifyReferenceDocument('资料/ 大纲.docx')).toEqual({
+      path: '资料/ 大纲.docx',
+      filename: ' 大纲.docx',
+      directory: '资料',
+      extension: 'docx',
+      kind: 'office',
+      source: 'officeKit',
+      previewMime: PREVIEW_PDF_MIME,
+      sourceMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    })
+    expect(referenceDocumentExtension(' 设定.PDF')).toBe('pdf')
+    expect(isPdfPreviewPath(' 设定.pdf')).toBe(true)
+    expect(isOfficePreviewPath('资料/ 大纲.docx')).toBe(true)
+  })
+
   it('classifies Office documents to officeKit and PDFs to workspaceFiles with MIME types', () => {
     expect(classifyReferenceDocument('资料/世界观设定.docx')).toEqual({
       path: '资料/世界观设定.docx',

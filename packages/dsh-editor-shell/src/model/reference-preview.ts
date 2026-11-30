@@ -30,7 +30,7 @@ const OFFICE_MIME_BY_EXTENSION: Readonly<Record<OfficePreviewExtension, string>>
 const OFFICE_EXTENSION_SET = new Set<string>(OFFICE_PREVIEW_EXTENSIONS)
 
 function normalizeSlashes(path: string): string {
-  return path.trim().replace(/\\/g, '/')
+  return path.replace(/\\/g, '/')
 }
 
 /** Extract the lowercase extension (without leading dot) of a file path. */

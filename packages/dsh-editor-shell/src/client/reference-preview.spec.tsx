@@ -102,6 +102,7 @@ describe('ReferencePreviewSurface', () => {
     expect(html).toContain('重新加载')
     expect(html).toContain('返回稿纸')
     expect(html).toContain('blob:dsh/ready-1')
+    expect(html).toContain('data-testid="dsh-reference-preview-frame"')
     expect(html).toContain('SimSun')
   })
 
@@ -257,6 +258,28 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
     const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: 'fast.pdf', onClose() {} }))
     expect(createdUrls).toEqual(['blob:test/1'])
     expect(element.props.blobUrl).toBe('blob:test/1')
+  })
+
+  it('sends leading-space filenames to the host unchanged', async () => {
+    const readBytes = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        absolutePath: '/work/ 设定.pdf',
+        version: 'v1',
+        offset: 0,
+        eof: true,
+        data: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      },
+    }))
+    const ctx = { remote: { workspaceFiles: { readBytes } } } as never
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: ' 设定.pdf', onClose() {} }))
+    await flushAsync()
+    expect(readBytes).toHaveBeenCalledWith('s1', ' 设定.pdf', {}, expect.any(AbortSignal))
+
+    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: ' 设定.pdf', onClose() {} }))
+    expect(element.props.descriptor.path).toBe(' 设定.pdf')
+    expect(element.props.descriptor.filename).toBe(' 设定.pdf')
+    expect(element.props.status).toBe('ready')
   })
 
   it('surfaces unavailable service and reloads cleanly on retry', async () => {
