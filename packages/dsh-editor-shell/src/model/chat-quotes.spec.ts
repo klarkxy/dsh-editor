@@ -33,6 +33,15 @@ describe('quoteTextOf and messageQuoteRanges', () => {
     expect(quoteTextOf(text.slice(ranges[0]!.start, ranges[0]!.end))).toBe('第一段')
     expect(quoteTextOf(text.slice(ranges[1]!.start, ranges[1]!.end))).toBe('第二段')
   })
+
+  it('skips > lines inside fenced code blocks and keeps original quote indices', () => {
+    const text = '> 雨停的时候，信还没有拆。\n\n```\nterminal\n> look\n```\n\n> 第二处\n\n请对照这段记录'
+    const ranges = messageQuoteRanges(text)
+    expect(ranges).toHaveLength(2)
+    expect(text.slice(ranges[0]!.start, ranges[0]!.end)).toBe('> 雨停的时候，信还没有拆。')
+    expect(text.slice(ranges[1]!.start, ranges[1]!.end)).toBe('> 第二处')
+    expect(text.slice(ranges[0]!.end, ranges[1]!.start)).toContain('> look')
+  })
 })
 
 describe('parseQuotedUserText', () => {
@@ -68,13 +77,65 @@ describe('parseQuotedUserText', () => {
       { kind: 'quote', text: '只有引用', raw: '> 只有引用' },
     ])
   })
+
+  it('keeps fenced > lines as literal text beside real quotes', () => {
+    expect(parseQuotedUserText('> 雨停的时候，信还没有拆。\n\n```\nterminal\n> look\n```\n\n请对照这段记录')).toEqual([
+      {
+        kind: 'quote',
+        text: '雨停的时候，信还没有拆。',
+        raw: '> 雨停的时候，信还没有拆。',
+      },
+      { kind: 'text', text: '```\nterminal\n> look\n```\n\n请对照这段记录' },
+    ])
+  })
+
+  it('does not treat an entire fenced terminal log as quotes', () => {
+    const fenced = '```bash\n$ cat notes\n> look\n> still a prompt\n```'
+    expect(parseQuotedUserText(fenced)).toEqual([{ kind: 'text', text: fenced }])
+    expect(messageQuoteRanges(fenced)).toEqual([])
+  })
+
+  it('still quotes a fenced block that is itself marked as a blockquote', () => {
+    expect(parseQuotedUserText('> ```\n> > look\n> ```')).toEqual([
+      { kind: 'quote', text: '```\n> look\n```', raw: '> ```\n> > look\n> ```' },
+    ])
+  })
+
+  it('ignores > lines inside tilde fences and unclosed fences', () => {
+    const tilde = '~~~\n> look\n~~~\n\n> 有效引用'
+    const tildeRanges = messageQuoteRanges(tilde)
+    expect(tildeRanges).toHaveLength(1)
+    expect(tilde.slice(tildeRanges[0]!.start, tildeRanges[0]!.end)).toBe('> 有效引用')
+
+    const unclosed = '```\n> look\n> still inside'
+    expect(messageQuoteRanges(unclosed)).toEqual([])
+    expect(parseQuotedUserText(unclosed)).toEqual([{ kind: 'text', text: unclosed }])
+  })
+
+  it('requires a closing fence at least as long as the opener', () => {
+    const text = '````\n```\n> look\n````\n\n> 有效引用'
+    const ranges = messageQuoteRanges(text)
+    expect(ranges).toHaveLength(1)
+    expect(text.slice(ranges[0]!.start, ranges[0]!.end)).toBe('> 有效引用')
+  })
 })
 
 describe('formatQuoteMarkdown and prependQuoteToDraft', () => {
   it('formats single-line and multi-line excerpts as Markdown blockquotes', () => {
-    expect(formatQuoteMarkdown('  第一句  ')).toBe('> 第一句')
+    expect(formatQuoteMarkdown('  第一句  ')).toBe('>   第一句')
     expect(formatQuoteMarkdown('第一段\r\n\r\n第二段')).toBe('> 第一段\n>\n> 第二段')
     expect(formatQuoteMarkdown('   \n\t  ')).toBe('')
+  })
+
+  it('preserves relative indent when quoting indented code through to the draft', () => {
+    const selected = '    step_one()\n    step_two()'
+    const excerpt = normalizeSelectedExcerpt(selected)
+    expect(excerpt).toBe(selected)
+    expect(formatQuoteMarkdown(excerpt!)).toBe('>     step_one()\n>     step_two()')
+    expect(prependQuoteToDraft('', excerpt!)).toBe('>     step_one()\n>     step_two()\n\n')
+    expect(prependQuoteToDraft('请解释这两步', excerpt!)).toBe(
+      '>     step_one()\n>     step_two()\n\n请解释这两步',
+    )
   })
 
   it('prefixes quotes to empty or existing drafts without overwriting author text', () => {
@@ -88,7 +149,10 @@ describe('formatQuoteMarkdown and prependQuoteToDraft', () => {
 
 describe('assistant selection validation and trigger placement', () => {
   it('normalizes selected excerpts and rejects whitespace-only selections', () => {
-    expect(normalizeSelectedExcerpt('  a\r\nb  ')).toBe('a\nb')
+    expect(normalizeSelectedExcerpt('  a\r\nb  ')).toBe('  a\nb')
+    expect(normalizeSelectedExcerpt('\n    step_one()\n    step_two()\n')).toBe(
+      '    step_one()\n    step_two()',
+    )
     expect(normalizeSelectedExcerpt('  \n\t ')).toBeNull()
   })
 
@@ -123,7 +187,18 @@ describe('assistant selection validation and trigger placement', () => {
     })).toEqual({
       source: sourceA,
       range: { startContainer: nodeA1, endContainer: nodeA2 },
-      text: '选中一段回复',
+      text: '  选中一段回复',
+    })
+
+    expect(readAssistantSelection(root, {
+      rangeCount: 1,
+      isCollapsed: false,
+      getRangeAt: () => ({ startContainer: nodeA1, endContainer: nodeA2 }) as unknown as Range,
+      toString: () => '    step_one()\n    step_two()',
+    })).toEqual({
+      source: sourceA,
+      range: { startContainer: nodeA1, endContainer: nodeA2 },
+      text: '    step_one()\n    step_two()',
     })
 
     expect(readAssistantSelection(root, {

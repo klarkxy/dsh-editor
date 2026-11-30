@@ -252,6 +252,17 @@ describe('message quotes in ChatRowView and UserBubbleText', () => {
     expect(html).toContain('a &gt; b 普通文本')
   })
 
+  it('does not render fenced > lines as quotes beside a real blockquote', () => {
+    const html = renderToStaticMarkup(createElement(UserBubbleText, {
+      text: '> 雨停的时候，信还没有拆。\n\n```\nterminal\n> look\n```\n\n请对照这段记录',
+    }))
+    expect(html).toContain('<blockquote')
+    expect(html).toContain('雨停的时候，信还没有拆。')
+    expect(html).toContain('```\nterminal\n&gt; look\n```')
+    expect(html).toContain('请对照这段记录')
+    expect(html.match(/<blockquote/g)).toHaveLength(1)
+  })
+
   it('marks settled assistant reply bodies as quote selection sources', () => {
     const html = renderToStaticMarkup(createElement(ChatRowView, {
       row: row({ id: 'a1', role: 'assistant', text: '可以先收紧第一段的动作描写。' }),

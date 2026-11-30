@@ -23,16 +23,90 @@ export function quoteTextOf(text: string): string {
 
 /**
  * Recognize consecutive explicitly marked Markdown blockquote lines.
- * Inline `>` characters and blank blockquotes are ignored.
+ * Inline `>` characters, blank blockquotes, and `>` lines inside fenced
+ * code blocks are ignored. Returned offsets stay in the original string.
  */
 export function messageQuoteRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
+  const fences = markdownFenceRanges(text)
   for (const match of text.matchAll(/^ {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gmu)) {
+    const start = match.index
+    const end = start + match[0].length
+    if (overlapsFence(start, end, fences)) continue
     if (quoteTextOf(match[0]).trim() !== '') {
-      ranges.push({ start: match.index, end: match.index + match[0].length })
+      ranges.push({ start, end })
     }
   }
   return ranges
+}
+
+/**
+ * CommonMark fenced code blocks (` ``` ` / `~~~`, 0–3 space indent).
+ * Unclosed fences run through the end of the string.
+ */
+function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
+  const ranges: MessageQuoteRange[] = []
+  let i = 0
+  let open: { start: number; marker: string; length: number } | null = null
+  while (i < text.length) {
+    const lineStart = i
+    let contentEnd = i
+    while (contentEnd < text.length && text[contentEnd] !== '\n' && text[contentEnd] !== '\r') {
+      contentEnd++
+    }
+    let next = contentEnd
+    if (next < text.length && text[next] === '\r') next++
+    if (next < text.length && text[next] === '\n') next++
+    const line = text.slice(lineStart, contentEnd)
+    if (open) {
+      if (isClosingFence(line, open.marker, open.length)) {
+        ranges.push({ start: open.start, end: next })
+        open = null
+      }
+    } else {
+      const fence = openingFence(line)
+      if (fence) open = { start: lineStart, ...fence }
+    }
+    if (next === i) break
+    i = next
+  }
+  if (open) ranges.push({ start: open.start, end: text.length })
+  return ranges
+}
+
+function openingFence(line: string): { marker: string; length: number } | null {
+  let i = 0
+  while (i < 3 && i < line.length && line[i] === ' ') i++
+  const marker = line[i]
+  if (marker !== '`' && marker !== '~') return null
+  let length = 0
+  while (i < line.length && line[i] === marker) {
+    length++
+    i++
+  }
+  if (length < 3) return null
+  if (marker === '`' && line.slice(i).includes('`')) return null
+  return { marker, length }
+}
+
+function isClosingFence(line: string, marker: string, minLength: number): boolean {
+  let i = 0
+  while (i < 3 && i < line.length && line[i] === ' ') i++
+  let length = 0
+  while (i < line.length && line[i] === marker) {
+    length++
+    i++
+  }
+  if (length < minLength) return false
+  while (i < line.length) {
+    if (line[i] !== ' ' && line[i] !== '\t') return false
+    i++
+  }
+  return true
+}
+
+function overlapsFence(start: number, end: number, fences: readonly MessageQuoteRange[]): boolean {
+  return fences.some((fence) => start < fence.end && end > fence.start)
 }
 
 function stripTrailingQuoteSeparator(text: string): string {
@@ -73,11 +147,19 @@ export function parseQuotedUserText(text: string): readonly UserTextSegment[] {
 }
 
 /**
+ * Normalize newlines and drop surrounding blank lines, keeping first-line indent.
+ * `trim()` is only used to decide emptiness so indented code stays intact.
+ */
+function normalizeExcerptText(raw: string): string {
+  return raw.replace(/\r\n?/gu, '\n').replace(/^\n+/u, '').trimEnd()
+}
+
+/**
  * Format a selected excerpt as a Markdown blockquote string.
  */
 export function formatQuoteMarkdown(excerpt: string): string {
-  const normalized = excerpt.replace(/\r\n?/gu, '\n').trim()
-  if (!normalized) return ''
+  const normalized = normalizeExcerptText(excerpt)
+  if (normalized.trim() === '') return ''
   return normalized
     .split('\n')
     .map((line) => (line.length > 0 ? `> ${line}` : '>'))
@@ -98,8 +180,8 @@ export function prependQuoteToDraft(draft: string, excerpt: string): string {
 
 /** Normalize browser-selected text and reject whitespace-only selections. */
 export function normalizeSelectedExcerpt(raw: string): string | null {
-  const normalized = raw.replace(/\r\n?/gu, '\n').trim()
-  return normalized === '' ? null : normalized
+  const normalized = normalizeExcerptText(raw)
+  return normalized.trim() === '' ? null : normalized
 }
 
 export type AssistantSelectionResult = {
