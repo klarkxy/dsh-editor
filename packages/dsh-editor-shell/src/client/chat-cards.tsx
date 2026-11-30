@@ -34,6 +34,7 @@ import { Disclosure } from '../ui/disclosure.tsx'
 import { t, type Locale } from '../i18n/index.ts'
 import { WritingChangeCard } from './chat-writing-change.tsx'
 import { LegacyProposalCard } from './chat-proposal.tsx'
+import { ChatSecretText } from './chat-secret-text.tsx'
 import { displayTreeFileName } from '../project-files.ts'
 import type { ShellContext } from './shared.ts'
 
@@ -462,7 +463,7 @@ export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
       {row.role === 'user'
         ? <div className="dsh-partner__bubble">
           <Text size="2" as="p">
-            {row.text || t('chat.noText')}
+            {row.text ? <ChatSecretText text={row.text} /> : t('chat.noText')}
           </Text>
           {row.detail ? <Text as="p" size="1" color="gray" mt="1">
             {row.detail}

@@ -16,6 +16,7 @@ import {
   ChatEntry, ChatProcessBlock, ChatProcessStack, ChatRowView, ChatStepFromRow, ChatStepItem,
   PendingCard, ProjectContextReceiptView,
 } from './chat-cards.tsx'
+import { ChatSecretText } from './chat-secret-text.tsx'
 import { clusterChatRows, processDetailRows } from '../model/chat-cards.ts'
 import { canImportDeepseekChat } from '../model/chat-import.ts'
 import { ChatImportControl } from './chat-import-dialog.tsx'
@@ -161,7 +162,7 @@ export function ChatHistory({
             enter={isNewMessage('local-outgoing')}>
             <div className="dsh-partner__bubble">
               <Text size="2" as="p">
-                {outgoing.text}
+                <ChatSecretText text={outgoing.text} />
               </Text>
               {outgoing.projectContextReceipt ? <ProjectContextReceiptView receipt={outgoing.projectContextReceipt} /> : null}
               <Text size="1" color="gray" mt="1" role={outgoing.state === 'failed' ? 'alert' : 'status'}>
@@ -197,7 +198,7 @@ export function ChatHistory({
             key={`queue:${item.requestId}`}
             enter={isNewMessage(`queue:${item.requestId}`)}>
             <Text size="2" as="p">
-              {item.text}
+              <ChatSecretText text={item.text} />
             </Text>
             <Text size="1" color="gray">
               {item.placement === 'queued' ? t('chat.queued') : t('chat.steering')}

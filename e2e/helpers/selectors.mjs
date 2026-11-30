@@ -169,6 +169,8 @@ export const S = Object.freeze({
   composerInput: 'aside.chat textarea[aria-label="输入消息"]',
   composerInputInner: 'textarea[aria-label="输入消息"]',
   chatMarkdown: '.chat-markdown',
+  chatSecret: '[data-testid="dsh-chat-secret"]',
+  chatSecretToggle: '[data-testid="dsh-chat-secret-toggle"]',
   chatOutlineTrigger: '[data-testid="dsh-chat-outline-trigger"]',
   chatOutlinePopover: '[data-testid="dsh-chat-outline-popover"]',
   chatOutlineItem: '[data-testid="dsh-chat-outline-item"]',
