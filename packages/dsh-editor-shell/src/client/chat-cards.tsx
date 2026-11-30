@@ -34,6 +34,7 @@ import { Disclosure } from '../ui/disclosure.tsx'
 import { t, type Locale } from '../i18n/index.ts'
 import { WritingChangeCard } from './chat-writing-change.tsx'
 import { LegacyProposalCard } from './chat-proposal.tsx'
+import { ChatSecretText } from './chat-secret-text.tsx'
 import { displayTreeFileName } from '../project-files.ts'
 import type { ShellContext } from './shared.ts'
 
@@ -420,7 +421,7 @@ export function UserBubbleText({ text }: { text: string }) {
   if (!segments.some((segment) => segment.kind === 'quote')) {
     return (
       <Text size="2" as="p" className="chat-user-text">
-        {text}
+        <ChatSecretText text={text} />
       </Text>
     )
   }
@@ -434,13 +435,13 @@ export function UserBubbleText({ text }: { text: string }) {
             data-testid="dsh-chat-user-quote"
             aria-label={t('chat.quotedExcerpt')}>
             <Text as="p" className="chat-user-quote__text">
-              {segment.text}
+              <ChatSecretText text={segment.text} />
             </Text>
           </blockquote>
         )
         : (
           <Text key={`text:${index}`} size="2" as="p" className="chat-user-text">
-            {segment.text}
+            <ChatSecretText text={segment.text} />
           </Text>
         ))}
     </div>

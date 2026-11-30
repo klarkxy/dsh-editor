@@ -1,9 +1,11 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ScrollArea, Text } from '../ui/index.ts'
 import { ChatHistory } from './chat-history.tsx'
 import { ChatImportControl } from './chat-import-dialog.tsx'
 import { ChatEntry, ChatProcessBlock, ChatProcessStack, ChatRowView, ChatStepItem, PendingCard } from './chat-cards.tsx'
+import { ChatSecretText } from './chat-secret-text.tsx'
 import { clusterChatRows } from '../model/chat-cards.ts'
 import { PluginChatEvents } from './plugin-surfaces.tsx'
 import type { EditorRemote, SessionFace, WorkspaceId } from '../dsh-compat.ts'
@@ -77,6 +79,23 @@ describe('ChatHistory boundary', () => {
     expect(failed.some((element) => element.type === Text && element.props.role === 'alert')).toBe(true)
     expect(elements(ChatHistory({ ...input, outgoingIsCanonical: true }))
       .filter((element) => element.type === ChatEntry)).toHaveLength(0)
+  })
+
+  it('masks credentials in queued prompts while the previous turn is still running', () => {
+    const token = `ghp_${'a1b2c3'.repeat(6)}`
+    const queued = { requestId: 'q1', placement: 'queued' as const, text: `请用 ${token} 继续` }
+    const input = props({
+      snapshot: { ...props().snapshot, running: true },
+      historyBlocks: clusterChatRows([{ id: 'user:1', role: 'user' as const, text: '上一轮' }]),
+      queuedSubmissions: [queued],
+    })
+    const tree = elements(ChatHistory(input))
+    expect(tree.find((element) => element.key === 'queue:q1')).toBeTruthy()
+    expect(tree.find((element) => element.type === ChatSecretText)?.props.text).toBe(queued.text)
+    expect(queued.text).toContain(token)
+    const html = renderToStaticMarkup(ChatHistory(input))
+    expect(html).not.toContain(token)
+    expect(html).toContain('已排队')
   })
 
   it('lets author scroll release and resume the existing follow ref without hiding empty streams', () => {
