@@ -32,6 +32,10 @@ export interface NavigationPolicy {
   setExpected(expected: URL): void
 }
 
+/** Renderer CSP. `frame-src blob:` is only for official Office/PDF preview iframes; http(s) and wildcard frames stay blocked. */
+export const APP_CONTENT_SECURITY_POLICY =
+  "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src blob:; frame-ancestors 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; worker-src 'self' blob:"
+
 export function installNavigationPolicy(contents: RestrictedWebContents, expected: URL): NavigationPolicy {
   let allowed = expected
   contents.on('will-navigate', (event, candidate) => {
@@ -42,9 +46,7 @@ export function installNavigationPolicy(contents: RestrictedWebContents, expecte
   contents.session.webRequest?.onHeadersReceived((details, callback) => callback({
     responseHeaders: {
       ...(details.responseHeaders ?? {}),
-      'Content-Security-Policy': [
-        "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; worker-src 'self' blob:",
-      ],
+      'Content-Security-Policy': [APP_CONTENT_SECURITY_POLICY],
     },
   }))
   return { setExpected(expectedUrl) { allowed = expectedUrl } }
