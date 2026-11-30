@@ -13,6 +13,7 @@ import {
 } from 'react';
 import {
   chatRows,
+  loadOlder,
   partialView,
   send,
   stop,
@@ -59,6 +60,15 @@ import { botSegmentMarkerTime, recapForSegment } from '../model/bot-conversation
 import { PartnerEmptyState, PartnerSetupState } from '../app/assistant/partner-empty.tsx'
 import { useAuxRailActionsHost } from '../app/shell/aux-rail.tsx'
 import { ChatHistory } from './chat-history.tsx'
+import { ChatOutlineTrigger, projectionSource } from './chat-outline.tsx'
+import {
+  countVisibleToolRows,
+  formatOutlineState,
+  formatStatsState,
+  parseTurnOutline,
+  resolveRowTurnSeqs,
+  type OutlineItemView,
+} from '../model/chat-outline-stats.ts'
 import type { ChatOutgoing } from '../model/chat-history.ts'
 import { ModelPicker, type ModelPickerState } from './chat-model-picker.tsx'
 import { useBotConversation, useBotSettings } from './bot-conversation.ts'
@@ -174,6 +184,68 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const rows = useMemo(() => chatRows(transcript), [transcript.nodes, locale])
   const historyBlocks = useMemo(() => clusterChatRows(rows, messageCards), [rows, messageCards, messageCardTick])
   const visibleCalls = useMemo(() => visibleRunningCalls(transcript.runningCalls ?? []), [transcript.runningCalls])
+  const turnOutlineSource = useMemo(() => projectionSource(session, 'turnOutline'), [session])
+  const sessionStatsSource = useMemo(() => projectionSource(session, 'sessionStats'), [session])
+  const rawTurnOutline = useObservable(turnOutlineSource)
+  const rawSessionStats = useObservable(sessionStatsSource)
+  const parsedTurnOutline = useMemo(() => parseTurnOutline(rawTurnOutline), [rawTurnOutline])
+  const turnSeqByRowId = useMemo(
+    () => resolveRowTurnSeqs(rows, parsedTurnOutline),
+    [rows, parsedTurnOutline],
+  )
+  const loadedTurnSeqs = useMemo(() => new Set(turnSeqByRowId.values()), [turnSeqByRowId])
+  const outlineState = useMemo(
+    () => formatOutlineState(rawTurnOutline, loadedTurnSeqs),
+    [rawTurnOutline, loadedTurnSeqs],
+  )
+  const visibleToolCount = useMemo(() => countVisibleToolRows(rows), [rows])
+  const statsState = useMemo(
+    () => formatStatsState(rawSessionStats, visibleToolCount),
+    [rawSessionStats, visibleToolCount],
+  )
+  const pendingJumpSeqRef = useRef<number | null>(null)
+  useEffect(() => { pendingJumpSeqRef.current = null }, [session.sessionId])
+  const scrollToTurnSeq = useCallback((seq: number): boolean => {
+    const container = historyRef.current
+    if (!container) return false
+    const target = container.querySelector<HTMLElement>(`[data-turn-seq="${seq}"]`)
+    if (!target) return false
+    bottomPinnedRef.current = false
+    const reducedMotion = typeof globalThis.matchMedia === 'function'
+      && globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const behavior: ScrollBehavior = reducedMotion ? 'auto' : 'smooth'
+    if (typeof container.scrollTo === 'function'
+      && typeof target.getBoundingClientRect === 'function'
+      && typeof container.getBoundingClientRect === 'function') {
+      const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+      container.scrollTo({ top: Math.max(0, top), behavior })
+    } else if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior, block: 'start' })
+    }
+    return true
+  }, [])
+  const handleSelectOutlineTurn = useCallback((item: OutlineItemView) => {
+    if (scrollToTurnSeq(item.seq)) {
+      pendingJumpSeqRef.current = null
+      return
+    }
+    if (!snapshot.hasMore) return
+    pendingJumpSeqRef.current = item.seq
+    if (!snapshot.loadingOlder) void loadOlder(session)
+  }, [scrollToTurnSeq, snapshot.hasMore, snapshot.loadingOlder, session])
+  useLayoutEffect(() => {
+    const targetSeq = pendingJumpSeqRef.current
+    if (targetSeq === null) return
+    if (scrollToTurnSeq(targetSeq)) {
+      pendingJumpSeqRef.current = null
+      return
+    }
+    if (snapshot.hasMore && !snapshot.loadingOlder) {
+      void loadOlder(session)
+    } else if (!snapshot.hasMore) {
+      pendingJumpSeqRef.current = null
+    }
+  }, [rows, snapshot.hasMore, snapshot.loadingOlder, session, scrollToTurnSeq])
   /* 流式更新跟随到底部；用户主动上翻阅读时松开，回到底部附近再重新跟随。
      依赖全部是记忆化数据:只有历史内容真的变化才补 scrollTop,draft 输入等
      无关重渲染不再触发;用 layout effect 在绘制前完成,避免跟随时闪一帧。
@@ -363,11 +435,19 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   </>
   const suggestionKind = partnerSuggestionKind(activePath)
   const partnerHeader = <PartnerHeader
-    trailing={overlay && onHide ? <UiIconButton
-      label={t('chat.closeAssistant')}
-      onClick={onHide}>
-      <CrossIcon size="sm" />
-    </UiIconButton> : null} />
+    trailing={<>
+      <ChatOutlineTrigger
+        locale={locale}
+        outline={outlineState}
+        stats={statsState}
+        hasMore={snapshot.hasMore}
+        onSelectTurn={handleSelectOutlineTurn} />
+      {overlay && onHide ? <UiIconButton
+        label={t('chat.closeAssistant')}
+        onClick={onHide}>
+        <CrossIcon size="sm" />
+      </UiIconButton> : null}
+    </>} />
   return (
     <aside
       className={overlay ? 'chat chat-overlay' : 'chat'}
@@ -387,6 +467,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         partial={partial} hasPartial={Boolean(transcript.partial)} visibleCalls={visibleCalls}
         queuedSubmissions={queuedSubmissions} pendingItems={pendingItems} outgoing={outgoing}
         outgoingIsCanonical={outgoingIsCanonical} hasTurnError={hasTurnError}
+        turnSeqByRowId={turnSeqByRowId}
         empty={showEmptyHistory
           ? (modelBlocked
             ? <PartnerSetupState

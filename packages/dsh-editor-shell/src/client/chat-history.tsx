@@ -44,6 +44,8 @@ type ChatHistoryProps = {
   outgoing: ChatOutgoing | null
   outgoingIsCanonical: boolean
   hasTurnError: boolean
+  /** Map from row id to `data-turn-seq` anchor value. */
+  turnSeqByRowId?: ReadonlyMap<string, number>
   /** §5 空状态（三条起步建议），由 Chat 在确认为空时传入。 */
   empty?: ReactNode
   /** 之前对话段的只读拼接内容（换段标记与回顾），由 Chat 传入。 */
@@ -55,7 +57,7 @@ export function ChatHistory({
   ctx, session, locale, hidden, renderSlot, snapshot, historyRef, bottomPinnedRef, historyBlocks,
   messageCards, messageCardTick, messageCardContext, handleApplied, isNewMessage, partial,
   hasPartial, visibleCalls, queuedSubmissions, pendingItems, outgoing, outgoingIsCanonical,
-  hasTurnError, empty, stitched,
+  hasTurnError, turnSeqByRowId, empty, stitched,
 }: ChatHistoryProps) {
   const liveOpen = snapshot.running
   const liveSteps = <Fragment>
@@ -108,14 +110,19 @@ export function ChatHistory({
                 locale={locale}
                 cardTick={messageCardTick}
                 enter={isNewMessage(block.row.id)}
+                turnSeq={turnSeqByRowId?.get(block.row.id)}
                 messageCards={messageCards}
                 messageCardContext={messageCardContext}
                 onApplied={handleApplied} />
             )
+            const blockTurnSeq = block.rows
+              .map((row) => turnSeqByRowId?.get(row.id))
+              .find((value) => value !== undefined)
             const attachLive = liveOpen && index === historyBlocks.length - 1
             if (attachLive) return (
               <ChatProcessStack
                 key={block.rows[0]!.id}
+                data-turn-seq={blockTurnSeq}
                 enter={block.rows.some((row) => isNewMessage(row.id)) || visibleCalls.some((call) => isNewMessage(`running:${call.callId}`)) || isNewMessage('partial-thinking')}>
                 {processDetailRows(block.rows).map((row) => <ChatStepFromRow key={row.id} row={row} running />)}
                 {liveSteps}
@@ -125,6 +132,7 @@ export function ChatHistory({
               <ChatProcessBlock
                 key={block.rows[0]!.id}
                 rows={block.rows}
+                data-turn-seq={blockTurnSeq}
                 enter={block.rows.some((row) => isNewMessage(row.id))} />
             )
           })}
