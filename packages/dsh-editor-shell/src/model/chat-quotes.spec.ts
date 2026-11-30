@@ -136,6 +136,24 @@ describe('parseQuotedUserText', () => {
       { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
     ])
   })
+
+  it('opens a non-1 ordered fence after an ATX heading and still quotes the following blockquote', () => {
+    const text = '# 标题\n2. ```text\n> 围栏内\n```\n\n> 这一句需要修改'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 这一句需要修改'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '# 标题\n2. ```text\n> 围栏内\n```' },
+      { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
+    ])
+  })
+
+  it('opens a non-1 ordered fence after an indented list continuation and still quotes the following blockquote', () => {
+    const text = '- 列表项\n  续行\n2. ```text\n> 围栏内\n```\n\n> 这一句需要修改'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 这一句需要修改'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- 列表项\n  续行\n2. ```text\n> 围栏内\n```' },
+      { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
+    ])
+  })
 })
 
 describe('formatQuoteMarkdown and prependQuoteToDraft', () => {
@@ -238,6 +256,34 @@ describe('assistant selection validation and trigger placement', () => {
       isCollapsed: true,
       getRangeAt: () => ({ startContainer: nodeA1, endContainer: nodeA2 }) as unknown as Range,
       toString: () => '折叠',
+    })).toBeNull()
+
+    const afterSource = makeNode({ source: sourceB })
+    ;(afterSource as unknown as { previousSibling: Element }).previousSibling = nodeA2
+    expect(readAssistantSelection(root, {
+      rangeCount: 1,
+      isCollapsed: false,
+      getRangeAt: () => ({
+        startContainer: nodeA1,
+        endContainer: afterSource,
+        endOffset: 0,
+      }) as unknown as Range,
+      toString: () => '最后一段',
+    })).toEqual({
+      source: sourceA,
+      range: { startContainer: nodeA1, endContainer: afterSource, endOffset: 0 },
+      text: '最后一段',
+    })
+
+    expect(readAssistantSelection(root, {
+      rangeCount: 1,
+      isCollapsed: false,
+      getRangeAt: () => ({
+        startContainer: nodeA1,
+        endContainer: afterSource,
+        endOffset: 1,
+      }) as unknown as Range,
+      toString: () => '跨到下一条',
     })).toBeNull()
   })
 

@@ -395,6 +395,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       selectingQuoteRef.current = false
       syncSelectionQuote()
     }
+    const onPointerInterrupt = () => {
+      selectingQuoteRef.current = false
+    }
     const onSelectionChange = () => {
       if (selectingQuoteRef.current) return
       syncSelectionQuote()
@@ -410,6 +413,8 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     historyEl.addEventListener('pointerdown', onPointerDown)
     historyEl.addEventListener('scroll', onScroll, { passive: true })
     doc.addEventListener('pointerup', onPointerUp)
+    doc.addEventListener('pointercancel', onPointerInterrupt)
+    doc.addEventListener('dragend', onPointerInterrupt)
     doc.addEventListener('selectionchange', onSelectionChange)
     doc.addEventListener('keydown', onKeyDown)
     return () => {
@@ -417,6 +422,8 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       historyEl.removeEventListener('pointerdown', onPointerDown)
       historyEl.removeEventListener('scroll', onScroll)
       doc.removeEventListener('pointerup', onPointerUp)
+      doc.removeEventListener('pointercancel', onPointerInterrupt)
+      doc.removeEventListener('dragend', onPointerInterrupt)
       doc.removeEventListener('selectionchange', onSelectionChange)
       doc.removeEventListener('keydown', onKeyDown)
     }

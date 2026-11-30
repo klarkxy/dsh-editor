@@ -51,11 +51,33 @@ function isBlankLine(line: string): boolean {
   return true
 }
 
+function leadingSpaces(line: string): number {
+  let i = 0
+  while (i < line.length && line[i] === ' ') i++
+  return i
+}
+
+/** CommonMark ATX heading: 0–3 indent, 1–6 `#`, then space/tab or end of line. */
+function isAtxHeading(line: string): boolean {
+  let i = 0
+  while (i < 3 && i < line.length && line[i] === ' ') i++
+  if (i >= line.length || line[i] !== '#') return false
+  let hashes = 0
+  while (hashes < 6 && i < line.length && line[i] === '#') {
+    hashes++
+    i++
+  }
+  if (hashes === 0 || (i < line.length && line[i] === '#')) return false
+  return i === line.length || line[i] === ' ' || line[i] === '\t'
+}
+
 function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   let i = 0
   let open: { start: number; marker: string; length: number; closeIndent: number } | null = null
   let inParagraph = false
+  let listOpen = false
+  let listContentIndent = 0
   while (i < text.length) {
     const lineStart = i
     let contentEnd = i
@@ -77,12 +99,29 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
       if (fence) {
         open = { start: lineStart, ...fence }
         inParagraph = false
+        const prefix = listItemPrefix(line)
+        if (prefix) {
+          listOpen = true
+          listContentIndent = prefix.end
+        }
       } else if (isBlankLine(line)) {
         inParagraph = false
       } else {
         const prefix = listItemPrefix(line)
         const listInterrupts: boolean = prefix !== null && !(inParagraph && prefix.ordered && prefix.start !== 1)
-        inParagraph = !listInterrupts
+        if (listInterrupts && prefix) {
+          listOpen = true
+          listContentIndent = prefix.end
+          inParagraph = false
+        } else if (isAtxHeading(line)) {
+          inParagraph = false
+          if (leadingSpaces(line) < listContentIndent) listOpen = false
+        } else if (listOpen && leadingSpaces(line) >= listContentIndent) {
+          inParagraph = false
+        } else {
+          inParagraph = true
+          listOpen = false
+        }
       }
     }
     if (next === i) break
@@ -250,6 +289,26 @@ function closestElement(node: Node | null, selector: string): Element | null {
   return el?.closest(selector) ?? null
 }
 
+function previousContentNode(node: Node): Node | null {
+  let current: Node | null = node
+  while (current) {
+    const sibling = current.previousSibling
+    if (sibling) {
+      let last: Node = sibling
+      while (last.lastChild) last = last.lastChild
+      return last
+    }
+    current = current.parentNode
+  }
+  return null
+}
+
+/** Triple-clicking a last paragraph often ends at offset 0 of the following node. */
+function selectionEndNode(range: Range): Node {
+  if (range.endOffset !== 0) return range.endContainer
+  return previousContentNode(range.endContainer) ?? range.endContainer
+}
+
 /**
  * Validate a non-collapsed single-range selection inside one enabled
  * assistant reply (`[data-chat-quote-source]`) within `root`.
@@ -260,12 +319,13 @@ export function readAssistantSelection(
 ): AssistantSelectionResult | null {
   if (!root || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return null
   const range = selection.getRangeAt(0)
+  const endNode = selectionEndNode(range)
   const startSource = closestElement(range.startContainer, '[data-chat-quote-source]')
-  const endSource = closestElement(range.endContainer, '[data-chat-quote-source]')
+  const endSource = closestElement(endNode, '[data-chat-quote-source]')
   if (!startSource || startSource !== endSource || !root.contains(startSource)) return null
   if (
     closestElement(range.startContainer, '[hidden], [inert], [data-chat-quote-exclude], button')
-    || closestElement(range.endContainer, '[hidden], [inert], [data-chat-quote-exclude], button')
+    || closestElement(endNode, '[hidden], [inert], [data-chat-quote-exclude], button')
   ) {
     return null
   }
