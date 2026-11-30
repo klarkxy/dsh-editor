@@ -387,6 +387,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         partial={partial} hasPartial={Boolean(transcript.partial)} visibleCalls={visibleCalls}
         queuedSubmissions={queuedSubmissions} pendingItems={pendingItems} outgoing={outgoing}
         outgoingIsCanonical={outgoingIsCanonical} hasTurnError={hasTurnError}
+        workspaceId={workspaceId}
+        workspaceTitle={workspace?.title}
+        onOpenImportedSession={(id) => ctx.uiWorkspace?.openSession(id)}
         empty={showEmptyHistory
           ? (modelBlocked
             ? <PartnerSetupState

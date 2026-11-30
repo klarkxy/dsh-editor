@@ -1,8 +1,9 @@
 import { provideOfficialLayout } from './client/official-layout.ts'
 import { provideOfficialSurfaces } from './client/official-surfaces.tsx'
 import { requestPluginNavSection } from './model/plugin-navigation.ts'
+import deepseekChatImportRemote from '@deepseek-ai/dsh-deepseek-chat-import/remote'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SettingsScope } from './dsh-compat.ts'
+import type { EditorRemote, SettingsScope } from './dsh-compat.ts'
 import type { ReactNode } from 'react'
 import { registerRoot } from './root-registration.ts'
 import {
@@ -92,6 +93,30 @@ export { currentSession } from './model/components.ts'
 
 type SettingsSlot = { get<T>(entryId: string): SettingsScope<T> }
 
+export function mountDeepseekChatImportRemote(
+  ctx: Context,
+  remote: EditorRemote & {
+    $mount?: (contribution: unknown) => Promise<() => Promise<void> | void> | (() => void)
+  },
+): void {
+  if (remote.deepseekChatImport || typeof remote.$mount !== 'function') return
+  ctx.effect(() => {
+    let disposed = false
+    let unmount: (() => Promise<void> | void) | undefined
+    void Promise.resolve(remote.$mount!(deepseekChatImportRemote)).then((dispose) => {
+      if (disposed) {
+        void dispose?.()
+        return
+      }
+      unmount = dispose
+    }).catch(() => { /* remote mount unavailable in stripped test contexts */ })
+    return () => {
+      disposed = true
+      void unmount?.()
+    }
+  }, 'dsh-editor-shell.deepseek-chat-import-remote')
+}
+
 export function apply(ctx: Context): void {
   try {
     const client = ctx as ShellContext & { configForms: SettingsSlot }
@@ -126,6 +151,7 @@ export function apply(ctx: Context): void {
     const messageCards = createMessageCardRegistry()
     ctx.provide(COMMANDS_SERVICE, commands)
     ctx.provide(MESSAGE_CARDS_SERVICE, messageCards)
+    mountDeepseekChatImportRemote(ctx, client.remote)
     ctx.inject(['sidebarRight'], (previewCtx) => registerShellRoot(previewCtx as ShellContext, {
       writingScope,
       migrateWriting: migrateWritingPreferences,
