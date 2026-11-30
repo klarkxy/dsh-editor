@@ -15,9 +15,12 @@ import {
   findInvalidTemplate,
   formatKeyValueLines,
   formatMcpArgs,
+  isSettingsConflictCode,
   joinMcpServerRows,
+  maskMcpSecrets,
   parseKeyValueLines,
   parseMcpArgs,
+  summarizeMcpServerRow,
   validateMcpFormDraft,
 } from './settings-mcp-store.ts'
 import { resetLocaleForTests, t } from '../i18n/index.ts'
@@ -162,6 +165,30 @@ describe('mcp arg and key-value helpers', () => {
     expect(formatMcpArgs(['-y', 'has space', 'plain'])).toBe('-y "has space" plain')
   })
 
+  it('keeps quoted Windows UNC prefixes and round-trips format/parse', () => {
+    const unc = '\\\\fileserver\\Team Share'
+    expect(parseMcpArgs(`"${unc}"`)).toEqual({ args: [unc] })
+    expect(parseMcpArgs(formatMcpArgs([unc]))).toEqual({ args: [unc] })
+    expect(parseMcpArgs(formatMcpArgs(['C:\\my folder\\file.js']))).toEqual({
+      args: ['C:\\my folder\\file.js'],
+    })
+    expect(parseMcpArgs(formatMcpArgs(['say "hello"']))).toEqual({ args: ['say "hello"'] })
+  })
+
+  it('splits multiline launch args the way a textarea paste keeps them', () => {
+    expect(parseMcpArgs('--root\n/home/writer')).toEqual({
+      args: ['--root', '/home/writer'],
+    })
+    expect(parseMcpArgs('--root\r\n/home/writer')).toEqual({
+      args: ['--root', '/home/writer'],
+    })
+    const pasted = validateMcpFormDraft(
+      { ...emptyMcpFormDraft(), name: 'fs', command: 'npx', argsText: '--root\n/home/writer' },
+      { mode: 'edit', existingNames: new Set() },
+    )
+    expect(pasted).toMatchObject({ ok: true, entry: { args: ['--root', '/home/writer'] } })
+  })
+
   it('parses env and header lines and validates ${credential:REF} templates', () => {
     expect(parseKeyValueLines('TOKEN=${credential:API_TOKEN}\nEMPTY=', '=')).toEqual({
       entries: { TOKEN: '${credential:API_TOKEN}', EMPTY: '' },
@@ -253,6 +280,97 @@ describe('mcp arg and key-value helpers', () => {
         cwd: '',
       },
     })
+
+    const credentialUrl = validateMcpFormDraft(
+      {
+        ...emptyMcpFormDraft(),
+        name: 'templated',
+        transport: 'streamable-http',
+        url: '${credential:MCP_ENDPOINT}',
+        headersText: 'X-Debug: 1',
+      },
+      { mode: 'edit', existingNames: existing },
+    )
+    expect(credentialUrl).toEqual({
+      ok: true,
+      entry: {
+        transport: 'streamable-http',
+        url: '${credential:MCP_ENDPOINT}',
+        headers: { 'X-Debug': '1' },
+        enabled: true,
+      },
+    })
+
+    const mixedTemplateUrl = validateMcpFormDraft(
+      {
+        ...emptyMcpFormDraft(),
+        name: 'mixed',
+        transport: 'streamable-http',
+        url: 'https://${credential:MCP_HOST}/mcp',
+      },
+      { mode: 'edit', existingNames: existing },
+    )
+    expect(mixedTemplateUrl.ok).toBe(true)
+
+    const stillInvalidLiteral = validateMcpFormDraft(
+      {
+        ...emptyMcpFormDraft(),
+        name: 'bad',
+        transport: 'streamable-http',
+        url: 'ftp://mcp.example.com',
+      },
+      { mode: 'edit', existingNames: existing },
+    )
+    expect(stillInvalidLiteral.ok).toBe(false)
+    if (!stillInvalidLiteral.ok) expect(stillInvalidLiteral.fieldErrors.url).toBe(t('mcp.errUrlInvalid'))
+  })
+
+  it('masks plaintext tokens in list summaries and leaves form drafts intact', () => {
+    expect(maskMcpSecrets('https://user:s3cret@mcp.example.com/mcp?api_key=abc123')).toBe(
+      'https://••••:••••@mcp.example.com/mcp?api_key=••••',
+    )
+    expect(maskMcpSecrets('https://mcp.example.com/mcp?token=${credential:MCP_TOKEN}')).toBe(
+      'https://mcp.example.com/mcp?token=${credential:MCP_TOKEN}',
+    )
+    const httpRow = {
+      name: 'remote',
+      source: 'user' as const,
+      configured: true,
+      config: {
+        transport: 'streamable-http' as const,
+        url: 'https://mcp.example.com/mcp?access_token=super-secret',
+        enabled: true,
+      },
+      status: { state: 'disabled' as const },
+      removable: true,
+      editable: true,
+      controllable: true,
+    }
+    expect(summarizeMcpServerRow(httpRow)).toBe('https://mcp.example.com/mcp?access_token=••••')
+    expect(draftFromServerRow(httpRow).url).toBe('https://mcp.example.com/mcp?access_token=super-secret')
+
+    const stdioRow = {
+      name: 'fs',
+      source: 'user' as const,
+      configured: true,
+      config: {
+        transport: 'stdio' as const,
+        command: 'npx',
+        args: ['-y', '@mcp/fs', '--token', 'sk-live-abcdefghijklmnopqrstuvwxyz', '--root', '/home/writer'],
+        enabled: true,
+      },
+      status: { state: 'connected' as const, toolCount: 1, connectedAt: 1 },
+      removable: true,
+      editable: true,
+      controllable: true,
+    }
+    const summary = summarizeMcpServerRow(stdioRow)
+    expect(summary).toContain('npx')
+    expect(summary).toContain('@mcp/fs')
+    expect(summary).toContain('/home/writer')
+    expect(summary).toContain('••••')
+    expect(summary).not.toContain('sk-live-abcdefghijklmnopqrstuvwxyz')
+    expect(draftFromServerRow(stdioRow).argsText).toContain('sk-live-abcdefghijklmnopqrstuvwxyz')
   })
 })
 
@@ -335,9 +453,33 @@ describe('joinMcpServerRows and McpStore', () => {
     expect(deleted.ok).toBe(true)
     expect(f.mutate).toHaveBeenLastCalledWith('mcp-manager', [{ op: 'unset', path: ['servers', 'fs'] }], 4)
 
-    f.mutate.mockResolvedValueOnce({ ok: false, error: { code: 'settings-conflict', message: 'stale' } })
+    f.mutate.mockResolvedValueOnce({ ok: false, error: { code: 'settings/conflict', message: 'stale' } })
     const conflict = await f.store.saveServer('extra', { transport: 'stdio', command: 'npx', enabled: true })
-    expect(conflict).toEqual({ ok: false, error: { code: 'settings-conflict', message: t('mcp.conflict') } })
+    expect(conflict).toEqual({ ok: false, error: { code: 'settings/conflict', message: t('mcp.conflict') } })
+    expect(isSettingsConflictCode('settings-conflict')).toBe(true)
+    expect(isSettingsConflictCode('settings/conflict')).toBe(true)
+
+    f.mutate.mockClear()
+    const laterNs = {
+      ns: 'mcp-manager',
+      revision: 9,
+      value: { servers: { fs: { transport: 'stdio', command: 'npx', args: ['-y', '@mcp/fs'], enabled: true, url: 'https://new.example/mcp' } } },
+      user: { servers: { fs: { transport: 'stdio', command: 'npx', args: ['-y', '@mcp/fs'], enabled: true, url: 'https://new.example/mcp' } } },
+      base: {},
+    }
+    f.setMirror({
+      status: 'ready',
+      error: null,
+      view: { writable: true, hasDocument: true, namespaces: [laterNs] },
+    })
+    await f.store.load()
+    expect(f.store.getSnapshot().namespace?.revision).toBe(9)
+    await f.store.saveServer('fs', { transport: 'stdio', command: 'npx', enabled: true }, 3)
+    expect(f.mutate).toHaveBeenLastCalledWith(
+      'mcp-manager',
+      [{ op: 'set', path: ['servers', 'fs'], value: { transport: 'stdio', command: 'npx', enabled: true } }],
+      3,
+    )
 
     const probed = await f.store.probeServer('fs')
     expect(probed.ok).toBe(true)

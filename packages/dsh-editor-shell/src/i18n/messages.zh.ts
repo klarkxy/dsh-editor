@@ -1059,6 +1059,7 @@ export const zh = {
   'mcp.watchError': '实时状态流连接中断：{message}',
   'mcp.loadFailed': '读取 MCP 配置失败',
   'mcp.conflict': '设置已被其他窗口修改，请刷新后重试。',
+  'mcp.reloadConfig': '重新加载配置',
   'mcp.emptyTitle': '还没有配置 MCP 服务',
   'mcp.emptyBody': '添加 stdio 本地命令或 Streamable HTTP 服务，即可把外部工具接入对话。',
   'mcp.sourceBase': '内置',

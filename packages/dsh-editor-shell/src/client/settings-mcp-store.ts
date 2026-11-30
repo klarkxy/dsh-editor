@@ -21,8 +21,13 @@ import { t } from '../i18n/index.ts'
 export const MCP_SETTINGS_NAMESPACE = 'mcp-manager'
 export const MCP_SERVER_NAME_PATTERN = /^[A-Za-z0-9_-]{1,32}$/
 
+const CREDENTIAL_TOKEN = /\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}/
 const CREDENTIAL_TOKEN_EXACT = /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/
 const SUSPECT_TEMPLATE = /\$\{[^}]*\}/g
+const MCP_SECRET_MASK = '••••'
+const SECRET_QUERY_KEY = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization|[_-]?token)?|secret|password|passwd|token|key|credential|client[_-]?secret)$/i
+const SECRET_FLAG = /^-{1,2}(?:api[_-]?key|access[_-]?token|token|secret|password|passwd|auth|authorization|header|key)$/i
+const TOKEN_LIKE = /^(?:sk-|rk-|ak-|ghp_|github_pat_|xox[baprs]-|nfw_|eyJ)[A-Za-z0-9._\-+=/]{8,}$/
 
 export type McpTransport = 'stdio' | 'streamable-http'
 
@@ -110,7 +115,19 @@ export function findInvalidTemplate(value: string): string | undefined {
   return undefined
 }
 
-/** Split command arguments respecting single and double quotes while leaving Windows backslashes intact. */
+export function containsCredentialTemplate(value: string): boolean {
+  return CREDENTIAL_TOKEN.test(value)
+}
+
+export function isSettingsConflictCode(code: string | undefined): boolean {
+  return code === 'settings/conflict' || code === 'settings-conflict'
+}
+
+/**
+ * Split command arguments on whitespace (including newlines). Double-quoted
+ * segments keep Windows backslashes literal; only `\"` is an escape so quoted
+ * UNC paths like `"\\server\share"` round-trip.
+ */
 export function parseMcpArgs(raw: string): { args: string[]; error?: 'unterminatedQuote' } {
   const args: string[] = []
   let current = ''
@@ -119,8 +136,8 @@ export function parseMcpArgs(raw: string): { args: string[]; error?: 'unterminat
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]!
     if (quote !== null) {
-      if (quote === '"' && ch === '\\' && i + 1 < raw.length && (raw[i + 1] === '"' || raw[i + 1] === '\\')) {
-        current += raw[i + 1]!
+      if (quote === '"' && ch === '\\' && i + 1 < raw.length && raw[i + 1] === '"') {
+        current += '"'
         i += 1
         continue
       }
@@ -152,14 +169,73 @@ export function parseMcpArgs(raw: string): { args: string[]; error?: 'unterminat
   return { args }
 }
 
+function quoteMcpArg(arg: string): string {
+  if (arg === '') return '""'
+  if (!/[\s"']/.test(arg)) return arg
+  if (!arg.includes("'") && (arg.includes('"') || arg.endsWith('\\'))) {
+    return `'${arg}'`
+  }
+  return `"${arg.replace(/"/g, '\\"')}"`
+}
+
 export function formatMcpArgs(args: readonly string[] | undefined): string {
   if (!args || args.length === 0) return ''
-  return args.map((arg) => {
-    if (arg === '' || /[\s"']/.test(arg)) {
-      return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+  return args.map(quoteMcpArg).join(' ')
+}
+
+function looksLikeSecretToken(value: string): boolean {
+  if (!value || containsCredentialTemplate(value)) return false
+  return TOKEN_LIKE.test(value) || /^[0-9a-f]{32,}$/i.test(value)
+}
+
+/** Mask plaintext tokens in list summaries. Form fields keep the real values. */
+export function maskMcpSecrets(text: string): string {
+  if (!text) return text
+  let out = text.replace(/\b(https?:\/\/)([^/@\s]+)@/gi, (_all, proto: string, userinfo: string) => (
+    userinfo.includes(':') ? `${proto}${MCP_SECRET_MASK}:${MCP_SECRET_MASK}@` : `${proto}${MCP_SECRET_MASK}@`
+  ))
+  out = out.replace(/([?&])([^=&#]+)=([^&#]*)/g, (all, sep: string, key: string, value: string) => {
+    let decodedKey = key
+    let decodedValue = value
+    try { decodedKey = decodeURIComponent(key) } catch { /* keep raw */ }
+    try { decodedValue = decodeURIComponent(value) } catch { /* keep raw */ }
+    if (containsCredentialTemplate(decodedValue)) return all
+    if (SECRET_QUERY_KEY.test(decodedKey) || looksLikeSecretToken(decodedValue)) {
+      return `${sep}${key}=${MCP_SECRET_MASK}`
     }
-    return arg
-  }).join(' ')
+    return all
+  })
+  out = out.replace(/(Bearer\s+)(\S+)/gi, (_all, prefix: string, token: string) => (
+    containsCredentialTemplate(token) ? `${prefix}${token}` : `${prefix}${MCP_SECRET_MASK}`
+  ))
+  return out.split(/(\s+)/).map((part) => {
+    if (!part || /^\s+$/.test(part)) return part
+    if (/^https?:\/\//i.test(part)) {
+      return part.replace(/\/([^/?#]+)/g, (segment, value: string) => (
+        looksLikeSecretToken(value) ? `/${MCP_SECRET_MASK}` : segment
+      ))
+    }
+    return looksLikeSecretToken(part) ? MCP_SECRET_MASK : part
+  }).join('')
+}
+
+export function maskMcpArgList(args: readonly string[]): string[] {
+  return args.map((arg, index) => {
+    if (index > 0 && SECRET_FLAG.test(args[index - 1]!)) {
+      return containsCredentialTemplate(arg) ? arg : MCP_SECRET_MASK
+    }
+    return maskMcpSecrets(arg)
+  })
+}
+
+export function summarizeMcpServerRow(row: McpServerRow): string {
+  if (row.source === 'plugin') return t('mcp.pluginDescription')
+  if (row.source === 'retained') return t('mcp.retainedDescription')
+  if (!row.config) return ''
+  if (row.config.transport === 'streamable-http') return maskMcpSecrets(row.config.url ?? '')
+  const command = row.config.command ?? ''
+  const argsText = formatMcpArgs(maskMcpArgList(row.config.args ?? []))
+  return argsText ? `${command} ${argsText}` : command
 }
 
 export function parseKeyValueLines(
@@ -331,11 +407,12 @@ export function validateMcpFormDraft(
   const url = draft.url.trim()
   if (!url) {
     fieldErrors.url = t('mcp.errUrlRequired')
-  } else if (!isValidHttpUrl(url)) {
-    fieldErrors.url = t('mcp.errUrlInvalid')
   } else {
     const bad = findInvalidTemplate(url)
     if (bad) fieldErrors.url = t('mcp.errTemplate', { token: bad })
+    else if (!containsCredentialTemplate(url) && !isValidHttpUrl(url)) {
+      fieldErrors.url = t('mcp.errUrlInvalid')
+    }
   }
 
   const parsedHeaders = parseKeyValueLines(draft.headersText, ':', { trimValue: true })
@@ -598,7 +675,10 @@ export class McpStore {
     this.stopWatchStream()
   }
 
-  private async mutateServers(ops: readonly SettingsPathOpView[]): Promise<RpcResult<SettingsNamespaceView>> {
+  private async mutateServers(
+    ops: readonly SettingsPathOpView[],
+    expectedRevision?: number,
+  ): Promise<RpcResult<SettingsNamespaceView>> {
     const namespace = this.state.namespace
     if (namespace === undefined) {
       return { ok: false, error: { code: 'unavailable', message: t('mcp.unavailable') } }
@@ -606,11 +686,12 @@ export class McpStore {
     if (!this.state.writable) {
       return { ok: false, error: { code: 'read-only', message: t('mcp.readOnly') } }
     }
-    const result = await this.api.settings.mutate(MCP_SETTINGS_NAMESPACE, ops, namespace.revision)
+    const revision = expectedRevision ?? namespace.revision
+    const result = await this.api.settings.mutate(MCP_SETTINGS_NAMESPACE, ops, revision)
     if (!result.ok) {
-      if (result.error?.code === 'settings-conflict') {
-        void this.load()
-        return { ok: false, error: { code: 'settings-conflict', message: t('mcp.conflict') } }
+      if (isSettingsConflictCode(result.error?.code)) {
+        await this.load()
+        return { ok: false, error: { code: 'settings/conflict', message: t('mcp.conflict') } }
       }
       return result
     }
@@ -619,8 +700,12 @@ export class McpStore {
     return result
   }
 
-  async saveServer(name: string, entry: Record<string, unknown>): Promise<RpcResult<SettingsNamespaceView>> {
-    return this.mutateServers([{ op: 'set', path: ['servers', name], value: entry }])
+  async saveServer(
+    name: string,
+    entry: Record<string, unknown>,
+    expectedRevision?: number,
+  ): Promise<RpcResult<SettingsNamespaceView>> {
+    return this.mutateServers([{ op: 'set', path: ['servers', name], value: entry }], expectedRevision)
   }
 
   async toggleServer(name: string, enabled: boolean): Promise<RpcResult<SettingsNamespaceView>> {

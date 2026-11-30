@@ -271,6 +271,8 @@ export const S = Object.freeze({
   mcpEdit: (name) => `[data-testid="dsh-mcp-edit-${name}"]`,
   mcpDelete: (name) => `[data-testid="dsh-mcp-delete-${name}"]`,
   mcpFormDialog: '[data-testid="dsh-mcp-form-dialog"]',
+  mcpFieldArgs: '[data-testid="dsh-mcp-field-args"]',
+  mcpFormReload: '[data-testid="dsh-mcp-form-reload"]',
   pluginsCatalog: '[data-testid="plugins-catalog"]',
   pluginsCatalogOfficial: '[data-testid="plugins-catalog-official"]',
   pluginsCatalogBuiltin: '[data-testid="plugins-catalog-builtin"]',

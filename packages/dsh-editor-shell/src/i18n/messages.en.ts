@@ -1061,6 +1061,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'mcp.watchError': 'Live status stream interrupted: {message}',
   'mcp.loadFailed': 'Could not load MCP configuration',
   'mcp.conflict': 'Settings were modified in another window. Refresh and try again.',
+  'mcp.reloadConfig': 'Reload configuration',
   'mcp.emptyTitle': 'No MCP servers configured',
   'mcp.emptyBody': 'Add a local stdio command or Streamable HTTP endpoint to expose external tools.',
   'mcp.sourceBase': 'Built-in',

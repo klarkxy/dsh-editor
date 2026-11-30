@@ -37,7 +37,8 @@ import {
   draftFromServerRow,
   emptyMcpFormDraft,
   failureMessage,
-  formatMcpArgs,
+  isSettingsConflictCode,
+  summarizeMcpServerRow,
   validateMcpFormDraft,
   type McpFormField,
   type McpServerFormDraft,
@@ -115,15 +116,6 @@ export function statusPresentation(status: McpManagedServerStatus): McpStatusBad
   }
 }
 
-function serverSummary(row: McpServerRow): string {
-  if (row.source === 'plugin') return t('mcp.pluginDescription')
-  if (row.source === 'retained') return t('mcp.retainedDescription')
-  if (!row.config) return ''
-  if (row.config.transport === 'streamable-http') return row.config.url ?? ''
-  const args = formatMcpArgs(row.config.args)
-  return args ? `${row.config.command ?? ''} ${args}` : (row.config.command ?? '')
-}
-
 function sourceBadgeLabel(row: McpServerRow): string | null {
   if (row.source === 'base') return t('mcp.sourceBase')
   if (row.source === 'plugin') return t('mcp.sourcePlugin')
@@ -193,7 +185,7 @@ export function McpServerRowView(props: {
 }): ReactNode {
   const { row } = props
   const statusInfo = statusPresentation(row.status)
-  const summary = serverSummary(row)
+  const summary = summarizeMcpServerRow(row)
   const sourceBadge = sourceBadgeLabel(row)
   const transportLabel = row.config
     ? (row.config.transport === 'streamable-http' ? t('mcp.transportHttp') : t('mcp.transportStdio'))
@@ -309,6 +301,7 @@ export function McpServerFormDialog(props: {
   existingRow?: McpServerRow
   saving: boolean
   serverError: string | null
+  onReload?(): void
   onOpenChange(open: boolean): void
   onSubmit(name: string, entry: Record<string, unknown>): void
 }): ReactNode {
@@ -386,7 +379,23 @@ export function McpServerFormDialog(props: {
         </>
       }>
       <div className="dsh-mcp-form">
-        {props.serverError ? <Notice tone="danger">{props.serverError}</Notice> : null}
+        {props.serverError ? (
+          <Notice
+            tone="danger"
+            action={props.onReload ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="dsh-mcp-form-reload"
+                disabled={props.saving}
+                onClick={props.onReload}>
+                {t('mcp.reloadConfig')}
+              </Button>
+            ) : undefined}>
+            {props.serverError}
+          </Notice>
+        ) : null}
         <Field
           label={t('mcp.fieldName')}
           description={props.mode === 'create' ? t('mcp.fieldNameHint') : t('mcp.fieldNameLocked')}
@@ -430,11 +439,12 @@ export function McpServerFormDialog(props: {
               />
             </Field>
             <Field label={t('mcp.fieldArgs')} description={t('mcp.fieldArgsHint')} error={fieldErrors.args}>
-              <Input
+              <TextArea
                 value={draft.argsText}
                 disabled={props.saving}
-                invalid={Boolean(fieldErrors.args)}
-                placeholder="-y @modelcontextprotocol/server-filesystem"
+                minRows={2}
+                maxRows={6}
+                placeholder={'-y @modelcontextprotocol/server-filesystem'}
                 aria-label={t('mcp.fieldArgs')}
                 data-testid="dsh-mcp-field-args"
                 onChange={(value) => update('argsText', value)}
@@ -640,9 +650,11 @@ export function SettingsMcpSection(props: { ctx: ShellContext }): ReactNode {
     mode: 'create' | 'edit'
     initialDraft: McpServerFormDraft
     row?: McpServerRow
+    expectedRevision?: number
   }>({ open: false, mode: 'create', initialDraft: emptyMcpFormDraft() })
   const [formSaving, setFormSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [formConflict, setFormConflict] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<McpServerRow | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [togglingName, setTogglingName] = useState<string | null>(null)
@@ -679,20 +691,53 @@ export function SettingsMcpSection(props: { ctx: ShellContext }): ReactNode {
 
   const openCreate = () => {
     setFormError(null)
-    setFormState({ open: true, mode: 'create', initialDraft: emptyMcpFormDraft() })
+    setFormConflict(false)
+    setFormState({
+      open: true,
+      mode: 'create',
+      initialDraft: emptyMcpFormDraft(),
+      expectedRevision: snapshot.namespace?.revision,
+    })
   }
 
   const openEdit = (row: McpServerRow) => {
     setFormError(null)
-    setFormState({ open: true, mode: 'edit', initialDraft: draftFromServerRow(row), row })
+    setFormConflict(false)
+    setFormState({
+      open: true,
+      mode: 'edit',
+      initialDraft: draftFromServerRow(row),
+      row,
+      expectedRevision: snapshot.namespace?.revision,
+    })
+  }
+
+  const handleReloadForm = () => {
+    if (formState.mode !== 'edit' || !formState.row) return
+    const latest = snapshot.rows.find((row) => row.name === formState.row!.name)
+    if (!latest?.config) {
+      setFormError(t('mcp.loadFailed'))
+      return
+    }
+    setFormError(null)
+    setFormConflict(false)
+    setFormState({
+      open: true,
+      mode: 'edit',
+      initialDraft: draftFromServerRow(latest),
+      row: latest,
+      expectedRevision: snapshot.namespace?.revision,
+    })
   }
 
   const handleSave = async (name: string, entry: Record<string, unknown>) => {
     setFormSaving(true)
     setFormError(null)
+    setFormConflict(false)
     try {
-      const result = await store.saveServer(name, entry)
+      const result = await store.saveServer(name, entry, formState.expectedRevision)
       if (!result.ok) {
+        setFormConflict(isSettingsConflictCode(result.error?.code))
         setFormError(failureMessage(result))
         return
       }
@@ -799,6 +844,7 @@ export function SettingsMcpSection(props: { ctx: ShellContext }): ReactNode {
         existingRow={formState.row}
         saving={formSaving}
         serverError={formError}
+        onReload={formConflict && formState.mode === 'edit' ? handleReloadForm : undefined}
         onOpenChange={(open) => setFormState((current) => ({ ...current, open }))}
         onSubmit={(name, entry) => void handleSave(name, entry)}
       />

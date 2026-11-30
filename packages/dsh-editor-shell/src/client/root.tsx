@@ -45,7 +45,7 @@ import { CrossIcon } from './icons.tsx'
 import { ConfirmDialog } from './dialogs.tsx'
 import { type SettingsRenderSlot } from './settings.tsx'
 import { SettingsWorkspace } from '../app/settings/settings-page.tsx'
-import { isPluginsSection, normalizeSettingsSection, readStoredTab, type SettingsTab } from '../model/settings.ts'
+import { isPluginsEntrySection, normalizeSettingsSection, preservePluginsEntrySection, readStoredTab, type SettingsTab } from '../model/settings.ts'
 import { consumePluginNavTarget, pluginNavVersion, registerPluginNavOpener, subscribePluginNav } from '../model/plugin-navigation.ts'
 import { useTheme } from './theme.tsx'
 import { WindowControls } from './window-controls.tsx'
@@ -290,10 +290,10 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   }, [ctx])
   const selectSettingsSection = useCallback((id: string) => {
     setSettingsSection(id)
-    if (isPluginsSection(id)) selectPanel('plugins')
+    if (isPluginsEntrySection(id)) selectPanel('plugins')
   }, [selectPanel])
   const openPlugins = useCallback(() => {
-    setSettingsSection((current) => isPluginsSection(current) ? current : 'plugins-installed')
+    setSettingsSection((current) => preservePluginsEntrySection(current))
     selectPanel('plugins')
   }, [selectPanel])
   const closePlugins = useCallback(() => {
@@ -319,7 +319,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   /* selectPanel('plugins') → 插件分区；selectPanel(null) → 关闭整页。 */
   useEffect(() => {
     if (!pluginsOpen) { setSettingsOpen(false); return }
-    setSettingsSection((current) => consumePluginNavTarget() ?? (isPluginsSection(current) ? current : 'plugins-installed'))
+    setSettingsSection((current) => consumePluginNavTarget() ?? preservePluginsEntrySection(current))
   }, [pluginsOpen])
   const seatContextRef = useRef<ShellToolSeatContext | null>(null)
   /* 工作区 <main> 的句柄。 */

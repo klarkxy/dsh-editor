@@ -272,7 +272,7 @@ describe('MCP settings UI', () => {
     expect(stdioHtml).toContain('dsh-mcp-form-dialog')
     expect(stdioHtml).toContain('dsh-mcp-field-name')
     expect(stdioHtml).toContain('dsh-mcp-field-command')
-    expect(stdioHtml).toContain('dsh-mcp-field-args')
+    expect(stdioHtml).toMatch(/<textarea[^>]*data-testid="dsh-mcp-field-args"/)
     expect(stdioHtml).toContain('dsh-mcp-field-env')
     expect(stdioHtml).not.toContain('dsh-mcp-field-url')
 
@@ -290,5 +290,54 @@ describe('MCP settings UI', () => {
     expect(httpHtml).toContain('dsh-mcp-field-headers')
     expect(httpHtml).toContain('settings conflict')
     expect(httpHtml).not.toContain('dsh-mcp-field-command')
+    expect(httpHtml).not.toContain('dsh-mcp-form-reload')
+
+    const conflictHtml = render(createElement(McpServerFormDialog, {
+      open: true,
+      mode: 'edit',
+      initialDraft: { ...emptyMcpFormDraft(), name: 'remote', transport: 'streamable-http', url: 'https://mcp.example.com' },
+      existingNames: new Set(['remote']),
+      saving: false,
+      serverError: t('mcp.conflict'),
+      onReload() {},
+      onOpenChange() {},
+      onSubmit: vi.fn(),
+    }))
+    expect(conflictHtml).toContain('dsh-mcp-form-reload')
+    expect(conflictHtml).toContain(t('mcp.reloadConfig'))
+  })
+
+  it('masks tokens in the server list while the edit form keeps the real URL', () => {
+    const secretUrl = 'https://user:s3cret@mcp.example.com/mcp?api_key=abc123'
+    const listHtml = render(createElement(McpServerRowView, {
+      row: makeRow({
+        name: 'remote-api',
+        config: { transport: 'streamable-http', url: secretUrl, enabled: true },
+      }),
+      toggling: false,
+      probing: false,
+      restarting: false,
+      onToggle() {},
+      onProbe() {},
+      onRestart() {},
+      onEdit() {},
+      onDelete() {},
+      onDismissProbe() {},
+    }))
+    expect(listHtml).toContain('••••')
+    expect(listHtml).not.toContain('s3cret')
+    expect(listHtml).not.toContain('abc123')
+
+    const formHtml = render(createElement(McpServerFormDialog, {
+      open: true,
+      mode: 'edit',
+      initialDraft: { ...emptyMcpFormDraft(), name: 'remote-api', transport: 'streamable-http', url: secretUrl },
+      existingNames: new Set(['remote-api']),
+      saving: false,
+      serverError: null,
+      onOpenChange() {},
+      onSubmit: vi.fn(),
+    }))
+    expect(formHtml).toContain(secretUrl)
   })
 })
