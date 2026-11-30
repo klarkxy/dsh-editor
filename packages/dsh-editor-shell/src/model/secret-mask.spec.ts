@@ -91,4 +91,38 @@ describe('scanSecretSegments', () => {
     expect(segments[1]).toMatchObject({ kind: 'secret', raw: first })
     expect(segments[3]).toMatchObject({ kind: 'secret', raw: second })
   })
+
+  it('masks URL passwords when the scheme letters are uppercase or mixed case', () => {
+    const password = 'demo-password'
+    for (const scheme of ['HTTPS', 'Https', 'hTTps']) {
+      const input = `${scheme}://alice:${password}@example.com`
+      expect(scanSecretSegments(input)).toEqual([
+        { kind: 'text', text: `${scheme}://alice:` },
+        {
+          kind: 'secret',
+          raw: password,
+          masked: MASK.repeat(password.length),
+          start: scheme.length + '://alice:'.length,
+          end: scheme.length + '://alice:'.length + password.length,
+        },
+        { kind: 'text', text: '@example.com' },
+      ])
+    }
+  })
+
+  it('leaves a private-key header citation readable and still masks truncated key bodies', () => {
+    const citation = '请解释 -----BEGIN PRIVATE KEY----- 这行代表什么？'
+    expect(scanSecretSegments(citation)).toEqual([{ kind: 'text', text: citation }])
+
+    const truncated = '-----BEGIN PRIVATE KEY-----\nMIIEpAIBAAKCAQEA'
+    expect(scanSecretSegments(truncated)).toEqual([
+      {
+        kind: 'secret',
+        raw: truncated,
+        masked: `-----BEGIN PRIVATE KEY-----\n${MASK.repeat(16)}`,
+        start: 0,
+        end: truncated.length,
+      },
+    ])
+  })
 })

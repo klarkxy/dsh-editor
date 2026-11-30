@@ -15,7 +15,7 @@ const ALNUM_DASH = 8
 const UPPER_ALNUM = 16
 const LABEL = 32
 const SCHEME = 64
-const LOWER = 128
+const LETTER = 128
 const USER = 256
 const PASSWORD = 512
 
@@ -140,7 +140,7 @@ function charClasses(): Uint16Array {
     const authority = !((code >= 9 && code <= 13) || code === 32 || code === 47 || code === 64 || code === 63 || code === 35)
     classes[code] = (alnum || code === 95 || code === 45 ? KEY : 0) | (alnum ? ALNUM : 0) | (alnum || code === 95 ? WORD : 0)
       | (alnum || code === 45 ? ALNUM_DASH : 0) | (upper || digit ? UPPER_ALNUM : 0) | (upper || digit || code === 32 ? LABEL : 0)
-      | (lower || digit || code === 43 || code === 46 || code === 45 ? SCHEME : 0) | (lower ? LOWER : 0)
+      | (upper || lower || digit || code === 43 || code === 46 || code === 45 ? SCHEME : 0) | (upper || lower ? LETTER : 0)
       | (authority && code !== 58 ? USER : 0) | (authority ? PASSWORD : 0)
   }
   return classes
@@ -487,17 +487,27 @@ export class CredentialScanner {
     if (header < 0) return -1
     if (this.slot(BLOCK_FROM) <= header && header <= this.slot(BLOCK_END_START)) return this.slot(BLOCK_END)
     const text = this.text
-    this.memo[BLOCK_FROM] = header
-    this.memo[BLOCK_END_START] = text.length
-    this.memo[BLOCK_END] = text.length
+    let endStart = -1
+    let end = -1
     for (let line = text.indexOf('-----END ', header); line >= 0; line = text.indexOf('-----END ', line + 1)) {
-      const end = this.labelEnd(line + '-----END '.length)
-      if (end < 0) continue
-      this.memo[BLOCK_END_START] = line
-      this.memo[BLOCK_END] = end
+      const found = this.labelEnd(line + '-----END '.length)
+      if (found < 0) continue
+      endStart = line
+      end = found
       break
     }
-    return this.slot(BLOCK_END)
+    if (end < 0) {
+      let body = header
+      if (text.charCodeAt(body) === 13) body++
+      if (text.charCodeAt(body) === 10) body++
+      if (body <= header || body >= text.length) return -1
+      endStart = text.length
+      end = text.length
+    }
+    this.memo[BLOCK_FROM] = header
+    this.memo[BLOCK_END_START] = endStart
+    this.memo[BLOCK_END] = end
+    return end
   }
 
   private schemeBefore(at: number): boolean {
@@ -506,7 +516,7 @@ export class CredentialScanner {
       const code = text.charCodeAt(start)
       const bits = code < 128 ? (this.classes[code] as number) : 0
       if ((bits & SCHEME) === 0) return false
-      if ((bits & LOWER) !== 0 && at - start >= 2 && !this.isWordAt(start - 1)) return true
+      if ((bits & LETTER) !== 0 && at - start >= 2 && !this.isWordAt(start - 1)) return true
     }
     return false
   }

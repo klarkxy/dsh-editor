@@ -175,7 +175,7 @@ export function ChatHistory({
             key={`queue:${item.requestId}`}
             enter={isNewMessage(`queue:${item.requestId}`)}>
             <Text size="2" as="p">
-              {item.text}
+              <ChatSecretText text={item.text} />
             </Text>
             <Text size="1" color="gray">
               {item.placement === 'queued' ? t('chat.queued') : t('chat.steering')}
