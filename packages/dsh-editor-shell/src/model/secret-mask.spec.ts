@@ -162,6 +162,40 @@ describe('scanSecretSegments', () => {
     )).join('')).toContain('MIIEpAIBAAKCAQEA')
   })
 
+  it('projects URL passwords with non-BMP characters without leaking the tail', () => {
+    const cases = [
+      `pass\u{1F511}word`,
+      `secret\u{1F511}`,
+      `\u{1F511}`,
+      `ab\u{1D400}cd`,
+    ]
+    for (const password of cases) {
+      const source = `> postgres://admin:${password}@db.example.com`
+      const secrets = scanSecretSegments(source)
+      const scanned = secrets.find((segment) => segment.kind === 'secret')
+      expect(scanned).toMatchObject({ kind: 'secret', raw: password })
+      expect(scanned && scanned.kind === 'secret' ? scanned.masked : '').toBe(
+        MASK.repeat([...password].length),
+      )
+
+      const display = `postgres://admin:${password}@db.example.com`
+      const displayStart = source.indexOf(display)
+      const projected = projectSecretSegments(secrets, display, (index) => displayStart + index)
+      const shown = projected.map((segment) => (
+        segment.kind === 'secret' ? segment.masked : segment.text
+      )).join('')
+      const passwordSegment = projected.find((segment) => segment.kind === 'secret' && segment.raw === password)
+
+      expect(shown).not.toContain(password)
+      expect(shown).not.toContain('\u{1F511}')
+      expect(shown).not.toContain('\u{1D400}')
+      expect(passwordSegment).toBeDefined()
+      expect(passwordSegment && passwordSegment.kind === 'secret'
+        ? [...passwordSegment.masked].every((ch) => ch === MASK)
+        : false).toBe(true)
+    }
+  })
+
   it('stays linear on repeated header citations and still masks a later truncated body', () => {
     const citation = 'A -----BEGIN PRIVATE KEY----- header only.\n'
     const many = citation.repeat(10_000)

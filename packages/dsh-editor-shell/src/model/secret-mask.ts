@@ -646,6 +646,31 @@ export function scanSecretSegments(text: string): SecretTextSegment[] {
 }
 
 /**
+ * Convert a UTF-16 offset in `text` to the code-point offset used by CredentialMasks.
+ * A low-surrogate offset maps to the same code point as its high surrogate so a
+ * supplementary-plane character stays one mask slot, matching `range` / `lines`.
+ */
+function codePointOffsetAt(text: string, utf16Offset: number): number {
+  let offset = 0
+  const end = Math.min(Math.max(0, utf16Offset), text.length)
+  for (let index = 0; index < end; ) {
+    const code = text.charCodeAt(index)
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 2
+        if (index > end) return offset
+        offset++
+        continue
+      }
+    }
+    index++
+    offset++
+  }
+  return offset
+}
+
+/**
  * Map credentials found in `sourceText` onto a display slice via original indices.
  * Display characters that belong to one original credential stay one secret span;
  * a slice whose characters are all still visible (for example a PEM header) stays text.
@@ -680,7 +705,8 @@ export function projectSecretSegments(
       let masked = ''
       for (let displayIndex = cursor; displayIndex < end; displayIndex++) {
         const sourceIndex = sourceIndexAt(displayIndex)
-        masked += current.masked[sourceIndex - current.start] ?? displayText[displayIndex]
+        const maskIndex = codePointOffsetAt(current.raw, sourceIndex - current.start)
+        masked += current.masked[maskIndex] ?? MASK
       }
       if (masked === raw) {
         segments.push({ kind: 'text', text: raw })
