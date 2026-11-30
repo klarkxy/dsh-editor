@@ -644,3 +644,51 @@ export function scanSecretSegments(text: string): SecretTextSegment[] {
   }
   return segments
 }
+
+/**
+ * Map credentials found in `sourceText` onto a display slice via original indices.
+ * Display characters that belong to one original credential stay one secret span;
+ * a slice whose characters are all still visible (for example a PEM header) stays text.
+ */
+export function projectSecretSegments(
+  sourceSecrets: readonly SecretTextSegment[],
+  displayText: string,
+  sourceIndexAt: (displayIndex: number) => number,
+): SecretTextSegment[] {
+  if (!displayText) return []
+  const secrets = sourceSecrets.filter((segment): segment is Extract<SecretTextSegment, { kind: 'secret' }> => (
+    segment.kind === 'secret'
+  ))
+  if (secrets.length === 0) return [{ kind: 'text', text: displayText }]
+
+  const owner: (Extract<SecretTextSegment, { kind: 'secret' }> | null)[] = Array(displayText.length)
+  for (let displayIndex = 0; displayIndex < displayText.length; displayIndex++) {
+    const sourceIndex = sourceIndexAt(displayIndex)
+    owner[displayIndex] = secrets.find((secret) => secret.start <= sourceIndex && sourceIndex < secret.end) ?? null
+  }
+
+  const segments: SecretTextSegment[] = []
+  let cursor = 0
+  while (cursor < displayText.length) {
+    const current = owner[cursor] ?? null
+    let end = cursor + 1
+    while (end < displayText.length && owner[end] === current) end++
+    const raw = displayText.slice(cursor, end)
+    if (!current) {
+      segments.push({ kind: 'text', text: raw })
+    } else {
+      let masked = ''
+      for (let displayIndex = cursor; displayIndex < end; displayIndex++) {
+        const sourceIndex = sourceIndexAt(displayIndex)
+        masked += current.masked[sourceIndex - current.start] ?? displayText[displayIndex]
+      }
+      if (masked === raw) {
+        segments.push({ kind: 'text', text: raw })
+      } else {
+        segments.push({ kind: 'secret', raw, masked, start: cursor, end })
+      }
+    }
+    cursor = end
+  }
+  return segments
+}

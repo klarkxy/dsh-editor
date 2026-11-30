@@ -1,6 +1,7 @@
 import {
   Fragment,
   memo,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -46,8 +47,8 @@ import {
   toolStepTitle,
   turnProcessLabel,
 } from '../model/chat-cards.ts'
-import { parseQuotedUserText } from '../model/chat-quotes.ts'
-
+import { parseQuotedUserSlices } from '../model/chat-quotes.ts'
+import { projectSecretSegments, scanSecretSegments } from '../model/secret-mask.ts'
 
 /** DSH DisclosureRow：14px 标记 + 标题 + · + 摘要；作为 Disclosure summary 的行内容，箭头由 Disclosure 提供（样式里移到行尾）。 */
 export function ChatStepHead(props: {
@@ -417,8 +418,10 @@ type ChatRowViewProps = {
 }
 
 export function UserBubbleText({ text }: { text: string }) {
-  const segments = parseQuotedUserText(text)
-  if (!segments.some((segment) => segment.kind === 'quote')) {
+  const slices = useMemo(() => parseQuotedUserSlices(text), [text])
+  const quoted = slices.some((slice) => slice.kind === 'quote')
+  const sourceSecrets = useMemo(() => quoted ? scanSecretSegments(text) : [], [quoted, text])
+  if (!quoted) {
     return (
       <Text size="2" as="p" className="chat-user-text">
         <ChatSecretText text={text} />
@@ -427,23 +430,30 @@ export function UserBubbleText({ text }: { text: string }) {
   }
   return (
     <div className="chat-user-segments">
-      {segments.map((segment, index) => segment.kind === 'quote'
-        ? (
-          <blockquote
-            key={`quote:${index}`}
-            className="chat-user-quote"
-            data-testid="dsh-chat-user-quote"
-            aria-label={t('chat.quotedExcerpt')}>
-            <Text as="p" className="chat-user-quote__text">
-              <ChatSecretText text={segment.text} />
-            </Text>
-          </blockquote>
+      {slices.map((slice, index) => {
+        const secrets = projectSecretSegments(
+          sourceSecrets,
+          slice.text,
+          (displayIndex) => slice.sourceIndices[displayIndex] ?? -1,
         )
-        : (
-          <Text key={`text:${index}`} size="2" as="p" className="chat-user-text">
-            <ChatSecretText text={segment.text} />
-          </Text>
-        ))}
+        return slice.kind === 'quote'
+          ? (
+            <blockquote
+              key={`quote:${index}`}
+              className="chat-user-quote"
+              data-testid="dsh-chat-user-quote"
+              aria-label={t('chat.quotedExcerpt')}>
+              <Text as="p" className="chat-user-quote__text">
+                <ChatSecretText text={slice.text} segments={secrets} />
+              </Text>
+            </blockquote>
+          )
+          : (
+            <Text key={`text:${index}`} size="2" as="p" className="chat-user-text">
+              <ChatSecretText text={slice.text} segments={secrets} />
+            </Text>
+          )
+      })}
     </div>
   )
 }

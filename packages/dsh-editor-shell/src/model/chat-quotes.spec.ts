@@ -245,6 +245,27 @@ describe('parseQuotedUserText', () => {
     ])
   })
 
+  it('keeps a fenced > line inside an empty list that immediately follows a quote', () => {
+    const text = '> 引用\n- \n    ~~~\n  > 代码原文\n    ~~~'
+    expect(messageQuoteRanges(text)).toEqual([{ start: 0, end: text.indexOf('\n') }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'quote', text: '引用', raw: '> 引用' },
+      { kind: 'text', text: '- \n    ~~~\n  > 代码原文\n    ~~~' },
+    ])
+  })
+
+  it('still treats a real setext underline after a paragraph as distinct from a list after a quote', () => {
+    const afterQuote = '> 引用\n- \n    ~~~\n  > 代码原文\n    ~~~'
+    const afterParagraph = '说明\n- \n    ~~~\n  > 待修改段落'
+    expect(parseQuotedUserText(afterQuote).some((segment) => (
+      segment.kind === 'text' && segment.text.includes('> 代码原文')
+    ))).toBe(true)
+    expect(parseQuotedUserText(afterParagraph)).toEqual([
+      { kind: 'text', text: '说明\n- \n    ~~~' },
+      { kind: 'quote', text: '待修改段落', raw: '  > 待修改段落' },
+    ])
+  })
+
   it('keeps a following flush quote when a list fence closes by dedent without a blank line', () => {
     const text = '- 外层\n    ~~~\n  > 代码原文\n> 待修改段落'
     expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])

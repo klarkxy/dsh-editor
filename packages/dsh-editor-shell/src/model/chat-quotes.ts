@@ -13,12 +13,57 @@ export type UserTextSegment =
   | { readonly kind: 'quote'; readonly text: string; readonly raw: string }
   | { readonly kind: 'text'; readonly text: string }
 
+/** Quote/text slice with original-text indices for each displayed character. */
+export type QuotedUserSlice =
+  | { readonly kind: 'quote'; readonly text: string; readonly raw: string; readonly sourceIndices: readonly number[] }
+  | { readonly kind: 'text'; readonly text: string; readonly sourceIndices: readonly number[] }
+
 /**
  * Remove one Markdown blockquote marker from each explicitly quoted line.
  * Matches `@deepseek-ai/dsh-message-quotes` (`quoteTextOf`).
  */
 export function quoteTextOf(text: string): string {
-  return text.replace(/\r\n?/gu, '\n').replace(/^ {0,3}>[ \t]?/gmu, '')
+  return quoteTextWithSourceMap(text).text
+}
+
+/** Strip quote markers like `quoteTextOf`, keeping original indices for each kept character. */
+function quoteTextWithSourceMap(text: string): { readonly text: string; readonly sourceIndices: readonly number[] } {
+  const normalized: { ch: string; index: number }[] = []
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\r') {
+      normalized.push({ ch: '\n', index: i })
+      if (text[i + 1] === '\n') i++
+    } else {
+      normalized.push({ ch: text[i]!, index: i })
+    }
+  }
+  const chars: string[] = []
+  const sourceIndices: number[] = []
+  let i = 0
+  let atLineStart = true
+  while (i < normalized.length) {
+    if (atLineStart) {
+      atLineStart = false
+      let j = i
+      let spaces = 0
+      while (spaces < 3 && j < normalized.length && normalized[j]!.ch === ' ') {
+        j++
+        spaces++
+      }
+      if (j < normalized.length && normalized[j]!.ch === '>') {
+        j++
+        if (j < normalized.length && (normalized[j]!.ch === ' ' || normalized[j]!.ch === '\t')) j++
+        i = j
+        continue
+      }
+    }
+    const node = normalized[i]!
+    chars.push(node.ch)
+    sourceIndices.push(node.index)
+    atLineStart = node.ch === '\n'
+    i++
+  }
+  return { text: chars.join(''), sourceIndices }
 }
 
 /**
@@ -173,6 +218,22 @@ function isSetextUnderline(line: string, fromColumn = 0): boolean {
   return true
 }
 
+/** Nested `>` markers at `fromColumn` (0–3 relative indent, optional space after each). */
+function quoteMarkerCount(line: string, fromColumn: number): number {
+  let count = 0
+  let column = fromColumn
+  for (;;) {
+    const pos = skipRelativeIndent(line, column)
+    if (!pos || pos.index >= line.length || line[pos.index] !== '>') return count
+    count++
+    column = pos.column + 1
+    const after = pos.index + 1
+    if (after < line.length && (line[after] === ' ' || line[after] === '\t')) {
+      column = advanceColumn(column, line[after]!)
+    }
+  }
+}
+
 function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   let i = 0
@@ -184,7 +245,12 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
     listContentColumn: number | null
   } | null = null
   let inParagraph = false
+  let paragraphQuoteLevel = 0
   const lists: { contentColumn: number }[] = []
+  const resetParagraph = () => {
+    inParagraph = false
+    paragraphQuoteLevel = 0
+  }
   while (i < text.length) {
     const lineStart = i
     let contentEnd = i
@@ -200,11 +266,11 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
       if (open.listContentColumn !== null && !continuesListItem(line, open.listContentColumn)) {
         ranges.push({ start: open.start, end: lineStart })
         open = null
-        inParagraph = false
+        resetParagraph()
       } else if (isClosingFence(line, open.marker, open.length, open.closeMaxColumn)) {
         ranges.push({ start: open.start, end: next })
         open = null
-        inParagraph = false
+        resetParagraph()
         consumed = true
       } else {
         consumed = true
@@ -213,13 +279,15 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
     if (!consumed) {
       while (lists.length > 0 && !continuesListItem(line, lists[lists.length - 1]!.contentColumn)) {
         lists.pop()
-        inParagraph = false
+        resetParagraph()
       }
       const containerColumn = lists.at(-1)?.contentColumn ?? 0
-      const setext = inParagraph && isSetextUnderline(line, containerColumn)
+      const quoteLevel = quoteMarkerCount(line, containerColumn)
+      const paragraphInCurrentContainer = inParagraph && quoteLevel === paragraphQuoteLevel
+      const setext = paragraphInCurrentContainer && isSetextUnderline(line, containerColumn)
       const prefix = setext ? null : listItemPrefix(line, containerColumn)
       const canOpenList = prefix !== null && !(
-        inParagraph && ((prefix.ordered && prefix.start !== 1) || !prefix.hasContent)
+        paragraphInCurrentContainer && ((prefix.ordered && prefix.start !== 1) || !prefix.hasContent)
       )
       if (canOpenList && prefix) lists.push({ contentColumn: prefix.contentColumn })
       const fromColumn = lists.at(-1)?.contentColumn ?? 0
@@ -230,7 +298,7 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
           ...fence,
           listContentColumn: lists.length > 0 ? lists[lists.length - 1]!.contentColumn : null,
         }
-        inParagraph = false
+        resetParagraph()
       } else if (
         isBlankLine(line)
         || isThematicBreak(line, containerColumn)
@@ -238,9 +306,10 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
         || isAtxHeading(line, fromColumn)
         || (canOpenList && prefix !== null && !prefix.hasContent)
       ) {
-        inParagraph = false
+        resetParagraph()
       } else {
         inParagraph = true
+        paragraphQuoteLevel = quoteLevel
       }
     }
     if (next === i) break
@@ -342,12 +411,56 @@ function overlapsFence(start: number, end: number, fences: readonly MessageQuote
   return fences.some((fence) => start < fence.end && end > fence.start)
 }
 
-function stripTrailingQuoteSeparator(text: string): string {
-  return text.replace(/(?:\r?\n){1,2}$/u, '')
+function identitySourceIndices(start: number, end: number): number[] {
+  const indices = Array<number>(end - start)
+  for (let i = 0; i < indices.length; i++) indices[i] = start + i
+  return indices
 }
 
-function stripLeadingQuoteSeparator(text: string): string {
-  return text.replace(/^(?:\r?\n){1,2}/u, '')
+/**
+ * Split user message text into quote and plain-text slices, mapping each
+ * displayed character back to its index in the original string.
+ */
+export function parseQuotedUserSlices(text: string): readonly QuotedUserSlice[] {
+  if (!text) return []
+  const ranges = messageQuoteRanges(text)
+  if (ranges.length === 0) return [{ kind: 'text', text, sourceIndices: identitySourceIndices(0, text.length) }]
+
+  const slices: QuotedUserSlice[] = []
+  let cursor = 0
+  for (const range of ranges) {
+    if (range.start > cursor) {
+      let start = cursor
+      let end = range.start
+      if (slices.at(-1)?.kind === 'quote') {
+        const lead = text.slice(start, end).match(/^(?:\r?\n){1,2}/u)
+        if (lead) start += lead[0].length
+      }
+      const trail = text.slice(start, end).match(/(?:\r?\n){1,2}$/u)
+      if (trail) end -= trail[0].length
+      if (start < end) {
+        slices.push({ kind: 'text', text: text.slice(start, end), sourceIndices: identitySourceIndices(start, end) })
+      }
+    }
+    const raw = text.slice(range.start, range.end)
+    const quoted = quoteTextWithSourceMap(raw)
+    slices.push({
+      kind: 'quote',
+      text: quoted.text,
+      raw,
+      sourceIndices: quoted.sourceIndices.map((index) => index + range.start),
+    })
+    cursor = range.end
+  }
+  if (cursor < text.length) {
+    let start = cursor
+    const lead = text.slice(start).match(/^(?:\r?\n){1,2}/u)
+    if (lead) start += lead[0].length
+    if (start < text.length) {
+      slices.push({ kind: 'text', text: text.slice(start), sourceIndices: identitySourceIndices(start, text.length) })
+    }
+  }
+  return slices
 }
 
 /**
@@ -355,28 +468,11 @@ function stripLeadingQuoteSeparator(text: string): string {
  * messages can render blockquote excerpts separately without hiding user prose.
  */
 export function parseQuotedUserText(text: string): readonly UserTextSegment[] {
-  if (!text) return []
-  const ranges = messageQuoteRanges(text)
-  if (ranges.length === 0) return [{ kind: 'text', text }]
-
-  const segments: UserTextSegment[] = []
-  let cursor = 0
-  for (const range of ranges) {
-    if (range.start > cursor) {
-      let gap = text.slice(cursor, range.start)
-      if (segments.at(-1)?.kind === 'quote') gap = stripLeadingQuoteSeparator(gap)
-      gap = stripTrailingQuoteSeparator(gap)
-      if (gap) segments.push({ kind: 'text', text: gap })
-    }
-    const raw = text.slice(range.start, range.end)
-    segments.push({ kind: 'quote', text: quoteTextOf(raw), raw })
-    cursor = range.end
-  }
-  if (cursor < text.length) {
-    const tail = stripLeadingQuoteSeparator(text.slice(cursor))
-    if (tail) segments.push({ kind: 'text', text: tail })
-  }
-  return segments
+  return parseQuotedUserSlices(text).map((slice) => (
+    slice.kind === 'quote'
+      ? { kind: 'quote', text: slice.text, raw: slice.raw }
+      : { kind: 'text', text: slice.text }
+  ))
 }
 
 /**

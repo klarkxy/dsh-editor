@@ -263,6 +263,48 @@ describe('message quotes in ChatRowView and UserBubbleText', () => {
     expect(html.match(/<blockquote/g)).toHaveLength(1)
   })
 
+  it('does not render a fenced > line as a quote when an empty list follows a quote', () => {
+    const html = renderToStaticMarkup(createElement(UserBubbleText, {
+      text: '> 引用\n- \n    ~~~\n  > 代码原文\n    ~~~',
+    }))
+    expect(html).toContain('data-testid="dsh-chat-user-quote"')
+    expect(html).toContain('引用')
+    expect(html).toContain('&gt; 代码原文')
+    expect(html.match(/<blockquote/g)).toHaveLength(1)
+    expect(html).not.toContain('> 代码原文</')
+  })
+
+  it('masks a private key whose header was split into a quote and whose body is in following text', () => {
+    const body = 'MIIEpAIBAAKCAQEA'
+    const html = renderToStaticMarkup(createElement(UserBubbleText, {
+      text: `> -----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----`,
+    }))
+    expect(html).toContain('data-testid="dsh-chat-user-quote"')
+    expect(html).toContain('-----BEGIN RSA PRIVATE KEY-----')
+    expect(html).toContain('data-testid="dsh-chat-secret"')
+    expect(html).not.toContain(body)
+    expect(html).toContain('-----END RSA PRIVATE KEY-----')
+  })
+
+  it('still masks a private key that is quoted on every line and a prefixed key in a quote', () => {
+    const body = 'MIIEpAIBAAKCAQEA'
+    const quotedPem = renderToStaticMarkup(createElement(UserBubbleText, {
+      text: `> -----BEGIN RSA PRIVATE KEY-----\n> ${body}\n> -----END RSA PRIVATE KEY-----`,
+    }))
+    expect(quotedPem).toContain('data-testid="dsh-chat-user-quote"')
+    expect(quotedPem).toContain('data-testid="dsh-chat-secret"')
+    expect(quotedPem).not.toContain(body)
+
+    const key = 'sk-test-1234567890abcdefghij'
+    const quotedKey = renderToStaticMarkup(createElement(UserBubbleText, {
+      text: `> 用这个 ${key}\n\n请检查`,
+    }))
+    expect(quotedKey).toContain('data-testid="dsh-chat-user-quote"')
+    expect(quotedKey).toContain('data-testid="dsh-chat-secret"')
+    expect(quotedKey).not.toContain(key)
+    expect(quotedKey).toContain('请检查')
+  })
+
   it('marks settled assistant reply bodies as quote selection sources', () => {
     const html = renderToStaticMarkup(createElement(ChatRowView, {
       row: row({ id: 'a1', role: 'assistant', text: '可以先收紧第一段的动作描写。' }),

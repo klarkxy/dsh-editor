@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MASK, scanSecretSegments } from './secret-mask.ts'
+import { MASK, projectSecretSegments, scanSecretSegments } from './secret-mask.ts'
 
 describe('scanSecretSegments', () => {
   it('returns empty array for empty text and plain segment when no credentials exist', () => {
@@ -137,6 +137,29 @@ describe('scanSecretSegments', () => {
         end: truncated.length,
       },
     ])
+  })
+
+  it('projects a quote-split private key so the body without a header stays masked', () => {
+    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----'
+    const source = `> ${pem}`
+    const secrets = scanSecretSegments(source)
+    expect(secrets.some((segment) => segment.kind === 'secret' && segment.raw.includes('MIIEpAIBAAKCAQEA'))).toBe(true)
+
+    const header = '-----BEGIN RSA PRIVATE KEY-----'
+    const body = 'MIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----'
+    const headerStart = source.indexOf(header)
+    const bodyStart = source.indexOf('MIIEpAIBAAKCAQEA')
+    const headerProjected = projectSecretSegments(secrets, header, (index) => headerStart + index)
+    const bodyProjected = projectSecretSegments(secrets, body, (index) => bodyStart + index)
+
+    expect(headerProjected).toEqual([{ kind: 'text', text: header }])
+    expect(bodyProjected.some((segment) => segment.kind === 'secret')).toBe(true)
+    expect(bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.masked : segment.text
+    )).join('')).not.toContain('MIIEpAIBAAKCAQEA')
+    expect(bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.raw : segment.text
+    )).join('')).toContain('MIIEpAIBAAKCAQEA')
   })
 
   it('stays linear on repeated header citations and still masks a later truncated body', () => {
