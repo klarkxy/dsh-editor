@@ -1,5 +1,5 @@
 export { UiRoot, type ThemeName } from './root.tsx'
-export { useDshPortalContainer, cx } from './shared.ts'
+export { useDshPortalContainer, useScopedPortalContainer, resolveScopedPortalContainer, cx } from './shared.ts'
 export { Button, type ButtonProps, type ButtonVariant, type ButtonSize } from './button.tsx'
 export { IconButton, type IconButtonProps } from './icon-button.tsx'
 export { SplitButton, type SplitButtonItem } from './split-button.tsx'
