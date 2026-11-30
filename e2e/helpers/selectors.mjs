@@ -147,6 +147,16 @@ export const S = Object.freeze({
   paperSaveConflictCopy: '[data-testid="paper-save-conflict-copy"]',
   paperNotice: '[data-testid="paper-notice"]',
 
+  // ---- read-only reference document preview (Office / PDF) ----------------
+  referencePreview: '[data-testid="dsh-reference-preview"]',
+  referencePreviewHeader: '[data-testid="dsh-reference-preview-header"]',
+  referencePreviewBadge: '[data-testid="dsh-reference-preview-badge"]',
+  referencePreviewReload: '[data-testid="dsh-reference-preview-reload"]',
+  referencePreviewClose: '[data-testid="dsh-reference-preview-close"]',
+  referencePreviewFrame: '[data-testid="dsh-reference-preview-frame"]',
+  referencePreviewLoading: '[data-testid="dsh-reference-preview-loading"]',
+  referencePreviewError: '[data-testid="dsh-reference-preview-error"]',
+
   // ---- assistant rail -------------------------------------------------------
   partnerHead: '[data-testid="dsh-partner-head"]',
   partnerSetup: '[data-testid="dsh-partner-setup"]',

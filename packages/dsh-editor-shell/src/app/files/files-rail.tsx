@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardE
 import type { ShellContext } from '../../client/shared.ts'
 import { isSuccessWorkbenchNote } from '../../client/shared.ts'
 import { SearchPanel } from '../../client/search-panel.tsx'
-import type { ReplaceOutcome, SearchHit, SearchScope } from '../../model/search-panel.ts'
+import { filesRailDocumentPaths, type ReplaceOutcome, type SearchHit, type SearchScope } from '../../model/search-panel.ts'
 import type { FileMenuKind } from '../../project-files.ts'
 import { t, useLocale } from '../../i18n/index.ts'
 import {
@@ -43,6 +43,7 @@ type FilesRailProps = {
   onOpenDocument(path: string, hit?: SearchHit): void
   onSearchReplaced(sessionId: string, paths: string[]): void
   activePath: string
+  previewPath?: string | null
   activeDirty: boolean
   fileRevision: number
   historyOpen: boolean
@@ -57,6 +58,7 @@ type FilesRailProps = {
   menuTargetPath?: string
   onOpen(path: string): void
   onPreviewImage(path: string): void
+  onOpenReference?(path: string): void
   onFileMenu(kind: FileMenuKind, path: string, position: { x: number; y: number }, trigger?: HTMLElement | null): void
   onCreateFile(directory: string): void
   onCreateFolder(directory: string): void
@@ -72,6 +74,10 @@ export const FilesRail = memo(function FilesRail(props: FilesRailProps) {
   useEffect(() => { if (props.searchOpen) searchInput.current?.focus() }, [props.searchOpen])
   const closeSearch = () => { if (props.replaceBusy) return; props.onSearchQueryChange(''); props.onSearchRequestClose() }
   const tab = props.searchOpen ? 'search' : 'files'
+  const { treeActivePath, searchActivePath } = filesRailDocumentPaths({
+    manuscriptPath: props.activePath,
+    previewPath: props.previewPath ?? null,
+  })
   useLocale()
   return (
     <section className="dsh-files-rail" aria-label={t('workspace.files')}>
@@ -152,12 +158,13 @@ export const FilesRail = memo(function FilesRail(props: FilesRailProps) {
           <Tree
             ctx={props.ctx}
             sessionId={props.sessionId}
-            active={props.activePath}
+            active={treeActivePath}
             expandPath={props.expandPath}
             highlightPath={props.highlightPath}
             menuTargetPath={props.menuTargetPath}
             onOpen={props.onOpen}
             onPreviewImage={props.onPreviewImage}
+            onOpenReference={props.onOpenReference}
             onFileMenu={props.onFileMenu}
             onCreateFile={props.onCreateFile}
             onCreateFolder={props.onCreateFolder}
@@ -209,9 +216,9 @@ export const FilesRail = memo(function FilesRail(props: FilesRailProps) {
             submitTick={searchSubmitTick}
             composing={composing}
             onReplaceBusyChange={props.onReplaceBusyChange}
-            /* 跳转统一走 openDocument 的保存 gate，不再因脏禁用；替换写入仍受 activeDirty 保护。 */
+            /* 跳转统一走 openDocument 的保存 gate，不再因脏禁用；替换写入仍受稿件 activeDirty 保护。 */
             navigationBlocked={false}
-            activePath={props.activePath}
+            activePath={searchActivePath}
             activeDirty={props.activeDirty}
             onOpen={(hit: SearchHit) => props.onOpenDocument(hit.path, hit)}
             onReplaced={(paths) => props.onSearchReplaced(props.sessionId, paths)} /></fieldset> : null}
