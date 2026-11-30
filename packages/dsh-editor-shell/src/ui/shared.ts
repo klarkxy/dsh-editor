@@ -70,7 +70,14 @@ export function useScopedPortalContainer(
     () => resolveScopedPortalContainer(anchor, fallback) ?? fallback,
   )
   useIsoLayoutEffect(() => {
-    setContainer(resolveScopedPortalContainer(anchor, fallback) ?? fallback)
+    const refresh = () => {
+      setContainer(resolveScopedPortalContainer(anchor, fallback) ?? fallback)
+    }
+    refresh()
+    const root = typeof document !== 'undefined' ? document : null
+    if (!root || typeof root.addEventListener !== 'function') return
+    root.addEventListener(DSH_PANE_ADOPTED_EVENT, refresh)
+    return () => root.removeEventListener(DSH_PANE_ADOPTED_EVENT, refresh)
   }, [anchor, fallback, refreshKey])
   return container ?? fallback
 }

@@ -119,4 +119,30 @@ describe('notifyPaneAdopted', () => {
     notifyPaneAdopted(host)
     expect(closed).toEqual([true])
   })
+
+  it('marks a closed overlay mount stale after the trigger is adopted into a drawer', () => {
+    const drawerRoot = mockNode({ id: 'drawer-root' })
+    const fallback = mockNode({ id: 'fallback' })
+    const scope = mockNode({
+      id: 'drawer',
+      querySelector: () => drawerRoot,
+    })
+    let inDrawer = false
+    const trigger = mockNode({
+      id: 'trigger',
+      closest: (selector) => (inDrawer && selector.includes(DSH_PORTAL_SCOPE_ATTR) ? scope : null),
+    })
+    let cached: HTMLElement | undefined = fallback
+    const host = new EventTarget()
+    host.addEventListener(DSH_PANE_ADOPTED_EVENT, () => {
+      cached = resolveScopedPortalContainer(trigger, fallback) ?? fallback
+    })
+
+    expect(isScopedPortalStale(trigger, cached, fallback)).toBe(false)
+    inDrawer = true
+    notifyPaneAdopted(host)
+    expect(cached).toBe(drawerRoot)
+    expect(isScopedPortalStale(trigger, fallback, fallback)).toBe(true)
+    expect(isScopedPortalStale(trigger, cached, fallback)).toBe(false)
+  })
 })
