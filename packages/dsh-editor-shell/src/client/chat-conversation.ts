@@ -166,7 +166,11 @@ export function pendingForSession(
   })
 }
 
-export type ChatLifecycle = SessionLifecycle & { hasMore?: boolean; loadingOlder?: boolean }
+export type ChatLifecycle = SessionLifecycle & {
+  hasMore?: boolean
+  loadingOlder?: boolean
+  historyLoadStatus?: 'idle' | 'loading' | 'error' | string
+}
 
 /*
  * 思考强度档位。自定义提供方(llm-pi-ai 手工声明)的模型在目录里不带推理

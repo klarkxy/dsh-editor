@@ -58,7 +58,7 @@ describe('DSH snapshot adapter', () => {
       { kind: 'assistant', seq: 10, blocks: [{ kind: 'text', text: '记住了，后面按这个来。' }] },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'assistant:10', role: 'assistant', text: '记住了，后面按这个来。', detail: undefined },
+      { id: 'assistant:10', seq: 10, role: 'assistant', text: '记住了，后面按这个来。', detail: undefined },
     ])
   })
   it('surfaces writing_change receipts as writable-change rows with the parsed receipt', () => {
@@ -109,7 +109,12 @@ describe('DSH snapshot adapter', () => {
     expect(chatRows(snapshot as never)).toEqual([
       { role: 'user', text: '审这一段' },
       { role: 'assistant', text: '先看动机。' },
-    ].map((row, index) => ({ id: index ? 'assistant:2' : 'user:1', ...row, ...(index ? { detail: undefined } : { projectContextReceipt: undefined }) })))
+    ].map((row, index) => ({
+      id: index ? 'assistant:2' : 'user:1',
+      seq: index ? 2 : 1,
+      ...row,
+      ...(index ? { detail: undefined } : { projectContextReceipt: undefined }),
+    })))
   })
   it('renders reasoning blocks and think islands as thinking rows, not reply text', () => {
     const snapshot = { nodes: [
@@ -120,8 +125,8 @@ describe('DSH snapshot adapter', () => {
       ] },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'assistant:1:thinking', role: 'thinking', text: 'hidden reasoning\nhidden thinking\nhidden island' },
-      { id: 'assistant:1', role: 'assistant', text: '给作者看的回复。', detail: undefined },
+      { id: 'assistant:1:thinking', seq: 1, role: 'thinking', text: 'hidden reasoning\nhidden thinking\nhidden island' },
+      { id: 'assistant:1', seq: 1, role: 'assistant', text: '给作者看的回复。', detail: undefined },
     ])
     expect(blocksText([{ type: 'analysis', text: 'hidden analysis' }, { type: 'text', text: '可见' }] as never)).toBe('可见')
     expect(partialView({ partial: { blocks: [{ kind: 'text', text: '<think>streaming secret' }] } } as never)).toEqual({ thinking: 'streaming secret', text: '' })
@@ -135,8 +140,8 @@ describe('DSH snapshot adapter', () => {
       { kind: 'tool-result', seq: 3, callId: 'read-2', call: { name: 'read', argsRaw: '{}' }, content: [{ type: 'text', text: '读取失败原因' }], isError: true },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'tool-result:2', role: 'tool', text: '已阅读作品资料', detail: 'read', content: '文件正文', toolName: 'read' },
-      { id: 'tool-result:3', role: 'tool', text: '这项操作没有执行', detail: 'read', content: '读取失败原因', error: true, reason: '读取失败原因', toolName: 'read' },
+      { id: 'tool-result:2', seq: 2, role: 'tool', text: '已阅读作品资料', detail: 'read', content: '文件正文', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '这项操作没有执行', detail: 'read', content: '读取失败原因', error: true, reason: '读取失败原因', toolName: 'read' },
     ])
     const guarded = toolResultRow({
       kind: 'tool-result', seq: 5, callId: 'ask', call: { name: 'ask_user_question', argsRaw: '{}' },
@@ -157,9 +162,9 @@ describe('DSH snapshot adapter', () => {
       { kind: 'tool-result', seq: 3, callId: 'read-2', call: { name: 'read', argsRaw: '{}' }, content: [{ type: 'text', text: '正文' }], isError: false },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'user:1', role: 'user', text: '核对场面', projectContextReceipt: undefined },
-      { id: 'tool-result:2', role: 'tool', text: '已改用其他方式继续', detail: 'read', content: 'Only project-relative Markdown files may be read.', error: true, recovered: true, reason: '没读到这份文件：请用作品里的相对路径，例如 正文/001.md。', toolName: 'read' },
-      { id: 'tool-result:3', role: 'tool', text: '已阅读作品资料', detail: 'read', content: '正文', toolName: 'read' },
+      { id: 'user:1', seq: 1, role: 'user', text: '核对场面', projectContextReceipt: undefined },
+      { id: 'tool-result:2', seq: 2, role: 'tool', text: '已改用其他方式继续', detail: 'read', content: 'Only project-relative Markdown files may be read.', error: true, recovered: true, reason: '没读到这份文件：请用作品里的相对路径，例如 正文/001.md。', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '已阅读作品资料', detail: 'read', content: '正文', toolName: 'read' },
     ])
   })
   it('hides only the index prompt itself and keeps the indexing process visible', () => {
@@ -173,9 +178,9 @@ describe('DSH snapshot adapter', () => {
       { kind: 'turn-error', seq: 6 },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'tool-result:3', role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'internal', toolName: 'read' },
-      { id: 'assistant:4', role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
-      { id: 'turn-error:6', role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'internal', toolName: 'read' },
+      { id: 'assistant:4', seq: 4, role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
+      { id: 'turn-error:6', seq: 6, role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
     ])
     expect(internalIndexTurnActive(snapshot as never)).toBe(true)
     /* 初始化指令原文（含"不可信数据"约束）不出现在 UI */
@@ -189,17 +194,17 @@ describe('DSH snapshot adapter', () => {
       { kind: 'step-finished', seq: 10 },
     ] }
     expect(chatRows(authorSnapshot as never)).toEqual([
-      { id: 'tool-result:3', role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'internal', toolName: 'read' },
-      { id: 'assistant:4', role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
-      { id: 'turn-error:6', role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
-      { id: 'user:7', role: 'user', text: '讨论下一章', projectContextReceipt: undefined },
-      { id: 'tool-result:9', role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'raw', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'internal', toolName: 'read' },
+      { id: 'assistant:4', seq: 4, role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
+      { id: 'turn-error:6', seq: 6, role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
+      { id: 'user:7', seq: 7, role: 'user', text: '讨论下一章', projectContextReceipt: undefined },
+      { id: 'tool-result:9', seq: 9, role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'raw', toolName: 'read' },
     ])
     expect(internalIndexTurnActive(authorSnapshot as never)).toBe(false)
     expect(chatRows({ nodes: [
       { kind: 'user', seq: 1, content: [{ type: 'text', text: '为当前工作区建立作品索引。' }] },
     ] } as never)).toEqual([
-      { id: 'user:1', role: 'user', text: '为当前工作区建立作品索引。', projectContextReceipt: undefined },
+      { id: 'user:1', seq: 1, role: 'user', text: '为当前工作区建立作品索引。', projectContextReceipt: undefined },
     ])
   })
   it('completely hides bundled knowledge tool results', () => {
@@ -210,7 +215,7 @@ describe('DSH snapshot adapter', () => {
       { kind: 'assistant', seq: 3, blocks: [{ kind: 'text', text: '这一章可以从误判开始。' }] },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'assistant:3', role: 'assistant', text: '这一章可以从误判开始。', detail: undefined },
+      { id: 'assistant:3', seq: 3, role: 'assistant', text: '这一章可以从误判开始。', detail: undefined },
     ])
     expect(JSON.stringify(chatRows(snapshot as never))).not.toContain('novel_knowledge')
     expect(JSON.stringify(chatRows(snapshot as never))).not.toContain('internal card')
@@ -231,7 +236,7 @@ describe('DSH snapshot adapter', () => {
       { kind: 'assistant', seq: 3, blocks: [{ kind: 'text', text: '索引已建好。' }] },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'assistant:3', role: 'assistant', text: '索引已建好。', detail: undefined },
+      { id: 'assistant:3', seq: 3, role: 'assistant', text: '索引已建好。', detail: undefined },
     ])
   })
   it('does not start another connection to send or cancel', async () => {
@@ -256,12 +261,12 @@ describe('DSH snapshot adapter', () => {
   })
   it('keeps historical plain user messages unchanged', () => {
     const [row] = chatRows({ nodes: [{ kind: 'user', seq: 1, content: [{ type: 'text', text: '普通旧消息' }] }] } as never)
-    expect(row).toEqual({ id: 'user:1', role: 'user', text: '普通旧消息', projectContextReceipt: undefined })
+    expect(row).toEqual({ id: 'user:1', seq: 1, role: 'user', text: '普通旧消息', projectContextReceipt: undefined })
   })
   it('projects V3 lightweight requests as plain text without an empty injection receipt', () => {
     const serialized = JSON.stringify({ schema: 'dsh-editor.project-context', version: 3, user_request: '继续写', active_path: '正文/001.md' })
     const [row] = chatRows({ nodes: [{ kind: 'user', seq: 1, content: [{ type: 'text', text: serialized }] }] } as never)
-    expect(row).toEqual({ id: 'user:1', role: 'user', text: '继续写', projectContextReceipt: undefined })
+    expect(row).toEqual({ id: 'user:1', seq: 1, role: 'user', text: '继续写', projectContextReceipt: undefined })
   })
   it('keeps host-owned approval and question payloads generic', () => {
     expect(pendingRows([{ key: 'a', kind: 'approval', payload: { toolName: 'write' } }, { key: 'q', kind: 'question', payload: { questions: [] } }] as never)).toMatchObject([

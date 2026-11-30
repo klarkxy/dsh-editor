@@ -67,6 +67,29 @@ export type SessionFace = ObservableSource<SessionLifecycle> & {
   command(line: string): Promise<RpcResult<{ matched: boolean }>>
 }
 
+/** Upstream `@deepseek-ai/dsh-session-turn-outline` projection item (`turnOutline`). */
+export type TurnOutlineEntry = {
+  readonly turn: number
+  readonly seq: number
+  readonly prompt: string
+  readonly response: string
+}
+
+/** Upstream `turnOutline` projection wire value. */
+export type TurnOutlineProjection = readonly TurnOutlineEntry[]
+
+/** Upstream `@deepseek-ai/dsh-session-stats` projection (`sessionStats`). */
+export type SessionStatsProjection = {
+  readonly turns: number
+  readonly steps: number
+  readonly llmMs: number
+  readonly toolMs: number
+  readonly ttftMs: number
+  readonly ttftSteps: number
+  readonly decodeMs: number
+  readonly decodeTokens: number
+}
+
 export type AssistantBlock = {
   kind?: string
   type?: string
