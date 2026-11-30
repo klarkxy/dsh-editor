@@ -3,11 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ScrollArea, Text } from '../ui/index.ts'
 import { ChatHistory } from './chat-history.tsx'
+import { ChatImportControl } from './chat-import-dialog.tsx'
 import { ChatEntry, ChatProcessStack, ChatRowView, ChatStepItem, PendingCard } from './chat-cards.tsx'
 import { ChatSecretText } from './chat-secret-text.tsx'
 import { clusterChatRows } from '../model/chat-cards.ts'
 import { PluginChatEvents } from './plugin-surfaces.tsx'
-import type { SessionFace } from '../dsh-compat.ts'
+import type { EditorRemote, SessionFace, WorkspaceId } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
 
 type Element = ReactElement<Record<string, unknown> & { children?: ReactNode }>
@@ -107,5 +108,40 @@ describe('ChatHistory boundary', () => {
     expect(input.bottomPinnedRef.current).toBe(false)
     onScroll({ currentTarget: { scrollHeight: 1000, scrollTop: 670, clientHeight: 300 } })
     expect(input.bottomPinnedRef.current).toBe(true)
+  })
+
+  it('shows the DeepSeek chat import control only when workspaceId and remote namespace exist', () => {
+    const absent = elements(ChatHistory(props()))
+    expect(absent.filter((element) => element.type === ChatImportControl)).toHaveLength(0)
+
+    const onOpenImportedSession = vi.fn()
+    const present = elements(ChatHistory(props({
+      workspaceId: 'ws-1' as WorkspaceId,
+      workspaceTitle: '长篇草稿',
+      onOpenImportedSession,
+      ctx: {
+        remote: { deepseekChatImport: { limits: vi.fn() } } as unknown as EditorRemote,
+      } as ShellContext,
+    })))
+    const control = present.find((element) => element.type === ChatImportControl)
+    expect(control).toBeDefined()
+    expect(control?.props.workspaceId).toBe('ws-1')
+    expect(control?.props.workspaceTitle).toBe('长篇草稿')
+    expect(control?.props.onOpenSession).toBe(onOpenImportedSession)
+
+    const refused = new Proxy({}, {
+      get(_target, prop) {
+        if (prop === 'deepseekChatImport') throw new Error('cannot get property "remote.deepseekChatImport" without inject')
+        return undefined
+      },
+    })
+    expect(() => elements(ChatHistory(props({
+      workspaceId: 'ws-1' as WorkspaceId,
+      ctx: { remote: refused } as ShellContext,
+    })))).not.toThrow()
+    expect(elements(ChatHistory(props({
+      workspaceId: 'ws-1' as WorkspaceId,
+      ctx: { remote: refused } as ShellContext,
+    }))).filter((element) => element.type === ChatImportControl)).toHaveLength(0)
   })
 })

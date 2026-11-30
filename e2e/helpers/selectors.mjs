@@ -185,6 +185,16 @@ export const S = Object.freeze({
   exportDoc: '[data-testid="dsh-export-docs"] .dsh-checkbox',
   exportFormat: '.export-preview-dialog .dsh-segmented',
   exportSubmit: '.export-preview-dialog .primary-action',
+  chatImportTrigger: '[data-testid="dsh-chat-import-trigger"]',
+  chatImportDialog: '[data-testid="dsh-chat-import-dialog"]',
+  chatImportFileInput: '[data-testid="dsh-chat-import-file-input"]',
+  chatImportChoose: '[data-testid="dsh-chat-import-choose"]',
+  chatImportProgress: '[data-testid="dsh-chat-import-progress"]',
+  chatImportError: '[data-testid="dsh-chat-import-error"]',
+  chatImportSummary: '[data-testid="dsh-chat-import-summary"]',
+  chatImportSubmit: '[data-testid="dsh-chat-import-submit"]',
+  chatImportCancel: '[data-testid="dsh-chat-import-cancel"]',
+  chatImportOpen: '[data-testid="dsh-chat-import-open"]',
   updateToast: '[data-testid="update-toast"]',
 
   // ---- settings page (§7 全页设置；旧的 .settings-dialog 随 C36 退役) ---------

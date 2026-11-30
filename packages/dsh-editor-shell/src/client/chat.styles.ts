@@ -230,6 +230,9 @@ defineStyles('dsh.components', 'dsh-chat-change', `
   font-size: var(--dsh-ui-text-sm); white-space: pre-wrap; word-break: break-word;
 }
 :is(.shell, .dsh-drawer) .writing-change-file code { font-size: var(--dsh-ui-text-sm); }
+:is(.shell, .dsh-drawer) .chat-import-bar {
+  display: flex; align-items: center; justify-content: flex-end; gap: var(--dsh-ui-space-2);
+}
 `)
 
 /* 发送气泡中的凭据脱敏：原文不改写，仅视觉遮罩并在聚焦/点击时按条切换显隐。 */
