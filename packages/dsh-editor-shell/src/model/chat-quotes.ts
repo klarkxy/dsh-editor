@@ -42,7 +42,8 @@ export function messageQuoteRanges(text: string): readonly MessageQuoteRange[] {
 
 /**
  * CommonMark fenced code blocks (` ``` ` / `~~~`, 0–3 space indent).
- * Unclosed fences run through the end of the string.
+ * Unclosed fences run through the end of the containing list item, or the
+ * string if the fence is not inside a list.
  */
 function isBlankLine(line: string): boolean {
   for (let i = 0; i < line.length; i++) {
@@ -55,6 +56,11 @@ function leadingSpaces(line: string): number {
   let i = 0
   while (i < line.length && line[i] === ' ') i++
   return i
+}
+
+/** Blank lines and lines indented to the list item's content column stay in the item. */
+function continuesListItem(line: string, contentIndent: number): boolean {
+  return isBlankLine(line) || leadingSpaces(line) >= contentIndent
 }
 
 /** CommonMark ATX heading: 0–3 indent, 1–6 `#`, then space/tab or end of line. */
@@ -74,7 +80,13 @@ function isAtxHeading(line: string): boolean {
 function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   let i = 0
-  let open: { start: number; marker: string; length: number; closeIndent: number } | null = null
+  let open: {
+    start: number
+    marker: string
+    length: number
+    closeIndent: number
+    listContentIndent: number | null
+  } | null = null
   let inParagraph = false
   let listOpen = false
   let listContentIndent = 0
@@ -88,22 +100,43 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
     if (next < text.length && text[next] === '\r') next++
     if (next < text.length && text[next] === '\n') next++
     const line = text.slice(lineStart, contentEnd)
-    if (open) {
+    let consumeAsFence = open !== null
+    if (
+      consumeAsFence
+      && open
+      && open.listContentIndent !== null
+      && !continuesListItem(line, open.listContentIndent)
+    ) {
+      ranges.push({ start: open.start, end: lineStart })
+      open = null
+      inParagraph = false
+      listOpen = false
+      consumeAsFence = false
+    }
+    if (consumeAsFence && open) {
       if (isClosingFence(line, open.marker, open.length, open.closeIndent)) {
         ranges.push({ start: open.start, end: next })
         open = null
         inParagraph = false
       }
     } else {
+      if (listOpen && !continuesListItem(line, listContentIndent)) {
+        listOpen = false
+        inParagraph = false
+      }
       const fence = openingFence(line, inParagraph)
       if (fence) {
-        open = { start: lineStart, ...fence }
-        inParagraph = false
         const prefix = listItemPrefix(line)
         if (prefix) {
           listOpen = true
           listContentIndent = prefix.end
         }
+        open = {
+          start: lineStart,
+          ...fence,
+          listContentIndent: listOpen ? listContentIndent : null,
+        }
+        inParagraph = false
       } else if (isBlankLine(line)) {
         inParagraph = false
       } else {
@@ -112,12 +145,12 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
         if (listInterrupts && prefix) {
           listOpen = true
           listContentIndent = prefix.end
-          inParagraph = false
+          inParagraph = true
         } else if (isAtxHeading(line)) {
           inParagraph = false
           if (leadingSpaces(line) < listContentIndent) listOpen = false
         } else if (listOpen && leadingSpaces(line) >= listContentIndent) {
-          inParagraph = false
+          inParagraph = true
         } else {
           inParagraph = true
           listOpen = false

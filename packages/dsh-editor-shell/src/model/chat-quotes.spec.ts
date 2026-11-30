@@ -138,20 +138,47 @@ describe('parseQuotedUserText', () => {
   })
 
   it('opens a non-1 ordered fence after an ATX heading and still quotes the following blockquote', () => {
-    const text = '# 标题\n2. ```text\n> 围栏内\n```\n\n> 这一句需要修改'
+    const text = '# 标题\n2. ```text\n   > 围栏内\n   ```\n\n> 这一句需要修改'
     expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 这一句需要修改'), end: text.length }])
     expect(parseQuotedUserText(text)).toEqual([
-      { kind: 'text', text: '# 标题\n2. ```text\n> 围栏内\n```' },
+      { kind: 'text', text: '# 标题\n2. ```text\n   > 围栏内\n   ```' },
       { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
     ])
   })
 
   it('opens a non-1 ordered fence after an indented list continuation and still quotes the following blockquote', () => {
-    const text = '- 列表项\n  续行\n2. ```text\n> 围栏内\n```\n\n> 这一句需要修改'
+    const text = '- 列表项\n  续行\n2. ```text\n   > 围栏内\n   ```\n\n> 这一句需要修改'
     expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 这一句需要修改'), end: text.length }])
     expect(parseQuotedUserText(text)).toEqual([
-      { kind: 'text', text: '- 列表项\n  续行\n2. ```text\n> 围栏内\n```' },
+      { kind: 'text', text: '- 列表项\n  续行\n2. ```text\n   > 围栏内\n   ```' },
       { kind: 'quote', text: '这一句需要修改', raw: '> 这一句需要修改' },
+    ])
+  })
+
+  it('keeps same-indent ordered backticks inside a list item as inline code so the following quote remains a quote', () => {
+    const text = '- 项目说明\n  续行\n  2. ```js\n  这里是内联示例```。\n\n> 真正的引用'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 真正的引用'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- 项目说明\n  续行\n  2. ```js\n  这里是内联示例```。' },
+      { kind: 'quote', text: '真正的引用', raw: '> 真正的引用' },
+    ])
+  })
+
+  it('closes an unclosed list-item fence at the next sibling list item so later quotes remain quotes', () => {
+    const text = '# 标题\n2. ~~~\n   示例\n3. 修订稿\n\n> 有效引用'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 有效引用'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '# 标题\n2. ~~~\n   示例\n3. 修订稿' },
+      { kind: 'quote', text: '有效引用', raw: '> 有效引用' },
+    ])
+  })
+
+  it('closes an unclosed list-item fence when a following line leaves the list item', () => {
+    const text = '# 标题\n2. ~~~\n   示例\n\n> 有效引用'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 有效引用'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '# 标题\n2. ~~~\n   示例' },
+      { kind: 'quote', text: '有效引用', raw: '> 有效引用' },
     ])
   })
 })
