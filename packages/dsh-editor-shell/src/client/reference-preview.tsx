@@ -5,6 +5,7 @@ import {
   classifyReferenceDocument,
   classifyReferencePreviewError,
   createPdfBlobUrl,
+  hasPdfMagic,
   revokePreviewBlobUrl,
   type ReferenceDocumentDescriptor,
   type ReferencePreviewErrorKind,
@@ -198,7 +199,7 @@ export function ReferencePreview(props: {
             if (kind !== 'cancelled') setState({ key: requestKey, status: 'error', errorKind: kind })
             return
           }
-          if (!(result.value.data instanceof Uint8Array) || result.value.data.byteLength === 0) {
+          if (!(result.value.data instanceof Uint8Array) || result.value.data.byteLength === 0 || !hasPdfMagic(result.value.data)) {
             setState({ key: requestKey, status: 'error', errorKind: 'invalid' })
             return
           }
@@ -224,7 +225,7 @@ export function ReferencePreview(props: {
           if (kind !== 'cancelled') setState({ key: requestKey, status: 'error', errorKind: kind })
           return
         }
-        if (!(result.value.data instanceof Uint8Array) || result.value.data.byteLength === 0) {
+        if (!(result.value.data instanceof Uint8Array) || result.value.data.byteLength === 0 || !hasPdfMagic(result.value.data)) {
           setState({ key: requestKey, status: 'error', errorKind: 'invalid' })
           return
         }

@@ -32,9 +32,9 @@ export interface NavigationPolicy {
   setExpected(expected: URL): void
 }
 
-/** Renderer CSP. `frame-src blob:` is only for official Office/PDF preview iframes; http(s) and wildcard frames stay blocked. */
+/** Renderer CSP. `frame-src blob:` / `object-src blob:` are only for official Office/PDF preview iframes; http(s) and wildcard frames stay blocked. */
 export const APP_CONTENT_SECURITY_POLICY =
-  "default-src 'self'; base-uri 'self'; object-src 'none'; frame-src blob:; frame-ancestors 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; worker-src 'self' blob:"
+  "default-src 'self'; base-uri 'self'; object-src blob:; frame-src blob:; frame-ancestors 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; worker-src 'self' blob:"
 
 export function installNavigationPolicy(contents: RestrictedWebContents, expected: URL): NavigationPolicy {
   let allowed = expected

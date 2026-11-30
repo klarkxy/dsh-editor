@@ -105,12 +105,24 @@ function defaultUrlApi(): Pick<BlobUrlFactory, 'createObjectURL' | 'revokeObject
   return undefined
 }
 
+const PDF_MAGIC = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])
+
+/** True when `bytes` start with the `%PDF-` header. */
+export function hasPdfMagic(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < PDF_MAGIC.byteLength) return false
+  for (let i = 0; i < PDF_MAGIC.byteLength; i++) {
+    if (bytes[i] !== PDF_MAGIC[i]) return false
+  }
+  return true
+}
+
 /** Create a Blob URL from PDF bytes, copying into an owned ArrayBuffer-backed Uint8Array. */
 export function createPdfBlobUrl(
   bytes: Uint8Array,
   mime: string = PREVIEW_PDF_MIME,
   urlApi: Pick<BlobUrlFactory, 'createObjectURL'> | undefined = defaultUrlApi(),
 ): string {
+  if (!hasPdfMagic(bytes)) throw new Error('invalid PDF')
   if (!urlApi) throw new Error('URL.createObjectURL is unavailable')
   const owned = new Uint8Array(bytes.byteLength)
   owned.set(bytes)

@@ -3,6 +3,7 @@ import {
   classifyReferenceDocument,
   classifyReferencePreviewError,
   createPdfBlobUrl,
+  hasPdfMagic,
   createPreviewUrlRegistry,
   isOfficePreviewPath,
   isPdfPreviewPath,
@@ -114,14 +115,18 @@ describe('reference preview model', () => {
   it('creates PDF Blob URLs from byte slices and revokes them safely', () => {
     const createObjectURL = vi.fn((blob: Blob) => {
       expect(blob.type).toBe(PREVIEW_PDF_MIME)
-      expect(blob.size).toBe(4)
+      expect(blob.size).toBe(6)
       return 'blob:dsh-preview/1'
     })
     const revokeObjectURL = vi.fn()
 
-    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46])
+    const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31])
+    expect(hasPdfMagic(bytes)).toBe(true)
+    expect(hasPdfMagic(new Uint8Array([0x25, 0x50, 0x44, 0x46]))).toBe(false)
+    expect(hasPdfMagic(new Uint8Array([0x00, 0x01, 0x02, 0x03, 0x04]))).toBe(false)
     const url = createPdfBlobUrl(bytes, PREVIEW_PDF_MIME, { createObjectURL })
     expect(url).toBe('blob:dsh-preview/1')
+    expect(() => createPdfBlobUrl(new Uint8Array([0x25, 0x50, 0x44, 0x46]), PREVIEW_PDF_MIME, { createObjectURL })).toThrow(/invalid PDF/)
 
     revokePreviewBlobUrl(url, revokeObjectURL)
     revokePreviewBlobUrl(null, revokeObjectURL)
