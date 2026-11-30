@@ -64,6 +64,7 @@ import { ChatHistory } from './chat-history.tsx'
 import { ChatOutlineTrigger, projectionSource } from './chat-outline.tsx'
 import {
   countVisibleToolRows,
+  earliestLoadedSeq,
   formatOutlineState,
   formatStatsState,
   parseTurnOutline,
@@ -203,8 +204,11 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const rawSessionStats = useObservable(sessionStatsSource)
   const parsedTurnOutline = useMemo(() => parseTurnOutline(rawTurnOutline), [rawTurnOutline])
   const turnSeqByRowId = useMemo(
-    () => resolveRowTurnSeqs(rows, parsedTurnOutline),
-    [rows, parsedTurnOutline],
+    () => resolveRowTurnSeqs(rows, parsedTurnOutline, {
+      earliestSeq: earliestLoadedSeq(transcript.nodes),
+      hasMore: snapshot.hasMore === true,
+    }),
+    [rows, parsedTurnOutline, transcript.nodes, snapshot.hasMore],
   )
   const loadedTurnSeqs = useMemo(() => new Set(turnSeqByRowId.values()), [turnSeqByRowId])
   const outlineState = useMemo(

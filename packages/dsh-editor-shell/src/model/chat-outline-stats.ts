@@ -182,6 +182,23 @@ export function formatDecodeRate(tps: number): string {
   return (Math.round(tps * 10) / 10).toFixed(1)
 }
 
+/** Earliest finite `seq` in a transcript window (visible rows or raw nodes). */
+export function earliestLoadedSeq(items: readonly { seq?: number }[]): number | undefined {
+  let earliest: number | undefined
+  for (const item of items) {
+    if (typeof item.seq !== 'number' || !Number.isFinite(item.seq)) continue
+    if (earliest === undefined || item.seq < earliest) earliest = item.seq
+  }
+  return earliest
+}
+
+export type ResolveRowTurnSeqsOptions = {
+  /** Earliest seq in the raw loaded transcript, including hidden nodes. */
+  readonly earliestSeq?: number
+  /** When false, the history window is complete and every outline turn is treated as loaded. */
+  readonly hasMore?: boolean
+}
+
 /**
  * Map the first visible row of each turn to its `data-turn-seq` anchor.
  * When `turnOutline` entries exist, each entry anchors the first row whose `seq >= entry.seq`.
@@ -190,17 +207,17 @@ export function formatDecodeRate(tps: number): string {
 export function resolveRowTurnSeqs(
   rows: readonly { id: string; role: string; seq?: number }[],
   outline: readonly TurnOutlineEntry[] | undefined,
+  options?: ResolveRowTurnSeqsOptions,
 ): Map<string, number> {
   const result = new Map<string, number>()
   const sortedOutline = outline?.length
     ? [...outline].sort((left, right) => left.seq - right.seq)
     : undefined
   const assignedOutline = new Set<number>()
-  let earliestSeq: number | undefined
-  for (const row of rows) {
-    if (typeof row.seq !== 'number' || !Number.isFinite(row.seq)) continue
-    if (earliestSeq === undefined || row.seq < earliestSeq) earliestSeq = row.seq
-  }
+  const earliestSeq = options?.earliestSeq !== undefined && Number.isFinite(options.earliestSeq)
+    ? options.earliestSeq
+    : earliestLoadedSeq(rows)
+  const historyComplete = options?.hasMore === false
 
   for (const row of rows) {
     if (typeof row.seq !== 'number' || !Number.isFinite(row.seq)) continue
@@ -216,7 +233,7 @@ export function resolveRowTurnSeqs(
       }
       if (matched) {
         const withinTurn = nextEntry === undefined || row.seq < nextEntry.seq
-        const turnStartLoaded = earliestSeq !== undefined && earliestSeq <= matched.seq
+        const turnStartLoaded = historyComplete || (earliestSeq !== undefined && earliestSeq <= matched.seq)
         if (withinTurn && turnStartLoaded) {
           if (!assignedOutline.has(matched.seq)) {
             assignedOutline.add(matched.seq)

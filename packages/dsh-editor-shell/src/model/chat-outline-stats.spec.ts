@@ -10,6 +10,7 @@ import {
   parseTurnOutline,
   resolveRowTurnSeqs,
   sanitizeOutlinePrompt,
+  earliestLoadedSeq,
 } from './chat-outline-stats.ts'
 
 describe('parseTurnOutline & formatOutlineState', () => {
@@ -198,5 +199,32 @@ describe('resolveRowTurnSeqs', () => {
       ['user:3', 3],
       ['user:9', 9],
     ])
+  })
+
+  it('anchors the first visible user row when the outline seq is a hidden turn/start event', () => {
+    const rows = [
+      { id: 'user:11', role: 'user', seq: 11 },
+      { id: 'assistant:14', role: 'assistant', seq: 14 },
+    ]
+    const outline = [{ turn: 1, seq: 10, prompt: 'first', response: 'ok' }]
+    expect(earliestLoadedSeq([{ seq: 10 }, { seq: 11 }, { seq: 14 }])).toBe(10)
+    expect([...resolveRowTurnSeqs(rows, outline, { earliestSeq: 10 }).entries()]).toEqual([
+      ['user:11', 10],
+    ])
+  })
+
+  it('anchors the visible reply when the first user node is hidden and history is complete', () => {
+    const rows = [
+      { id: 'assistant:14', role: 'assistant', seq: 14 },
+    ]
+    const outline = [{ turn: 1, seq: 10, prompt: '', response: 'indexed' }]
+    expect([...resolveRowTurnSeqs(rows, outline).entries()]).toEqual([])
+    expect([...resolveRowTurnSeqs(rows, outline, { earliestSeq: 10 }).entries()]).toEqual([
+      ['assistant:14', 10],
+    ])
+    expect([...resolveRowTurnSeqs(rows, outline, { earliestSeq: 11, hasMore: false }).entries()]).toEqual([
+      ['assistant:14', 10],
+    ])
+    expect([...resolveRowTurnSeqs(rows, outline, { earliestSeq: 14, hasMore: true }).entries()]).toEqual([])
   })
 })
