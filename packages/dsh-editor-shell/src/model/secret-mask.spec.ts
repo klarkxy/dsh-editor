@@ -214,4 +214,49 @@ describe('scanSecretSegments', () => {
       end: mixed.length,
     })
   })
+
+  it('projects a truncated private key across fragments in linear time, including surrogates and newlines', () => {
+    const header = '-----BEGIN PRIVATE KEY-----'
+    const keyBody = 'MIIEpAIBAAKCAQEA'
+    const logLine = `diag \u{1F511} dump\n`
+    const logs = logLine.repeat(1_500)
+    const source = `> ${header}\n${keyBody}\n${logs}`
+    const secrets = scanSecretSegments(source)
+    const scanned = secrets.find((segment) => segment.kind === 'secret')
+    expect(scanned).toMatchObject({ kind: 'secret', start: source.indexOf(header), end: source.length })
+
+    const headerStart = source.indexOf(header)
+    const body = `${keyBody}\n${logs}`
+    const bodyStart = source.indexOf(keyBody)
+    const headerProjected = projectSecretSegments(secrets, header, (index) => headerStart + index)
+
+    const started = Date.now()
+    const bodyProjected = projectSecretSegments(secrets, body, (index) => bodyStart + index)
+    expect(Date.now() - started).toBeLessThan(250)
+
+    expect(headerProjected).toEqual([{ kind: 'text', text: header }])
+    expect(bodyProjected.some((segment) => segment.kind === 'secret')).toBe(true)
+    const shown = bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.masked : segment.text
+    )).join('')
+    expect(shown).not.toContain(keyBody)
+    expect(shown).not.toContain('dump')
+    expect(shown).not.toContain('\u{1F511}')
+    expect(shown).toContain('\n')
+    expect(bodyProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.raw : segment.text
+    )).join('')).toBe(body)
+
+    const later = logLine
+    const laterStart = source.lastIndexOf(logLine)
+    const laterProjected = projectSecretSegments(secrets, later, (index) => laterStart + index)
+    const laterShown = laterProjected.map((segment) => (
+      segment.kind === 'secret' ? segment.masked : segment.text
+    )).join('')
+    expect(laterProjected.some((segment) => segment.kind === 'secret')).toBe(true)
+    expect(laterShown).not.toContain('dump')
+    expect(laterShown).not.toContain('\u{1F511}')
+    expect(laterShown).toContain('\n')
+    expect([...laterShown.replaceAll('\n', '')].every((ch) => ch === MASK)).toBe(true)
+  })
 })
