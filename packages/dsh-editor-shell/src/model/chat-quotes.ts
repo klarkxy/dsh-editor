@@ -29,15 +29,25 @@ export function quoteTextOf(text: string): string {
 export function messageQuoteRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   const fences = markdownFenceRanges(text)
-  for (const match of text.matchAll(/^ {0,3}>[^\r\n]*(?:\r?\n {0,3}>[^\r\n]*)*/gmu)) {
+  for (const match of text.matchAll(/^ {0,3}>[^\r\n]*/gmu)) {
     const start = match.index
+    if (start === undefined) continue
     const end = start + match[0].length
     if (overlapsFence(start, end, fences)) continue
-    if (quoteTextOf(match[0]).trim() !== '') {
+    const prev = ranges.at(-1)
+    if (prev && quoteLinesAreAdjacent(text, prev.end, start)) {
+      ranges[ranges.length - 1] = { start: prev.start, end }
+    } else {
       ranges.push({ start, end })
     }
   }
-  return ranges
+  return ranges.filter((range) => quoteTextOf(text.slice(range.start, range.end)).trim() !== '')
+}
+
+function quoteLinesAreAdjacent(text: string, prevEnd: number, nextStart: number): boolean {
+  if (nextStart < prevEnd) return false
+  const gap = text.slice(prevEnd, nextStart)
+  return gap === '\n' || gap === '\r\n' || gap === '\r'
 }
 
 /**
@@ -147,6 +157,22 @@ function isThematicBreak(line: string, fromColumn = 0): boolean {
   return count >= 3
 }
 
+/** Setext underline: a run of `=` or `-` plus trailing whitespace, 0–3 relative indent. */
+function isSetextUnderline(line: string, fromColumn = 0): boolean {
+  const pos = skipRelativeIndent(line, fromColumn)
+  if (!pos || pos.index >= line.length) return false
+  const ch = line[pos.index]!
+  if (ch !== '=' && ch !== '-') return false
+  let i = pos.index
+  while (i < line.length && line[i] === ch) i++
+  if (i === pos.index) return false
+  while (i < line.length) {
+    if (line[i] !== ' ' && line[i] !== '\t') return false
+    i++
+  }
+  return true
+}
+
 function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
   const ranges: MessageQuoteRange[] = []
   let i = 0
@@ -190,8 +216,11 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
         inParagraph = false
       }
       const containerColumn = lists.at(-1)?.contentColumn ?? 0
-      const prefix = listItemPrefix(line, containerColumn)
-      const canOpenList = prefix !== null && !(inParagraph && prefix.ordered && prefix.start !== 1)
+      const setext = inParagraph && isSetextUnderline(line, containerColumn)
+      const prefix = setext ? null : listItemPrefix(line, containerColumn)
+      const canOpenList = prefix !== null && !(
+        inParagraph && ((prefix.ordered && prefix.start !== 1) || !prefix.hasContent)
+      )
       if (canOpenList && prefix) lists.push({ contentColumn: prefix.contentColumn })
       const fromColumn = lists.at(-1)?.contentColumn ?? 0
       const fence = openingFence(line, fromColumn)
@@ -202,9 +231,13 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
           listContentColumn: lists.length > 0 ? lists[lists.length - 1]!.contentColumn : null,
         }
         inParagraph = false
-      } else if (isBlankLine(line)) {
-        inParagraph = false
-      } else if (isAtxHeading(line, containerColumn)) {
+      } else if (
+        isBlankLine(line)
+        || isThematicBreak(line, containerColumn)
+        || setext
+        || isAtxHeading(line, fromColumn)
+        || (canOpenList && prefix !== null && !prefix.hasContent)
+      ) {
         inParagraph = false
       } else {
         inParagraph = true
@@ -224,7 +257,7 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
 function listItemPrefix(
   line: string,
   fromColumn = 0,
-): { contentColumn: number; ordered: boolean; start: number } | null {
+): { contentColumn: number; ordered: boolean; start: number; hasContent: boolean } | null {
   if (isThematicBreak(line, fromColumn)) return null
   const pos = skipRelativeIndent(line, fromColumn)
   if (!pos || pos.index >= line.length) return null
@@ -259,7 +292,7 @@ function listItemPrefix(
   }
   const spacesAfterMarker = padColumn - markerColumn
   const padding = padIndex >= line.length || spacesAfterMarker >= 5 ? 1 : spacesAfterMarker
-  return { contentColumn: markerColumn + padding, ordered, start }
+  return { contentColumn: markerColumn + padding, ordered, start, hasContent: padIndex < line.length }
 }
 
 function openingFence(

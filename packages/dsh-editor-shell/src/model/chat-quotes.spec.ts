@@ -217,6 +217,42 @@ describe('parseQuotedUserText', () => {
       { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
     ])
   })
+
+  it('opens a non-1 ordered fence after a thematic break and still quotes the following blockquote', () => {
+    const text = '- - -\n2. ~~~text\n   示例\n   ~~~\n\n> 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- - -\n2. ~~~text\n   示例\n   ~~~' },
+      { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
+    ])
+  })
+
+  it('opens a nested non-1 ordered fence after a list-item ATX heading and still quotes after it', () => {
+    const text = '- # 标题\n  2. ~~~text\n     示例\n     ~~~\n\n> 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- # 标题\n  2. ~~~text\n     示例\n     ~~~' },
+      { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
+    ])
+  })
+
+  it('does not treat a setext underline with trailing space as a list that swallows an indented quote', () => {
+    const text = '说明\n- \n    ~~~\n  > 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('  > 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '说明\n- \n    ~~~' },
+      { kind: 'quote', text: '待修改段落', raw: '  > 待修改段落' },
+    ])
+  })
+
+  it('keeps a following flush quote when a list fence closes by dedent without a blank line', () => {
+    const text = '- 外层\n    ~~~\n  > 代码原文\n> 待修改段落'
+    expect(messageQuoteRanges(text)).toEqual([{ start: text.indexOf('> 待修改段落'), end: text.length }])
+    expect(parseQuotedUserText(text)).toEqual([
+      { kind: 'text', text: '- 外层\n    ~~~\n  > 代码原文' },
+      { kind: 'quote', text: '待修改段落', raw: '> 待修改段落' },
+    ])
+  })
 })
 
 describe('formatQuoteMarkdown and prependQuoteToDraft', () => {
