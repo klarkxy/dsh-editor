@@ -37,6 +37,7 @@ import { SettingsChatModelRoute, SettingsEditorModelsSection, SettingsModelsSect
 import { ShortcutsSettings } from '../../client/settings-shortcuts.tsx'
 import type { ShellCommandRegistry } from '../../seats.ts'
 import { SettingsUsageSection } from '../../client/settings-usage.tsx'
+import { SettingsMcpSection } from '../../client/settings-mcp.tsx'
 import { AboutSettingsSection } from '../../client/settings-about.tsx'
 import {
   OfficialSettingsSectionPage,
@@ -472,6 +473,7 @@ export function SettingsPage(props: SettingsPageProps) {
           store={managerStore} snapshot={managerSnapshot} request={installRequest}
           onConsumed={() => setInstallRequest(undefined)}
           onOpenPlugin={(packageName) => selectSection(`plugin:${packageName}`)} />
+        {section('mcp', t('settings.mcp'), <SettingsMcpSection ctx={props.ctx} />)}
         {section('usage', t('settings.usage'), <SettingsUsageSection ctx={props.ctx} />)}
         {section('about', t('settings.about'), <AboutSettingsSection active={active === 'about' && visible} onBusyChange={setAboutBusy} />)}
         {section('advanced', t('settings.advanced'), <AdvancedSection

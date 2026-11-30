@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   composeSettingsNavGroups,
+  isPluginsEntrySection,
   isPluginsSection,
   normalizeSettingsSection,
+  preservePluginsEntrySection,
 } from '../model/settings.ts'
 
 describe('application settings navigation', () => {
@@ -17,7 +19,7 @@ describe('application settings navigation', () => {
     expect(groups.flatMap(group => group.items.map(item => item.id))).toEqual([
       'writing', 'models', 'assistant',
       'appearance', 'shortcuts',
-      'plugins-installed', 'plugins-discovery',
+      'plugins-installed', 'plugins-discovery', 'mcp',
       'usage', 'about', 'advanced',
     ])
     expect(groups[3]!.items.at(-1)).toMatchObject({ id: 'advanced', warn: true })
@@ -29,7 +31,7 @@ describe('application settings navigation', () => {
     expect(ids).toEqual([
       'writing',
       'appearance', 'shortcuts',
-      'plugins-installed', 'plugins-discovery',
+      'plugins-installed', 'plugins-discovery', 'mcp',
       'usage', 'about', 'advanced',
     ])
     expect(ids).not.toContain('models')
@@ -54,5 +56,19 @@ describe('application settings navigation', () => {
     expect(isPluginsSection('plugin:custom')).toBe(true)
     expect(isPluginsSection('writing')).toBe(false)
     expect(isPluginsSection('appearance')).toBe(false)
+    expect(isPluginsSection('mcp')).toBe(false)
+  })
+
+  it('keeps MCP servers when the plugins entry is closed and reopened', () => {
+    expect(isPluginsEntrySection('mcp')).toBe(true)
+    expect(isPluginsEntrySection('plugins-installed')).toBe(true)
+    expect(isPluginsEntrySection('plugins-discovery')).toBe(true)
+    expect(isPluginsEntrySection('plugin:custom')).toBe(true)
+    expect(isPluginsEntrySection('writing')).toBe(false)
+    expect(preservePluginsEntrySection('mcp')).toBe('mcp')
+    expect(preservePluginsEntrySection('plugins-discovery')).toBe('plugins-discovery')
+    expect(preservePluginsEntrySection('official:plugins.item:terminal')).toBe('official:plugins.item:terminal')
+    expect(preservePluginsEntrySection('writing')).toBe('plugins-installed')
+    expect(preservePluginsEntrySection('appearance')).toBe('plugins-installed')
   })
 })
