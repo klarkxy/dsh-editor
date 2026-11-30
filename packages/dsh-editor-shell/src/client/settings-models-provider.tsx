@@ -1,10 +1,12 @@
 /** Provider drafts and credential submission stay local to each editing card. */
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Badge, Box, Button, Checkbox, Flex, Input, Notice, Text } from '../ui/index.ts'
+import { Badge, Box, Button, Checkbox, Flex, IconButton, Input, Notice, Text } from '../ui/index.ts'
 import type { CredentialView, DiscoveredModelView, SettingsNamespaceView, SettingsPathOpView } from '../dsh-compat.ts'
-import { apiKeyFailure, catalogFill, deriveDisplayName, deriveKeyRef, deriveRoute, discoveryFailureKind, isValidEndpointBaseURL, layoutOf, modelDrafts, NO_KEY_PLACEHOLDER, normalizeBaseURL, parseModelIds, pathOps, protocolChoices, protocolOrder, providerIdOf, refFor, validateModels, type ProviderRow } from './settings-models-store.ts'
+import { apiKeyFailure, catalogFill, deriveDisplayName, deriveKeyRef, deriveRoute, discoveryFailureKind, isSettingsConflict, isValidEndpointBaseURL, layoutOf, modelDrafts, nativeAuthEnvRefs, NO_KEY_PLACEHOLDER, normalizeBaseURL, parseModelIds, pathOps, protocolChoices, protocolOrder, providerIdOf, refFor, validateModels, type ProviderRow } from './settings-models-store.ts'
+import { BUILTIN_PROVIDER_PROTOCOLS, GEMINI_PROTOCOL, protocolBaseUrlHintKey, protocolBaseUrlPlaceholder, protocolNeedsKey } from './settings-models-protocols.ts'
 import { Select } from './select.tsx'
 import type { SelectOption } from '../model/select.ts'
+import { EyeIcon, EyeOffIcon } from './icons.tsx'
 import { ActivityDots } from './ui/index.ts'
 
 import type { SettingsSchemaService, ShellContext } from './shared.ts'
@@ -48,41 +50,53 @@ export function ProviderEditor(props: {
   const [row] = useState(currentRow)
   const schema = ctx.settingsSchema
   const [draft, setDraft] = useState<ProfileDraft>(() => draftAt(schema, namespace, row.entry.settingsPath))
-  const [committedOriginal, setCommittedOriginal] = useState<ProfileDraft>(() => {
+  const [committedOriginal, setCommittedOriginal] = useState<ProfileDraft | undefined>(() => {
     const value = schema.getPath(namespace.user, row.entry.settingsPath)
     return typeof value === 'object' && value !== null && !Array.isArray(value)
       ? { ...(value as Record<string, unknown>) }
-      : {}
+      : undefined
   })
   const [expectedRevision, setExpectedRevision] = useState<number>(namespace.revision)
   const revisionChanged = props.unavailable === true || currentNamespace.revision !== expectedRevision
     || currentRow.entry.settingsNs !== row.entry.settingsNs
     || JSON.stringify(currentRow.entry.settingsPath) !== JSON.stringify(row.entry.settingsPath)
   const [keyDraft, setKeyDraft] = useState('')
-  const [keyState, setKeyState] = useState<CredentialView | undefined>(undefined)
+  const [showKey, setShowKey] = useState(false)
+  const [keyRemoval, setKeyRemoval] = useState<{ ref: string; removed?: boolean } | undefined>(undefined)
+  const [keyState, setKeyState] = useState<CredentialView | undefined>(() => row.credential)
+  const [nativeCreds, setNativeCreds] = useState<Record<string, CredentialView>>(() => row.credentialChecks ?? {})
   const [busy, setBusy] = useState(false)
   /* models.dev 补全还在进行时禁掉保存:点快了会漏掉查询结果。 */
   const [catalogBusy, setCatalogBusy] = useState(false)
+  const [probing, setProbing] = useState(false)
+  const [probeOutcome, setProbeOutcome] = useState<{ ok: boolean; message: string } | undefined>(undefined)
   const [failure, setFailure] = useState<string | undefined>(undefined)
   const latestSnapshot = store.getSnapshot()
   const sourceVerified = latestSnapshot.status === 'ready' && !latestSnapshot.refreshing && latestSnapshot.error === null
 
+  const providerId = providerIdOf(row.entry)
+  const nativeEnvRefs = useMemo(() => nativeAuthEnvRefs(row.entry), [row])
+  const oauthOnly = row.entry.nativeAuth?.oauth === true && nativeEnvRefs.length === 0
   const keyRef = useMemo(
-    () => refFor(namespace, row.entry.settingsPath, providerIdOf(row.entry), schema),
-    [namespace, row, schema],
+    () => refFor(namespace, row.entry.settingsPath, providerId, schema),
+    [namespace, row, providerId, schema],
   )
 
   useEffect(() => {
     let stale = false
-    void ctx.remote.credentials.describe([keyRef]).then((response) => {
+    const queryRefs = [...new Set([keyRef, ...nativeEnvRefs])]
+    void ctx.remote.credentials.describe(queryRefs).then((response) => {
       if (stale) return
       const result = response
-      if (result.ok) setKeyState(result.value[keyRef])
+      if (result.ok) {
+        setKeyState(result.value[keyRef])
+        setNativeCreds(result.value)
+      }
     })
     return () => {
       stale = true
     }
-  }, [ctx, keyRef])
+  }, [ctx, keyRef, nativeEnvRefs])
 
   const family = layoutOf(namespace.ns)
   const isPiAi = family === 'pi-ai'
@@ -114,40 +128,109 @@ export function ProviderEditor(props: {
     setDraft((current) => schema.setPath(current, ['models'], next) as ProfileDraft)
   }
 
+  const effectiveApi = isPiAi
+    ? (stringAt(draft, 'api') ?? stringAt(fallbackRecord, 'api') ?? BUILTIN_PROVIDER_PROTOCOLS[providerId])
+    : undefined
+  const rawBaseUrl = typeof draft['baseURL'] === 'string' ? draft['baseURL'] : ''
+  const baseUrlInvalid = rawBaseUrl.trim().length > 0 && !isValidEndpointBaseURL(rawBaseUrl, effectiveApi)
+  const normalizedDraftBaseUrl = rawBaseUrl.trim().length > 0 && !baseUrlInvalid
+    ? normalizeBaseURL(rawBaseUrl, effectiveApi)
+    : undefined
+  const effectiveBaseUrl = normalizedDraftBaseUrl ?? stringAt(fallbackRecord, 'baseURL') ?? row.entry.defaultBaseURL
+
   const modelsValue = schema.getPath(draft, ['models'])
   const models = modelDrafts(modelsValue)
-  const modelFailure = validateModels(modelsValue)
+  const modelFailure = validateModels(modelsValue, effectiveApi)
   const modelFailureText = modelFailure === undefined ? null : text().modelFailure(modelFailure.index, modelFailureLabel(modelFailure.key))
   const keyFailure = apiKeyFailure(keyDraft)
   const keyValue = keyDraft.trim()
   const isSetup = props.setup
   const showKeyFailure = keyFailure !== undefined ? keyFailure : undefined
-  const keyLocked = keyState?.writable === false
+  const activeKeyState = keyRemoval?.removed === true ? { configured: false, writable: true } : keyState
+  const detectedNativeEnv = nativeEnvRefs.find((ref) => nativeCreds[ref]?.configured === true)
+  const primaryNativeEnv = nativeEnvRefs[0]
+  const canClearKey = !oauthOnly
+    && activeKeyState?.configured === true
+    && activeKeyState.writable !== false
+    && keyRemoval === undefined
+    && !readOnly
+    && !busy
+  const keyLocked = activeKeyState?.writable === false
   const keyPlaceholder = keyLocked
     ? text().apiKeyPlaceholderLocked
-    : keyState?.configured === true
+    : activeKeyState?.configured === true && keyRemoval === undefined
       ? text().apiKeyPlaceholderStored
-      : text().apiKeyPlaceholder
+      : primaryNativeEnv !== undefined
+        ? t('models.keyPlaceholderEnv', { env: primaryNativeEnv })
+        : text().apiKeyPlaceholder
 
   const setModelsRef = setModels
+
+  const testConnection = async (): Promise<void> => {
+    if (readOnly || busy || probing) return
+    if (baseUrlInvalid) {
+      setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsBaseUrl') })
+      return
+    }
+    const hasUsableKey = keyValue.length > 0
+      || (activeKeyState?.configured === true && keyRemoval === undefined)
+      || detectedNativeEnv !== undefined
+    if (isPiAi && !isDeclared && !oauthOnly && !hasUsableKey) {
+      setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsKey') })
+      return
+    }
+    if (isDeclared && (effectiveBaseUrl === undefined || effectiveBaseUrl === '')) {
+      setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsBaseUrl') })
+      return
+    }
+    setProbing(true)
+    setProbeOutcome(undefined)
+    try {
+      const response = await ctx.remote.llm.discoverModels(namespace.ns, {
+        ...(isDeclared ? {} : { provider: providerId }),
+        ...(effectiveBaseUrl !== undefined ? { baseURL: effectiveBaseUrl } : {}),
+        ...(effectiveApi !== undefined ? { api: effectiveApi } : {}),
+        ...(keyValue.length > 0 ? { apiKey: keyValue } : {}),
+      })
+      if (!response.ok) {
+        setProbeOutcome({ ok: false, message: failureMessage(response) })
+        return
+      }
+      setProbeOutcome({ ok: true, message: t('models.testConnectionOk', { count: response.value.length }) })
+    } catch (error) {
+      setProbeOutcome({ ok: false, message: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setProbing(false)
+    }
+  }
 
   const submit = async (): Promise<void> => {
     if (readOnly || catalogBusy) return
     const currentSnapshot = store.getSnapshot()
     if (currentSnapshot.status !== 'ready' || currentSnapshot.refreshing || currentSnapshot.error !== null) return
     if (revisionChanged) { setFailure(text().conflict); return }
-    if (keyFailure !== undefined) return
+    if (keyFailure !== undefined || baseUrlInvalid) return
     if (modelFailure !== undefined) return
     if (node === undefined) return
     setBusy(true)
     setFailure(undefined)
     try {
-      const next = isPiAi
-        && stringAt(draft, 'apiKeyEnv') === undefined
+      let next: ProfileDraft = { ...draft }
+      if (normalizedDraftBaseUrl !== undefined) {
+        next = schema.setPath(next, ['baseURL'], normalizedDraftBaseUrl) as ProfileDraft
+      }
+      if (keyRemoval !== undefined && keyValue.length === 0) {
+        if (stringAt(next, 'apiKeyEnv') === keyRemoval.ref) {
+          next = schema.deletePath(next, ['apiKeyEnv']) as ProfileDraft
+        }
+      } else if (
+        isPiAi
+        && stringAt(next, 'apiKeyEnv') === undefined
         && stringAt(fallbackRecord, 'apiKeyEnv') === undefined
         && keyValue.length > 0
-        ? (schema.setPath(draft, ['apiKeyEnv'], keyRef) as ProfileDraft)
-        : draft
+      ) {
+        next = schema.setPath(next, ['apiKeyEnv'], keyRef) as ProfileDraft
+      }
       if (row.entry.settingsPath.length === 0 && node !== undefined) {
         const sectionError = schema.validate(node, next)
         if (sectionError !== undefined) {
@@ -155,28 +238,43 @@ export function ProviderEditor(props: {
           return
         }
       }
+      if (keyRemoval !== undefined && keyRemoval.removed !== true && keyValue.length === 0) {
+        const unsetResult = await ctx.remote.credentials.unset(keyRemoval.ref)
+        if (!unsetResult.ok) {
+          setFailure(failureMessage(unsetResult))
+          return
+        }
+        setKeyRemoval({ ...keyRemoval, removed: true })
+        setKeyState({ configured: false, writable: true })
+      }
       const materializesNativeProfile = isPiAi
         && fallback === undefined
         && committedOriginal === undefined
         && Object.keys(next).length === 0
+        && keyRemoval === undefined
       let ops: SettingsPathOpView[]
       if (materializesNativeProfile) {
         ops = [{ op: 'set', path: [...row.entry.settingsPath], value: {} }]
       } else {
-        const previous = committedOriginal
-        ops = pathOps(row.entry.settingsPath, previous, next)
+        ops = pathOps(row.entry.settingsPath, committedOriginal, next)
       }
       if (ops.length > 0) {
         const response = await ctx.remote.settings.mutate(namespace.ns, ops, expectedRevision)
         const result = response
         if (!result.ok) {
-          if (result.error?.code === 'settings-conflict') setFailure(text().conflict)
+          if (isSettingsConflict(result.error?.code)) setFailure(text().conflict)
           else setFailure(failureMessage(result))
           return
         }
         store.acceptNamespaceView(result.value)
-        setCommittedOriginal(typeof next === 'object' && next !== null ? { ...(next as Record<string, unknown>) } : {})
+        const nextCommitted = schema.getPath(result.value.user, row.entry.settingsPath)
+        setCommittedOriginal(
+          typeof nextCommitted === 'object' && nextCommitted !== null && !Array.isArray(nextCommitted)
+            ? { ...(nextCommitted as Record<string, unknown>) }
+            : undefined,
+        )
         setExpectedRevision(result.value.revision)
+        setDraft(next)
       }
       if (keyValue.length > 0) {
         const response = await ctx.remote.credentials.set(keyRef, keyValue)
@@ -187,6 +285,7 @@ export function ProviderEditor(props: {
         }
       }
       setKeyDraft('')
+      setKeyRemoval(undefined)
       onClose(true)
     } catch (error) {
       setFailure(error instanceof Error ? error.message : String(error))
@@ -212,29 +311,63 @@ export function ProviderEditor(props: {
           {targetLabel(row)}
         </Text>
       </Flex>}
-      <Flex direction="column" gap="2" className="models-field" minWidth="0">
-        <Text size="2" weight="medium" className="models-field-label">
-          {text().apiKey}
-        </Text>
+      {oauthOnly
+        ? <Text size="1" color="gray" className="models-hint">{t('models.keyOauthOnlyHint')}</Text>
+        : <Flex direction="column" gap="2" className="models-field" minWidth="0">
+        <div className="models-field-head">
+          <Text size="2" weight="medium" className="models-field-label">
+            {text().apiKey}
+          </Text>
+          {canClearKey ? <Button
+            variant="ghost"
+            size="sm"
+            className="models-button"
+            onClick={() => {
+              setKeyDraft('')
+              setKeyRemoval({ ref: keyRef })
+            }}>
+            {t('models.keyClear')}
+          </Button> : null}
+        </div>
         <Input
-          type="password"
-          autoComplete="off"
+          type={showKey && keyDraft.length > 0 ? 'text' : 'password'}
+          autoComplete="new-password"
           className="models-input"
           value={keyDraft}
           placeholder={keyPlaceholder}
           aria-label={text().apiKey}
           aria-invalid={showKeyFailure !== undefined}
           disabled={readOnly || busy || keyLocked}
-          onChange={setKeyDraft} />
+          trailing={keyDraft.length > 0 && !readOnly && !busy && !keyLocked
+            ? <IconButton
+              size="sm"
+              label={showKey ? t('models.keyHide') : t('models.keyReveal')}
+              aria-pressed={showKey}
+              onClick={() => setShowKey((current) => !current)}>
+              {showKey ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
+            </IconButton>
+            : undefined}
+          onChange={(value) => {
+            setKeyDraft(value)
+            if (value.trim().length > 0) setKeyRemoval(undefined)
+          }} />
         {showKeyFailure === undefined
-          ? null
+          ? keyRemoval !== undefined
+            ? <Text size="1" color="gray" className="models-hint">{t('models.keyClearPending')}</Text>
+            : activeKeyState?.configured === true && activeKeyState.masked !== undefined
+              ? <Text size="1" color="gray" className="models-hint">{t('models.keySavedHint', { masked: activeKeyState.masked })}</Text>
+              : detectedNativeEnv !== undefined
+                ? <Text size="1" color="gray" className="models-hint">{t('models.keyEnvDetected', { env: detectedNativeEnv })}</Text>
+                : primaryNativeEnv !== undefined
+                  ? <Text size="1" color="gray" className="models-hint">{t('models.keyEnvMissing', { env: primaryNativeEnv })}</Text>
+                  : null
           : <Notice tone="danger" className="models-warning">
           <>
             {showKeyFailure === 'keyBlank' ? text().keyBlank : text().keyIllegal}
           </>
         </Notice>}
-      </Flex>
-      <details className="models-customized">
+      </Flex>}
+      <details className="models-customized" open={isDeclared}>
         <summary className="models-customized-summary">
           {text().customized}
         </summary>
@@ -247,7 +380,7 @@ export function ProviderEditor(props: {
               type="text"
               className="models-input"
               value={stringAt(draft, 'displayName') ?? ''}
-              placeholder={stringAt(fallbackRecord, 'displayName') ?? providerIdOf(row.entry)}
+              placeholder={stringAt(fallbackRecord, 'displayName') ?? providerId}
               aria-label={text().displayName}
               disabled={readOnly || busy}
               onChange={(value) => setField('displayName', value)} />
@@ -259,11 +392,24 @@ export function ProviderEditor(props: {
             <Input
               type="text"
               className="models-input"
-              value={stringAt(draft, 'baseURL') ?? ''}
-              placeholder={family === 'deepseek' ? text().baseUrlDeepseekPlaceholder : text().baseUrlPlaceholder}
+              value={rawBaseUrl}
+              placeholder={
+                row.entry.defaultBaseURL
+                ?? (family === 'deepseek' ? text().baseUrlDeepseekPlaceholder : protocolBaseUrlPlaceholder(effectiveApi))
+              }
               aria-label={text().baseUrl}
+              aria-invalid={baseUrlInvalid}
               disabled={readOnly || busy}
               onChange={(value) => setField('baseURL', value)} />
+            {baseUrlInvalid
+              ? <Notice tone="danger" className="models-warning">{text().baseUrlInvalid}</Notice>
+              : <Text size="1" color="gray" className="models-hint">
+                {row.entry.baseURLEnv !== undefined
+                  ? t('models.baseUrlEnvHint', { env: row.entry.baseURLEnv })
+                  : isPiAi
+                    ? t(protocolBaseUrlHintKey(effectiveApi))
+                    : text().baseUrlPlaceholder}
+              </Text>}
           </Flex>
           {isPiAi && isDeclared ? <Flex direction="column" gap="2" className="models-field" minWidth="0">
             <Text size="2" weight="medium" className="models-field-label">
@@ -272,7 +418,7 @@ export function ProviderEditor(props: {
             <Select
               value={stringAt(draft, 'api') ?? ''}
               options={[
-                { value: '', label: text().protocolUnset },
+                ...(stringAt(draft, 'api') === undefined ? [{ value: '', label: text().protocolUnset }] : []),
                 ...protocolOrder(protocols).map<SelectOption>((value) => ({ value, label: protocolLabel(value) })),
               ]}
               onChange={(value) => setField('api', value)}
@@ -280,16 +426,52 @@ export function ProviderEditor(props: {
               aria-label={text().protocol}
               placeholder={text().protocolUnset} />
           </Flex> : null}
+          {isPiAi ? <Flex direction="column" gap="2" className="models-field" minWidth="0">
+            <Text size="2" weight="medium" className="models-field-label">
+              {t('models.cacheRetention')}
+            </Text>
+            <Select
+              value={stringAt(draft, 'cacheRetention') ?? ''}
+              options={[
+                { value: '', label: t('models.cacheRetentionDefault') },
+                { value: 'none', label: t('models.cacheRetentionNone') },
+                { value: 'short', label: t('models.cacheRetentionShort') },
+                { value: 'long', label: t('models.cacheRetentionLong') },
+              ]}
+              onChange={(value) => setField('cacheRetention', value)}
+              disabled={readOnly || busy}
+              aria-label={t('models.cacheRetention')} />
+          </Flex> : null}
+          {isPiAi ? <Flex align="center" gap="2" wrap="wrap">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="models-button"
+              data-testid="dsh-models-test-connection"
+              disabled={readOnly || busy || probing}
+              onClick={() => void testConnection()}>
+              {probing ? <Fragment>
+                <ActivityDots />
+                {t('models.testingConnection')}
+              </Fragment> : t('models.testConnection')}
+            </Button>
+          </Flex> : null}
+          {probeOutcome !== undefined ? <Notice tone={probeOutcome.ok ? 'success' : 'danger'} className="models-warning">
+            {probeOutcome.message}
+          </Notice> : null}
           <ModelListEditor
             ctx={ctx}
             models={models}
             settingsNs={namespace.ns}
-            provider={providerIdOf(row.entry)}
-            baseURL={stringAt(draft, 'baseURL') ?? stringAt(fallbackRecord, 'baseURL')}
-            api={isPiAi ? stringAt(draft, 'api') ?? stringAt(fallbackRecord, 'api') : undefined}
+            provider={providerId}
+            baseURL={effectiveBaseUrl}
+            api={effectiveApi}
             apiKey={keyValue.length > 0 ? keyValue : undefined}
             family={family === 'unknown' ? 'other' : family}
             catalogBacked={isPiAi && !isDeclared}
+            onRestoreDefaults={isPiAi && !isDeclared && models.length > 0
+              ? () => setDraft((current) => schema.deletePath(current, ['models']) as ProfileDraft)
+              : undefined}
             disabled={readOnly || busy}
             onBusyChange={setCatalogBusy}
             onChange={setModelsRef}
@@ -301,8 +483,12 @@ export function ProviderEditor(props: {
           {failure ?? text().conflict}
         </>
       </Notice> : null}
-      {isSetup || keyFailure === undefined && modelFailure === undefined
-        ? <Flex className="models-editor-actions" gap="2" justify="end">
+      {modelFailureText !== null ? <Notice tone="danger" className="models-warning">
+        <>
+          {modelFailureText}
+        </>
+      </Notice> : null}
+      <Flex className="models-editor-actions" gap="2" justify="end">
         <Button
           variant="secondary"
           className="models-button"
@@ -313,7 +499,7 @@ export function ProviderEditor(props: {
         <Button
           variant="primary"
           className="models-button models-button-primary"
-          disabled={readOnly || busy || catalogBusy || !sourceVerified || keyFailure !== undefined || modelFailure !== undefined}
+          disabled={readOnly || busy || catalogBusy || !sourceVerified || keyFailure !== undefined || modelFailure !== undefined || baseUrlInvalid}
           onClick={() => void submit()}>
           {busy ? <Fragment>
             <ActivityDots />
@@ -321,12 +507,6 @@ export function ProviderEditor(props: {
           </Fragment> : t('common.save')}
         </Button>
       </Flex>
-        : null}
-      {modelFailureText !== null ? <Notice tone="danger" className="models-warning">
-        <>
-          {modelFailureText}
-        </>
-      </Notice> : null}
     </Box>
   );
 }
@@ -348,6 +528,7 @@ export function CustomProviderCard(props: {
   const ordered = protocolOrder(protocols)
   const [baseURL, setBaseURL] = useState('')
   const [keyDraft, setKeyDraft] = useState('')
+  const [showKey, setShowKey] = useState(false)
   const [protocol, setProtocol] = useState<string>(ordered[0] ?? '')
   const [displayName, setDisplayName] = useState('')
   const [candidates, setCandidates] = useState<DiscoveredModelView[] | undefined>(undefined)
@@ -369,7 +550,9 @@ export function CustomProviderCard(props: {
   const keyFailure = apiKeyFailure(keyDraft)
   const keyValue = keyDraft.trim()
   const baseUrlValid = isValidEndpointBaseURL(baseURL, protocol)
-  const connectionValid = baseUrlValid && keyFailure === undefined && (ordered.length === 0 || protocol.trim() !== '')
+  const keyRequired = protocolNeedsKey(protocol, baseURL)
+  const keyMissing = keyRequired && keyValue === ''
+  const connectionValid = baseUrlValid && keyFailure === undefined && !keyMissing && (ordered.length === 0 || protocol.trim() !== '')
   const busy = connecting || saving
   /* 本机/局域网地址没有可读的站名;显示名退到带端口的本地化文案。 */
   const defaultName = (normalized: string): string => {
@@ -593,7 +776,7 @@ export function CustomProviderCard(props: {
           api: protocol,
           baseURL: normalized,
           models,
-          cacheRetention: 'long',
+          ...(protocol === GEMINI_PROTOCOL ? {} : { cacheRetention: 'long' }),
           displayName: name,
           apiKeyEnv: keyRef,
         }
@@ -604,7 +787,7 @@ export function CustomProviderCard(props: {
         )
         const result = response
         if (!result.ok) {
-          if (result.error?.code === 'settings-conflict') {
+          if (isSettingsConflict(result.error?.code)) {
             if (typeof store.load === 'function') {
               await store.load().catch(() => undefined)
             }
@@ -690,12 +873,12 @@ export function CustomProviderCard(props: {
           type="text"
           className="models-input"
           value={baseURL}
-          placeholder="https://api.example.com/v1"
+          placeholder={protocolBaseUrlPlaceholder(protocol)}
           aria-label={text().baseUrl}
           disabled={readOnly || busy}
           onChange={editConnection(setBaseURL)} />
         <Text size="1" color="gray" className="models-hint">
-          {text().baseUrlHint}
+          {t(protocolBaseUrlHintKey(protocol))}
         </Text>
       </Flex>
       <Flex direction="column" gap="2" className="models-field" minWidth="0">
@@ -703,18 +886,27 @@ export function CustomProviderCard(props: {
           {text().apiKey}
         </Text>
         <Input
-          type="password"
-          autoComplete="off"
+          type={showKey && keyDraft.length > 0 ? 'text' : 'password'}
+          autoComplete="new-password"
           className="models-input"
           value={keyDraft}
           placeholder={text().apiKeyPlaceholder}
           aria-label={text().apiKey}
           aria-invalid={keyFailure !== undefined}
           disabled={readOnly || busy}
+          trailing={keyDraft.length > 0 && !readOnly && !busy
+            ? <IconButton
+              size="sm"
+              label={showKey ? t('models.keyHide') : t('models.keyReveal')}
+              aria-pressed={showKey}
+              onClick={() => setShowKey((current) => !current)}>
+              {showKey ? <EyeOffIcon size={14} /> : <EyeIcon size={14} />}
+            </IconButton>
+            : undefined}
           onChange={editConnection(setKeyDraft)} />
         {keyFailure === undefined
           ? <Text size="1" color="gray" className="models-hint">
-            {text().keyHint}
+            {keyRequired ? t('models.keyRequired') : text().keyHint}
           </Text>
           : <Notice tone="danger" className="models-warning">
           <>

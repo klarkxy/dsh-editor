@@ -352,6 +352,9 @@ defineStyles('dsh.surfaces', 'dsh-settings-page', `
 /* 「添加接口」卡的内联勾选清单复用候选列表规则:models-candidate-list 的
    max-height 360px + overflow 是结构上限,长清单在卡内滚动而不是撑开设置页。 */
 .radix-themes .models-pick-list .models-candidate-label { display: flex; align-items: center; gap: var(--dsh-ui-space-2); }
+.radix-themes .models-row-route { font-family: var(--dsh-ui-font-mono); font-size: var(--dsh-ui-text-xs); color: var(--dsh-ui-muted); }
+.radix-themes .models-field-head { display: flex; align-items: center; justify-content: space-between; gap: var(--dsh-ui-space-2); }
+.radix-themes .models-reasoning-levels { display: flex; flex-wrap: wrap; gap: var(--dsh-ui-space-3); }
 .radix-themes .models-loading { max-width: 480px; margin-top: 12px; }
 
 /* 用量分区：图表与日志行。 */

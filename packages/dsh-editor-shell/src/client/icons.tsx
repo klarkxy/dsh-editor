@@ -187,3 +187,19 @@ export function StopIcon({ size = 16 }: IconProps) {
       stroke="none" />,
   );
 }
+
+export function EyeIcon({ size = 16 }: IconProps) {
+  return svg(size,
+    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z" />,
+    <circle cx="12" cy="12" r="2.8" />,
+  );
+}
+
+export function EyeOffIcon({ size = 16 }: IconProps) {
+  return svg(size,
+    <path d="M9.88 4.24A10.9 10.9 0 0 1 12 4c6.5 0 10 8 10 8a17.2 17.2 0 0 1-2.16 3.19" />,
+    <path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3.5 6 10 6a9.74 9.74 0 0 0 5.39-1.61" />,
+    <path d="M14.12 14.12a3 3 0 0 1-4.24-4.24" />,
+    <path d="m2 2 20 20" />,
+  );
+}

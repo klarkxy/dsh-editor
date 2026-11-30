@@ -565,3 +565,46 @@ describe('reasoning select labels', () => {
     expect(custom.label).toBe('自定义（low、high）')
   })
 })
+
+describe('Gemini & capacity enhancements', () => {
+  it('shows inherited catalog message when empty and allows restoring default catalog', () => {
+    const onRestore = vi.fn()
+    const renderCustom = (models: Record<string, unknown>[], catalogBacked: boolean) => ModelListEditor({
+      ctx: { connection: { rpc: { call: vi.fn() } }, remote: { llm: { discoverModels: vi.fn() } } } as unknown as ShellContext,
+      models,
+      settingsNs: 'llm-pi-ai',
+      provider: 'google',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      api: 'google-generative-ai',
+      apiKey: undefined,
+      family: 'pi-ai',
+      catalogBacked,
+      onRestoreDefaults: onRestore,
+      onChange: () => {},
+      t: text(),
+    })
+    const emptyTree = renderCustom([], true)
+    expect(nodes(emptyTree, node => node.props['children'] === text().modelsInherited)).toHaveLength(1)
+    const filledTree = renderCustom([{ id: 'gemini-2.5-flash' }], true)
+    pressButton(filledTree, text().restoreDefaults)
+    expect(onRestore).toHaveBeenCalledOnce()
+  })
+
+  it('parses K and M capacity suffixes in model capacity inputs', () => {
+    const form = editor([{ id: 'm' }])
+    click(form.render(), `${text().modelAdvanced} 1`)
+    typeValue(field(form.render(), `${text().modelContext} 1`), '1M')
+    typeValue(field(form.render(), `${text().modelMax} 1`), '64k')
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: 1_000_000, maxTokens: 64_000 }])
+  })
+
+  it('renders minimal/low/medium/high level checkboxes for google-generative-ai models', () => {
+    const form = editor([{ id: 'gemini-2.5-pro', reasoningEfforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' } }], { api: 'google-generative-ai' })
+    click(form.render(), `${text().modelAdvanced} 1`)
+    const tree = form.render()
+    const minimal = nodes(tree, node => node.type === Checkbox && node.props['label'] === 'minimal')[0]!
+    expect(minimal.props['checked']).toBe(true)
+    ;(minimal.props['onCheckedChange'] as (v: boolean) => void)(false)
+    expect(form.models()[0]!['reasoningEfforts']).toEqual({ low: 'low', medium: 'medium', high: 'high' })
+  })
+})

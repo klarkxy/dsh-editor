@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest'
+import {
+  BUILTIN_PROVIDER_PROTOCOLS,
+  filterAddableRows,
+  formatCapacity,
+  GEMINI_PROTOCOL,
+  GEMINI_REASONING_LEVELS,
+  isSpecialAuthProvider,
+  parseCapacity,
+  protocolBaseUrlHintKey,
+  protocolBaseUrlPlaceholder,
+  protocolNeedsKey,
+  providerFriendlyName,
+  providerPickerLabel,
+  sortAddableRows,
+} from './settings-models-protocols.ts'
+import type { ProviderRow } from './settings-models-store.ts'
+
+function row(provider: string, extra: Partial<ProviderRow['entry']> = {}): ProviderRow {
+  return {
+    entry: { provider, settingsNs: 'llm-pi-ai', settingsPath: ['providers', provider], ...extra },
+    configured: false,
+    removable: false,
+    apiKeyEnv: undefined,
+    credential: undefined,
+  }
+}
+
+describe('settings-models-protocols', () => {
+  it('requires real keys for cloud/relay Gemini endpoints while allowing loopback or OpenAI gateways', () => {
+    expect(GEMINI_REASONING_LEVELS).toEqual(['minimal', 'low', 'medium', 'high'])
+    expect(BUILTIN_PROVIDER_PROTOCOLS['google']).toBe(GEMINI_PROTOCOL)
+    expect(protocolNeedsKey(GEMINI_PROTOCOL)).toBe(true)
+    expect(protocolNeedsKey(GEMINI_PROTOCOL, 'https://generativelanguage.googleapis.com/v1beta')).toBe(true)
+    expect(protocolNeedsKey(GEMINI_PROTOCOL, 'http://127.0.0.1:4000/v1beta')).toBe(false)
+    expect(protocolNeedsKey(GEMINI_PROTOCOL, 'http://localhost:4000')).toBe(false)
+    expect(protocolNeedsKey('openai-completions', 'https://api.openai.com/v1')).toBe(false)
+  })
+
+  it('provides protocol-specific placeholders and i18n URL hints', () => {
+    expect(protocolBaseUrlPlaceholder(GEMINI_PROTOCOL)).toContain('/v1beta')
+    expect(protocolBaseUrlHintKey(GEMINI_PROTOCOL)).toBe('models.baseUrlHintGemini')
+    expect(protocolBaseUrlPlaceholder('anthropic-messages')).toBe('https://api.anthropic.com')
+    expect(protocolBaseUrlHintKey('anthropic-messages')).toBe('models.baseUrlHintAnthropic')
+    expect(protocolBaseUrlHintKey('openai-completions')).toBe('models.baseUrlHint')
+  })
+
+  it('parses K/M capacities and formats integers cleanly', () => {
+    expect(parseCapacity('128k')).toBe(128_000)
+    expect(parseCapacity('1M')).toBe(1_000_000)
+    expect(parseCapacity('1,048,576')).toBe(1_048_576)
+    expect(parseCapacity('8.5k')).toBe(8500)
+    expect(parseCapacity('0')).toBeUndefined()
+    expect(parseCapacity('-5')).toBeUndefined()
+    expect(parseCapacity('abc')).toBeUndefined()
+    expect(formatCapacity(1_048_576)).toBe('1048576')
+    expect(formatCapacity(undefined)).toBe('')
+  })
+
+  it('sorts popular providers ahead of cloud/OAuth providers and matches aliases like gemini', () => {
+    const rows = [
+      row('google-vertex', { nativeAuth: { env: [], oauth: false } }),
+      row('openai-codex', { nativeAuth: { env: [], oauth: true } }),
+      row('google', { nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false } }),
+      row('openai', { nativeAuth: { env: ['OPENAI_API_KEY'], oauth: false } }),
+      row('acme'),
+    ]
+    const sorted = sortAddableRows(rows, 'zh')
+    expect(sorted.map((r) => r.entry.provider)).toEqual([
+      'google',
+      'openai',
+      'acme',
+      'google-vertex',
+      'openai-codex',
+    ])
+    expect(providerFriendlyName(rows[2]!.entry, 'zh')).toBe('Google Gemini')
+    expect(providerPickerLabel(rows[2]!.entry, 'en')).toBe('Google Gemini (google)')
+    expect(isSpecialAuthProvider(rows[1]!.entry)).toBe(true)
+    expect(isSpecialAuthProvider(rows[2]!.entry)).toBe(false)
+
+    const matched = filterAddableRows(sorted, 'gemini', 'zh')
+    expect(matched.map((r) => r.entry.provider)).toEqual(['google', 'google-vertex'])
+    expect(filterAddableRows(sorted, 'GEMINI_API_KEY', 'zh').map((r) => r.entry.provider)).toEqual(['google'])
+  })
+})

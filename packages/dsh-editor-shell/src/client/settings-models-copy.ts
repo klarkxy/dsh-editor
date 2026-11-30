@@ -64,7 +64,11 @@ export function text() {
   modelReasoning: t('chat.reasoning'),
   modelReasoningOff: t('models.reasoningOff'),
   modelReasoningStandard: t('models.reasoningStandard'),
+  modelReasoningGeminiStandard: t('models.reasoningGeminiStandard'),
   modelReasoningCustom: (list: string) => t('models.reasoningCustom', { list }),
+  modelReasoningGeminiInvalid: t('models.reasoningLevelsOnly'),
+  modelReasoningValueRequired: t('models.reasoningValueRequired'),
+  modelReasoningNeedsLevel: t('models.reasoningNeedsLevel'),
   modelInputTypes: t('models.inputTypes'),
   modelInputText: t('models.inputText'),
   modelInputImage: t('models.inputImage'),
@@ -82,6 +86,7 @@ export function text() {
   removeModel: t('models.removeModel'),
   deleteProvider: t('common.delete'),
   baseUrlHint: t('models.baseUrlHint'),
+  baseUrlInvalid: t('models.baseUrlInvalid'),
   connect: t('models.connect'),
   connecting: t('models.connecting'),
   connectKey: t('models.connectKey'),
@@ -109,6 +114,10 @@ export function text() {
   candidateDeselectAll: t('models.selectNone'),
   candidateAdopt: t('models.addSelected'),
   candidateClose: t('common.close'),
+  candidateSearch: t('models.candidateSearch'),
+  candidateNoMatch: t('models.candidateNoMatch'),
+  modelsInherited: t('models.modelsInherited'),
+  restoreDefaults: t('models.restoreDefaults'),
   conflict: t('models.conflict'),
   modelFailure: (index: number, message: string) => t('models.modelFailure', { n: index + 1, text: message }),
   modelIdRequired: t('models.idRequired'),
@@ -119,7 +128,17 @@ export function text() {
   }
 }
 
-export function modelFailureLabel(key: 'modelIdRequired' | 'modelIdDuplicate' | 'modelNameInvalid' | 'modelContextInvalid' | 'modelMaxTokensInvalid'): string {
+export function modelFailureLabel(
+  key:
+    | 'modelIdRequired'
+    | 'modelIdDuplicate'
+    | 'modelNameInvalid'
+    | 'modelContextInvalid'
+    | 'modelMaxTokensInvalid'
+    | 'modelReasoningGeminiInvalid'
+    | 'modelReasoningValueRequired'
+    | 'modelReasoningNeedsLevel',
+): string {
   return text()[key]
 }
 

@@ -11,6 +11,7 @@ export function currentModelNeedsKey(provider: string, state: ModelsSnapshot): b
 const EFFORT_LABELS: Record<string, MessageKey> = {
   off: 'chat.effortOff',
   none: 'chat.effortOff',
+  minimal: 'chat.effortMinimal',
   low: 'chat.effortLow',
   medium: 'chat.effortMedium',
   high: 'chat.effortHigh',

@@ -2,15 +2,16 @@
 import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { SettingsNamespaceView, SettingsScope } from '../dsh-compat.ts'
 import { addableRows, credentialDot, isAccountRow, modelDrafts, needsSetup, protocolChoices, providerIdOf, providerUsable, type ProviderRow } from './settings-models-store.ts'
+import { filterAddableRows, isSpecialAuthProvider, providerFriendlyName, providerPickerLabel, sortAddableRows } from './settings-models-protocols.ts'
 import { accountPresence, useDeepseekAccount, useDeepseekAccountControls, type DeepseekAccountStatus } from './settings-models-account.tsx'
-import { Badge, Box, Button, Card, Flex, Heading, Notice, Text } from '../ui/index.ts'
+import { Badge, Box, Button, Card, Flex, Heading, Notice, SearchField, Text } from '../ui/index.ts'
 import { Select } from './select.tsx'
 import type { SelectOption } from '../model/select.ts'
 import { ConfirmDialog } from './dialogs.tsx'
 import { ActivitySkeleton, ActivityText } from './ui/index.ts'
 
 import { isSuccessWorkbenchNote, TRANSIENT_STATUS_NOTE_MS, type SettingsSchemaService, type ShellContext } from './shared.ts'
-import { t, useLocale } from '../i18n/index.ts'
+import { t, useLocale, type Locale } from '../i18n/index.ts'
 import type { RpcResult } from '../dsh-compat.ts'
 import type { WritingPreferences } from '../writing-settings.tsx'
 import { WritingModelRoutes, EditorModelSettings } from './writing-model-routes.tsx'
@@ -28,6 +29,7 @@ type SectionState = {
   editingNamespace?: SettingsNamespaceView
   setups: Map<string, { row: ProviderRow; namespace: SettingsNamespaceView }>
   adding: boolean
+  providerSearch: string
   declaring: boolean
   deleteTarget: ProviderRow | undefined
   dismissing: Set<string>
@@ -36,7 +38,7 @@ type SectionState = {
 }
 
 function emptySectionState(): SectionState {
-  return { editing: undefined, setups: new Map(), adding: false, declaring: false, deleteTarget: undefined, dismissing: new Set(), savedNote: null, deleteError: null }
+  return { editing: undefined, setups: new Map(), adding: false, providerSearch: '', declaring: false, deleteTarget: undefined, dismissing: new Set(), savedNote: null, deleteError: null }
 }
 
 /* The exported entry point. Builds the store once, subscribes to the
@@ -217,6 +219,7 @@ function Loaded(props: {
   showWritingRoutes: boolean
 }): ReactNode {
   const { ctx, store, state } = props
+  const locale = useLocale()
   const [section, setSection] = useState<SectionState>(emptySectionState)
   const account = useDeepseekAccount(ctx)
   const presence = accountPresence(account)
@@ -291,10 +294,14 @@ function Loaded(props: {
   for (const { row } of section.setups.values()) {
     if (!configured.some((entry) => providerIdOf(entry.entry) === providerIdOf(row.entry))) configured.push(row)
   }
-  const addable = addableRows(state.rows)
+  const addable = sortAddableRows(addableRows(state.rows), locale)
+  const filteredAddable = filterAddableRows(addable, section.providerSearch, locale)
   const piAiNamespace = state.namespaces.get('llm-pi-ai')
   const protocols = protocolChoices(piAiNamespace, ctx.settingsSchema)
-  const addTarget = section.adding ? section.editing : undefined
+  const rawAddTarget = section.adding ? section.editing : undefined
+  const addTarget = rawAddTarget === undefined
+    ? undefined
+    : filteredAddable.find((row) => providerIdOf(row.entry) === providerIdOf(rawAddTarget.entry)) ?? filteredAddable[0]
   const addNamespace = addTarget === undefined ? undefined : state.namespaces.get(addTarget.entry.settingsNs) ?? section.editingNamespace
 
   return (
@@ -366,6 +373,7 @@ function Loaded(props: {
               <RowHead
                 ctx={ctx}
                 row={target}
+                locale={locale}
                 account={account}
                 writable={writable}
                 open={editing}
@@ -406,43 +414,71 @@ function Loaded(props: {
         })}
         </ul>
       </Flex>
-      {addTarget !== undefined && addNamespace !== undefined
+      {section.adding
         ? <Card className="models-add-card">
         <Box className="models-add-picker">
           <Flex direction="column" gap="2" className="models-field">
             <Text size="2" weight="medium" className="models-field-label">
               {t('models.provider')}
             </Text>
-            <Select
-              value={providerIdOf(addTarget.entry)}
-              options={addable.map<SelectOption>((row) => ({ value: providerIdOf(row.entry), label: targetLabel(row) }))}
-              onChange={(provider) => {
-                const next = addable.find((row) => providerIdOf(row.entry) === provider)
-                if (next === undefined) return
-                setSection((current) => ({ ...current, editing: next, editingNamespace: state.namespaces.get(next.entry.settingsNs), adding: true }))
-              }}
-              disabled={!writable}
-              aria-label={t('models.provider')} />
+            <SearchField
+              value={section.providerSearch}
+              placeholder={t('models.providerSearchPlaceholder')}
+              aria-label={t('models.providerSearchPlaceholder')}
+              clearLabel={t('common.close')}
+              data-testid="dsh-models-provider-search"
+              onClear={() => setSection((current) => ({ ...current, providerSearch: '' }))}
+              onChange={(providerSearch) => setSection((current) => ({ ...current, providerSearch }))} />
+            {filteredAddable.length === 0
+              ? <Text size="1" color="gray" className="models-hint">{t('models.providerSearchEmpty')}</Text>
+              : addTarget !== undefined
+                ? <Select
+                  value={providerIdOf(addTarget.entry)}
+                  options={filteredAddable.map<SelectOption>((row) => {
+                    const baseLabel = providerPickerLabel(row.entry, locale)
+                    const label = isSpecialAuthProvider(row.entry)
+                      ? `${baseLabel} · ${t('models.providerSpecialAuthBadge')}`
+                      : baseLabel
+                    return { value: providerIdOf(row.entry), label }
+                  })}
+                  onChange={(provider) => {
+                    const next = filteredAddable.find((row) => providerIdOf(row.entry) === provider)
+                    if (next === undefined) return
+                    setSection((current) => ({ ...current, editing: next, editingNamespace: state.namespaces.get(next.entry.settingsNs), adding: true }))
+                  }}
+                  disabled={!writable}
+                  aria-label={t('models.provider')} />
+                : null}
           </Flex>
         </Box>
-        <ProviderEditor
-          key={providerIdOf(addTarget.entry)}
-          ctx={ctx}
-          store={store}
-          namespace={addNamespace}
-          row={addTarget}
-          hideTitle={true}
-          setup={false}
-          readOnly={!writable}
-          onClose={(changed) => {
-            setSection((current) => ({
-              ...current,
-              editing: undefined,
-              adding: false,
-              declaring: false,
-              savedNote: changed ? text().saved : current.savedNote,
-            }))
-          }} />
+        {addTarget !== undefined && addNamespace !== undefined
+          ? <ProviderEditor
+            key={providerIdOf(addTarget.entry)}
+            ctx={ctx}
+            store={store}
+            namespace={addNamespace}
+            row={addTarget}
+            hideTitle={true}
+            setup={false}
+            readOnly={!writable}
+            onClose={(changed) => {
+              setSection((current) => ({
+                ...current,
+                editing: undefined,
+                adding: false,
+                providerSearch: '',
+                declaring: false,
+                savedNote: changed ? text().saved : current.savedNote,
+              }))
+            }} />
+          : <Flex className="models-editor-actions" gap="2" justify="end">
+            <Button
+              variant="secondary"
+              className="models-button"
+              onClick={() => setSection((current) => ({ ...current, editing: undefined, adding: false, providerSearch: '' }))}>
+              {text().cancel}
+            </Button>
+          </Flex>}
       </Card>
         : section.declaring
           ? <Card className="models-add-card">
@@ -460,7 +496,7 @@ function Loaded(props: {
             }))
           }} />
       </Card>
-          : <Flex className="models-add-actions" gap="2">
+          : <Flex className="models-add-actions" gap="2" wrap="wrap">
         <Button
           variant="primary"
           className="models-button models-button-primary"
@@ -472,6 +508,7 @@ function Loaded(props: {
         <Button
           variant="secondary"
           className="models-button"
+          data-testid="dsh-models-add"
           disabled={!writable || addable.length === 0}
           onClick={() => {
             const first = addable[0]
@@ -513,29 +550,36 @@ function Header(props: { note?: string | null }): ReactNode {
 export function RowHead(props: {
   ctx: ShellContext
   row: ProviderRow
+  locale?: Locale
   account: DeepseekAccountStatus
   writable: boolean
   open: boolean
   onEdit(): void
   onDelete(): void
 }): ReactNode {
-  const { row, writable, open, onEdit, onDelete } = props
+  const { row, locale = 'zh', writable, open, onEdit, onDelete } = props
   const accountRow = isAccountRow(row)
   const controls = useDeepseekAccountControls(props.ctx, props.account, accountRow)
   const dot = credentialDot(row, accountPresence(props.account))
   const dotLabel = accountRow
     ? dot === 'configured' ? t('models.accountSignedIn') : t('models.accountSignedOut')
     : dot === 'configured' ? t('models.keyConfigured') : t('models.keyMissing')
-  const label = targetLabel(row)
+  const routeId = providerIdOf(row.entry)
+  const label = providerFriendlyName(row.entry, locale) || targetLabel(row)
+  const rowError = typeof row.entry.error === 'string' && row.entry.error.trim().length > 0 ? row.entry.error.trim() : undefined
   return (
     <>
     <Flex className="models-row-head" align="center" justify="between" gap="3">
-      <Flex className="models-row-identity" align="center" gap="2" minWidth="0">
+      <Flex className="models-row-identity" align="center" gap="2" minWidth="0" wrap="wrap">
         <Text size="2" weight="medium" className="models-row-name">
           {label}
         </Text>
+        {label !== routeId ? <span className="models-row-route">{routeId}</span> : null}
         {row.entry.declared === true ? <Badge tone="neutral" className="models-row-tag">
           {text().custom}
+        </Badge> : null}
+        {row.entry.active === false ? <Badge tone="warning" className="models-row-tag">
+          {t('models.providerInactive')}
         </Badge> : null}
         {dot === null ? null : <span
           className={dot === 'configured' ? 'models-credential-dot models-credential-dot-configured' : 'models-credential-dot models-credential-dot-missing'}
@@ -564,6 +608,9 @@ export function RowHead(props: {
         {open ? null : <span className="models-row-state" aria-hidden={open ? 'true' : 'false'} />}
       </Flex>
     </Flex>
+    {rowError !== undefined ? <Notice tone="danger" className="models-warning">
+      {t('models.providerConfigError', { error: rowError })}
+    </Notice> : null}
     {controls.detail}
     </>
   );

@@ -177,7 +177,34 @@ describe('provider deletion', () => {
     mutate.mockResolvedValueOnce({ ok: false, error: { code: 'settings-conflict', message: 'raw conflict' } })
     await expect(removeProviderProfile(api, store, row)).rejects.toThrow(t('models.conflict'))
     expect(store.getSnapshot().rows).toHaveLength(1)
+    mutate.mockResolvedValueOnce({ ok: false, error: { code: 'settings/conflict', message: 'namespaced conflict' } })
+    await expect(removeProviderProfile(api, store, row)).rejects.toThrow(t('models.conflict'))
     mutate.mockResolvedValueOnce({ ok: false, error: { message: 'settings storage unavailable' } })
     await expect(removeProviderProfile(api, store, row)).rejects.toThrow('settings storage unavailable')
+  })
+
+  it('merges listProviders metadata and checks nativeAuth env variables', async () => {
+    const { api, store, list, credentials } = fixture()
+    list.mockResolvedValueOnce({
+      ok: true,
+      value: [{ id: 'google', provider: 'google', settingsNs: 'models', settingsPath: ['providers', 'google'] }],
+    })
+    ;(api.llm as unknown as { listProviders?: () => Promise<unknown> }).listProviders = async () => ({
+      ok: true,
+      value: [{
+        id: 'google',
+        defaultBaseURL: 'https://generativelanguage.googleapis.com/v1beta',
+        nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false },
+      }],
+    })
+    credentials.mockResolvedValueOnce({
+      ok: true,
+      value: { GEMINI_API_KEY: { configured: true, source: 'environment', writable: false } },
+    })
+    await store.load()
+    expect(credentials).toHaveBeenCalledWith(['GEMINI_API_KEY'])
+    const row = store.getSnapshot().rows[0]!
+    expect(row.entry.defaultBaseURL).toBe('https://generativelanguage.googleapis.com/v1beta')
+    expect(row.credentialChecks?.['GEMINI_API_KEY']?.configured).toBe(true)
   })
 })
