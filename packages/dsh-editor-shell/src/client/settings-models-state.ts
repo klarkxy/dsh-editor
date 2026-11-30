@@ -167,6 +167,26 @@ export function managedCredentialRef(row: ProviderRow): string | undefined {
   return managedRef
 }
 
+/** True when another provider still resolves keys through this credential ref. */
+export function credentialHasOtherUsers(rows: ProviderRow[], ref: string, exceptProviderId: string): boolean {
+  return rows.some((row) => {
+    const id = providerIdOf(row.entry)
+    if (id === exceptProviderId) return false
+    return (row.apiKeyEnv ?? deriveKeyRef(id)) === ref
+  })
+}
+
+/**
+ * Whether clearing this row should also delete the vault entry.
+ * Unbind the current provider's `apiKeyEnv` regardless; only delete a
+ * credential this page owns and no other provider still references.
+ */
+export function shouldDeleteCredentialOnClear(row: ProviderRow, rows: ProviderRow[]): boolean {
+  const managed = managedCredentialRef(row)
+  if (managed === undefined) return false
+  return !credentialHasOtherUsers(rows, managed, providerIdOf(row.entry))
+}
+
 /* Drop a user-added provider and (if its key is one this page owns) the
    matching stored credential. The unset lands first so a settings-rejected
    second step leaves the row visible and the operation safely retryable.

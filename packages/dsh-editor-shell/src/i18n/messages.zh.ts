@@ -924,6 +924,7 @@ export const zh = {
   'models.keyEnvMissing': '未检测到环境变量 {env}，请填写 API 密钥或在运行环境中配置。',
   'models.keyPlaceholderEnv': '留空则使用环境变量 {env}',
   'models.keyOauthOnlyHint': '该提供方通过 OAuth 或独立环境凭据认证，无需填写 API 密钥。',
+  'models.keyOauthOverrideHint': '该提供方默认通过 OAuth 认证，也可以填写 API 密钥覆盖。',
   'models.providerSearchPlaceholder': '搜索提供方（如 gemini、openai、claude、kimi）',
   'models.providerSearchEmpty': '没有匹配的提供方。',
   'models.providerSpecialAuthBadge': '云环境 / OAuth',

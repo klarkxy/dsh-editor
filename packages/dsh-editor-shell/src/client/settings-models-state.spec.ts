@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ConfigurableProviderView, CredentialView, EditorRemote, RpcResult, SettingsNamespaceView } from '../dsh-compat.ts'
 import type { SettingsDescribeFace, SettingsMirrorSnapshot } from './shared.ts'
 import type { ProviderRow, SettingsSchemaOps } from './settings-models-store.ts'
-import { managedCredentialRef, ModelsStore, removeProviderProfile } from './settings-models-state.ts'
+import { managedCredentialRef, ModelsStore, removeProviderProfile, shouldDeleteCredentialOnClear } from './settings-models-state.ts'
 import { t } from '../i18n/index.ts'
 
 const provider: ConfigurableProviderView = { provider: 'example', settingsNs: 'models', settingsPath: ['example'] }
@@ -144,6 +144,19 @@ describe('provider deletion', () => {
     expect(managedCredentialRef({ ...row, credential: { configured: true, writable: false } })).toBeUndefined()
     expect(managedCredentialRef({ ...row, credential: { configured: false, writable: true } })).toBeUndefined()
     expect(managedCredentialRef({ ...row, credential: undefined })).toBeUndefined()
+  })
+
+  it('deletes a managed credential only when no other provider still references it', () => {
+    const other: ProviderRow = {
+      entry: { provider: 'relay', settingsNs: 'models', settingsPath: ['relay'] },
+      configured: true,
+      removable: true,
+      apiKeyEnv: 'EXAMPLE_API_KEY',
+      credential: { configured: true, writable: true },
+    }
+    expect(shouldDeleteCredentialOnClear(row, [row])).toBe(true)
+    expect(shouldDeleteCredentialOnClear(row, [row, other])).toBe(false)
+    expect(shouldDeleteCredentialOnClear({ ...row, apiKeyEnv: 'SHARED_KEY' }, [row])).toBe(false)
   })
 
   it('unsets its managed key before deleting the settings path with the loaded revision', async () => {

@@ -3,7 +3,7 @@ import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Box, Button, Checkbox, Flex, IconButton, Input, Notice, Text } from '../ui/index.ts'
 import type { CredentialView, DiscoveredModelView, SettingsNamespaceView, SettingsPathOpView } from '../dsh-compat.ts'
 import { apiKeyFailure, catalogFill, deriveDisplayName, deriveKeyRef, deriveRoute, discoveryFailureKind, isSettingsConflict, isValidEndpointBaseURL, layoutOf, modelDrafts, nativeAuthEnvRefs, NO_KEY_PLACEHOLDER, normalizeBaseURL, parseModelIds, pathOps, protocolChoices, protocolOrder, providerIdOf, refFor, validateModels, type ProviderRow } from './settings-models-store.ts'
-import { BUILTIN_PROVIDER_PROTOCOLS, GEMINI_PROTOCOL, protocolBaseUrlHintKey, protocolBaseUrlPlaceholder, protocolNeedsKey } from './settings-models-protocols.ts'
+import { allowsExplicitApiKey, BUILTIN_PROVIDER_PROTOCOLS, endpointsMatch, GEMINI_PROTOCOL, planLiveConnectionProbe, protocolBaseUrlHintKey, protocolBaseUrlPlaceholder, protocolNeedsKey } from './settings-models-protocols.ts'
 import { Select } from './select.tsx'
 import type { SelectOption } from '../model/select.ts'
 import { EyeIcon, EyeOffIcon } from './icons.tsx'
@@ -12,7 +12,7 @@ import { ActivityDots } from './ui/index.ts'
 import type { SettingsSchemaService, ShellContext } from './shared.ts'
 import { t } from '../i18n/index.ts'
 import { failureMessage, modelFailureLabel, protocolLabel, targetLabel, text } from './settings-models-copy.ts'
-import type { ModelsStore as Store } from './settings-models-state.ts'
+import { shouldDeleteCredentialOnClear, type ModelsStore as Store } from './settings-models-state.ts'
 import { ModelListEditor, lookupCatalogFacts } from './settings-models-catalog.tsx'
 
 /* A loose draft object we hand to the editor. The store layer accepts plain
@@ -77,6 +77,10 @@ export function ProviderEditor(props: {
   const providerId = providerIdOf(row.entry)
   const nativeEnvRefs = useMemo(() => nativeAuthEnvRefs(row.entry), [row])
   const oauthOnly = row.entry.nativeAuth?.oauth === true && nativeEnvRefs.length === 0
+  const allowExplicitKey = allowsExplicitApiKey(row.entry, {
+    credentialConfigured: row.credential?.configured === true,
+    apiKeyEnv: row.apiKeyEnv,
+  })
   const keyRef = useMemo(
     () => refFor(namespace, row.entry.settingsPath, providerId, schema),
     [namespace, row, providerId, schema],
@@ -149,12 +153,15 @@ export function ProviderEditor(props: {
   const activeKeyState = keyRemoval?.removed === true ? { configured: false, writable: true } : keyState
   const detectedNativeEnv = nativeEnvRefs.find((ref) => nativeCreds[ref]?.configured === true)
   const primaryNativeEnv = nativeEnvRefs[0]
-  const canClearKey = !oauthOnly
+  const envAuthFallback = nativeEnvRefs.length > 0
+  const keyRequiredAfterClear = protocolNeedsKey(effectiveApi, effectiveBaseUrl) && !envAuthFallback
+  const canClearKey = allowExplicitKey
     && activeKeyState?.configured === true
     && activeKeyState.writable !== false
     && keyRemoval === undefined
     && !readOnly
     && !busy
+    && !keyRequiredAfterClear
   const keyLocked = activeKeyState?.writable === false
   const keyPlaceholder = keyLocked
     ? text().apiKeyPlaceholderLocked
@@ -172,26 +179,28 @@ export function ProviderEditor(props: {
       setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsBaseUrl') })
       return
     }
-    const hasUsableKey = keyValue.length > 0
-      || (activeKeyState?.configured === true && keyRemoval === undefined)
-      || detectedNativeEnv !== undefined
-    if (isPiAi && !isDeclared && !oauthOnly && !hasUsableKey) {
-      setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsKey') })
-      return
-    }
-    if (isDeclared && (effectiveBaseUrl === undefined || effectiveBaseUrl === '')) {
-      setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsBaseUrl') })
+    const originalUrl = stringAt(fallbackRecord, 'baseURL') ?? row.entry.defaultBaseURL
+    const plan = planLiveConnectionProbe({
+      declared: isDeclared,
+      providerId,
+      baseURL: effectiveBaseUrl,
+      api: effectiveApi,
+      typedKey: keyValue,
+      savedKeyConfigured: activeKeyState?.configured === true,
+      clearingKey: keyRemoval !== undefined,
+      urlUnchanged: endpointsMatch(effectiveBaseUrl, originalUrl, effectiveApi),
+    })
+    if (!plan.ok) {
+      setProbeOutcome({
+        ok: false,
+        message: plan.reason === 'needs-key' ? t('models.testConnectionNeedsKey') : t('models.testConnectionNeedsBaseUrl'),
+      })
       return
     }
     setProbing(true)
     setProbeOutcome(undefined)
     try {
-      const response = await ctx.remote.llm.discoverModels(namespace.ns, {
-        ...(isDeclared ? {} : { provider: providerId }),
-        ...(effectiveBaseUrl !== undefined ? { baseURL: effectiveBaseUrl } : {}),
-        ...(effectiveApi !== undefined ? { api: effectiveApi } : {}),
-        ...(keyValue.length > 0 ? { apiKey: keyValue } : {}),
-      })
+      const response = await ctx.remote.llm.discoverModels(namespace.ns, plan.request)
       if (!response.ok) {
         setProbeOutcome({ ok: false, message: failureMessage(response) })
         return
@@ -212,6 +221,10 @@ export function ProviderEditor(props: {
     if (keyFailure !== undefined || baseUrlInvalid) return
     if (modelFailure !== undefined) return
     if (node === undefined) return
+    if (keyRemoval !== undefined && keyValue.length === 0 && keyRequiredAfterClear) {
+      setFailure(t('models.keyRequired'))
+      return
+    }
     setBusy(true)
     setFailure(undefined)
     try {
@@ -239,10 +252,16 @@ export function ProviderEditor(props: {
         }
       }
       if (keyRemoval !== undefined && keyRemoval.removed !== true && keyValue.length === 0) {
-        const unsetResult = await ctx.remote.credentials.unset(keyRemoval.ref)
-        if (!unsetResult.ok) {
-          setFailure(failureMessage(unsetResult))
-          return
+        const deleteVault = shouldDeleteCredentialOnClear(
+          { ...row, apiKeyEnv: keyRemoval.ref, credential: activeKeyState },
+          store.getSnapshot().rows,
+        )
+        if (deleteVault) {
+          const unsetResult = await ctx.remote.credentials.unset(keyRemoval.ref)
+          if (!unsetResult.ok) {
+            setFailure(failureMessage(unsetResult))
+            return
+          }
         }
         setKeyRemoval({ ...keyRemoval, removed: true })
         setKeyState({ configured: false, writable: true })
@@ -311,9 +330,10 @@ export function ProviderEditor(props: {
           {targetLabel(row)}
         </Text>
       </Flex>}
-      {oauthOnly
+      {oauthOnly && !allowExplicitKey
         ? <Text size="1" color="gray" className="models-hint">{t('models.keyOauthOnlyHint')}</Text>
         : <Flex direction="column" gap="2" className="models-field" minWidth="0">
+        {oauthOnly ? <Text size="1" color="gray" className="models-hint">{t('models.keyOauthOverrideHint')}</Text> : null}
         <div className="models-field-head">
           <Text size="2" weight="medium" className="models-field-label">
             {text().apiKey}
@@ -499,7 +519,7 @@ export function ProviderEditor(props: {
         <Button
           variant="primary"
           className="models-button models-button-primary"
-          disabled={readOnly || busy || catalogBusy || !sourceVerified || keyFailure !== undefined || modelFailure !== undefined || baseUrlInvalid}
+          disabled={readOnly || busy || catalogBusy || !sourceVerified || keyFailure !== undefined || modelFailure !== undefined || baseUrlInvalid || (keyRemoval !== undefined && keyValue.length === 0 && keyRequiredAfterClear)}
           onClick={() => void submit()}>
           {busy ? <Fragment>
             <ActivityDots />

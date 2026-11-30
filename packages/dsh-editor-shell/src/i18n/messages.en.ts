@@ -926,6 +926,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'models.keyEnvMissing': '{env} is not set in the environment. Enter an API key or configure it in the runtime environment.',
   'models.keyPlaceholderEnv': 'Leave blank to use {env}',
   'models.keyOauthOnlyHint': 'This provider uses OAuth or external environment credentials and does not take an API key.',
+  'models.keyOauthOverrideHint': 'This provider uses OAuth by default. You can also save an API key to override it.',
   'models.providerSearchPlaceholder': 'Search providers (e.g. gemini, openai, claude, kimi)',
   'models.providerSearchEmpty': 'No matching providers.',
   'models.providerSpecialAuthBadge': 'Cloud / OAuth',

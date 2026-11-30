@@ -598,6 +598,25 @@ describe('Gemini & capacity enhancements', () => {
     expect(form.models()).toEqual([{ id: 'm', contextWindow: 1_000_000, maxTokens: 64_000 }])
   })
 
+  it('keeps incomplete decimal capacity shorthand across keystrokes and commits 8.5k as 8500', () => {
+    const form = editor([{ id: 'm' }])
+    click(form.render(), `${text().modelAdvanced} 1`)
+    let typed = ''
+    for (const character of '8.5k') {
+      typed += character
+      typeValue(field(form.render(), `${text().modelContext} 1`), typed)
+      expect(field(form.render(), `${text().modelContext} 1`).props.value).toBe(typed)
+    }
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: 8500 }])
+    typed = ''
+    for (const character of '8.5k') {
+      typed += character
+      typeValue(field(form.render(), `${text().modelMax} 1`), typed)
+      expect(field(form.render(), `${text().modelMax} 1`).props.value).toBe(typed)
+    }
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: 8500, maxTokens: 8500 }])
+  })
+
   it('renders minimal/low/medium/high level checkboxes for google-generative-ai models', () => {
     const form = editor([{ id: 'gemini-2.5-pro', reasoningEfforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' } }], { api: 'google-generative-ai' })
     click(form.render(), `${text().modelAdvanced} 1`)

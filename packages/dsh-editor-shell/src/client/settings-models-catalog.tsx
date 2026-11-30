@@ -70,6 +70,7 @@ export function ModelListEditor(props: {
 }): ReactNode {
   const { ctx, models, onChange, onBusyChange, onRestoreDefaults, settingsNs, provider, baseURL, api, apiKey, family, catalogBacked, disabled = false, t } = props
   const [expanded, setExpanded] = useState<Set<number>>(() => new Set())
+  const [capacityDrafts, setCapacityDrafts] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | undefined>(undefined)
   const [candidates, setCandidates] = useState<DiscoveredModelView[] | undefined>(undefined)
@@ -113,6 +114,36 @@ export function ModelListEditor(props: {
       return merged
     }))
   }
+  const capacityDraftKey = (index: number, field: 'contextWindow' | 'maxTokens'): string => `${index}:${field}`
+  const capacityText = (index: number, field: 'contextWindow' | 'maxTokens', stored: unknown): string => {
+    const key = capacityDraftKey(index, field)
+    if (Object.prototype.hasOwnProperty.call(capacityDrafts, key)) return capacityDrafts[key]!
+    return typeof stored === 'number' ? formatCapacity(stored) : ''
+  }
+  const editCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (raw: string): void => {
+    setCapacityDrafts((current) => ({ ...current, [capacityDraftKey(index, field)]: raw }))
+    if (raw.trim() === '') patch(index, { [field]: undefined })
+    else {
+      const n = parseCapacity(raw)
+      if (n !== undefined) patch(index, { [field]: n })
+    }
+  }
+  const commitCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (): void => {
+    const key = capacityDraftKey(index, field)
+    const raw = capacityDrafts[key]
+    if (raw === undefined) return
+    if (raw.trim() === '') patch(index, { [field]: undefined })
+    else {
+      const n = parseCapacity(raw)
+      if (n !== undefined) patch(index, { [field]: n })
+    }
+    setCapacityDrafts((current) => {
+      if (!(key in current)) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }
   const remove = (index: number): void => {
     onChange(models.filter((_, at) => at !== index))
     // 行号键的状态都跟行走:删掉被删行的项,后面的行号减一。
@@ -130,6 +161,15 @@ export function ModelListEditor(props: {
       for (const [key, value] of Object.entries(current)) {
         const moved = shifted(Number(key))
         if (moved !== undefined) next[moved] = value
+      }
+      return next
+    })
+    setCapacityDrafts((current) => {
+      const next: Record<string, string> = {}
+      for (const [key, value] of Object.entries(current)) {
+        const sep = key.indexOf(':')
+        const moved = shifted(Number(sep === -1 ? key : key.slice(0, sep)))
+        if (moved !== undefined) next[`${moved}${sep === -1 ? '' : key.slice(sep)}`] = value
       }
       return next
     })
@@ -488,17 +528,12 @@ export function ModelListEditor(props: {
               type="text"
               inputMode="decimal"
               className="models-input"
-              value={typeof model['contextWindow'] === 'number' ? formatCapacity(model['contextWindow']) : ''}
+              value={capacityText(index, 'contextWindow', model['contextWindow'])}
               placeholder={catalogBacked ? t.followCatalog : '256000'}
               aria-label={`${t.modelContext} ${index + 1}`}
               disabled={disabled}
-              onChange={(raw) => {
-                if (raw.trim() === '') patch(index, { contextWindow: undefined })
-                else {
-                  const n = parseCapacity(raw)
-                  patch(index, { contextWindow: n ?? raw })
-                }
-              }} />
+              onChange={editCapacity(index, 'contextWindow')}
+              onBlur={commitCapacity(index, 'contextWindow')} />
             </label>
           </Flex>
           <Flex asChild align="center" gap="3" className="models-field models-field-row">
@@ -510,17 +545,12 @@ export function ModelListEditor(props: {
               type="text"
               inputMode="decimal"
               className="models-input"
-              value={typeof model['maxTokens'] === 'number' ? formatCapacity(model['maxTokens']) : ''}
+              value={capacityText(index, 'maxTokens', model['maxTokens'])}
               placeholder={catalogBacked ? t.followCatalog : '8192'}
               aria-label={`${t.modelMax} ${index + 1}`}
               disabled={disabled}
-              onChange={(raw) => {
-                if (raw.trim() === '') patch(index, { maxTokens: undefined })
-                else {
-                  const n = parseCapacity(raw)
-                  patch(index, { maxTokens: n ?? raw })
-                }
-              }} />
+              onChange={editCapacity(index, 'maxTokens')}
+              onBlur={commitCapacity(index, 'maxTokens')} />
             </label>
           </Flex>
           {inputKey !== undefined ? <Flex align="center" gap="3" className="models-field models-field-row">

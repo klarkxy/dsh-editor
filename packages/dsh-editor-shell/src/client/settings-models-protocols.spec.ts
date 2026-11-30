@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import {
+  allowsExplicitApiKey,
   BUILTIN_PROVIDER_PROTOCOLS,
+  endpointsMatch,
   filterAddableRows,
   formatCapacity,
   GEMINI_PROTOCOL,
   GEMINI_REASONING_LEVELS,
   isSpecialAuthProvider,
   parseCapacity,
+  planLiveConnectionProbe,
   protocolBaseUrlHintKey,
   protocolBaseUrlPlaceholder,
   protocolNeedsKey,
@@ -81,5 +84,93 @@ describe('settings-models-protocols', () => {
     const matched = filterAddableRows(sorted, 'gemini', 'zh')
     expect(matched.map((r) => r.entry.provider)).toEqual(['google', 'google-vertex'])
     expect(filterAddableRows(sorted, 'GEMINI_API_KEY', 'zh').map((r) => r.entry.provider)).toEqual(['google'])
+  })
+
+  it('keeps an API key field for OpenAI Codex and for OAuth providers that already store a key', () => {
+    const codex = { provider: 'openai-codex', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-codex'], nativeAuth: { env: [], oauth: true } }
+    const copilot = { provider: 'github-copilot', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'github-copilot'], nativeAuth: { env: [], oauth: true } }
+    const google = { provider: 'google', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'google'], nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false } }
+    expect(allowsExplicitApiKey(codex)).toBe(true)
+    expect(allowsExplicitApiKey(copilot)).toBe(false)
+    expect(allowsExplicitApiKey(copilot, { credentialConfigured: true })).toBe(true)
+    expect(allowsExplicitApiKey(copilot, { apiKeyEnv: 'COPILOT_API_KEY' })).toBe(true)
+    expect(allowsExplicitApiKey(google)).toBe(true)
+  })
+
+  it('omits provider on built-in live probes so the catalog shortcut cannot fake success', () => {
+    const builtIn = planLiveConnectionProbe({
+      declared: false,
+      providerId: 'google',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      api: GEMINI_PROTOCOL,
+      typedKey: 'AIza-bad',
+      savedKeyConfigured: true,
+      clearingKey: false,
+      urlUnchanged: true,
+    })
+    expect(builtIn).toEqual({
+      ok: true,
+      request: {
+        baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+        api: GEMINI_PROTOCOL,
+        apiKey: 'AIza-bad',
+      },
+    })
+    expect(planLiveConnectionProbe({
+      declared: false,
+      providerId: 'google',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      api: GEMINI_PROTOCOL,
+      typedKey: '',
+      savedKeyConfigured: true,
+      clearingKey: false,
+      urlUnchanged: true,
+    })).toEqual({ ok: false, reason: 'needs-key' })
+  })
+
+  it('passes provider so a custom Gemini test can reuse the saved key when the URL is unchanged', () => {
+    const saved = planLiveConnectionProbe({
+      declared: true,
+      providerId: 'gemini-relay',
+      baseURL: 'https://gateway.example.com/v1beta',
+      api: GEMINI_PROTOCOL,
+      typedKey: '',
+      savedKeyConfigured: true,
+      clearingKey: false,
+      urlUnchanged: true,
+    })
+    expect(saved).toEqual({
+      ok: true,
+      request: {
+        provider: 'gemini-relay',
+        baseURL: 'https://gateway.example.com/v1beta',
+        api: GEMINI_PROTOCOL,
+      },
+    })
+    expect(planLiveConnectionProbe({
+      declared: true,
+      providerId: 'gemini-relay',
+      baseURL: 'https://other.example.com/v1beta',
+      api: GEMINI_PROTOCOL,
+      typedKey: '',
+      savedKeyConfigured: true,
+      clearingKey: false,
+      urlUnchanged: false,
+    })).toEqual({ ok: false, reason: 'needs-key' })
+    expect(planLiveConnectionProbe({
+      declared: true,
+      providerId: 'gemini-relay',
+      baseURL: 'https://gateway.example.com/v1beta',
+      api: GEMINI_PROTOCOL,
+      typedKey: '',
+      savedKeyConfigured: true,
+      clearingKey: true,
+      urlUnchanged: true,
+    })).toEqual({ ok: false, reason: 'needs-key' })
+    expect(endpointsMatch(
+      'https://gateway.example.com/v1beta/',
+      'https://gateway.example.com/v1beta',
+      GEMINI_PROTOCOL,
+    )).toBe(true)
   })
 })

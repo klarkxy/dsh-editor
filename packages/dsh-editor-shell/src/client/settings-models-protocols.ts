@@ -1,7 +1,7 @@
 /** Protocol rules, capacity formatting, and curated provider directory helpers. */
 import type { ConfigurableProviderView } from '../dsh-compat.ts'
 import type { Locale, MessageKey } from '../i18n/index.ts'
-import { isLoopbackHost, normalizeBaseURL, providerIdOf, type ProviderRow } from './settings-models-store.ts'
+import { isLoopbackHost, nativeAuthEnvRefs, normalizeBaseURL, providerIdOf, type ProviderRow } from './settings-models-store.ts'
 
 export const GEMINI_PROTOCOL = 'google-generative-ai'
 
@@ -31,6 +31,102 @@ export function protocolNeedsKey(protocol: string | undefined, baseURL?: string)
     return !isLoopbackHost(parsed.hostname)
   } catch {
     return true
+  }
+}
+
+/**
+ * Whether the editor should show an API-key field.
+ * `nativeAuth` describes provider-native env/OAuth, not every auth DSH can
+ * store. openai-codex has no native API-key env, but pi-ai's `routeAuth` still
+ * honours an explicit `apiKeyEnv`, so the field stays available. A stored
+ * explicit credential is always editable so a user can replace it.
+ */
+export function allowsExplicitApiKey(
+  entry: ConfigurableProviderView,
+  options: { credentialConfigured?: boolean; apiKeyEnv?: string } = {},
+): boolean {
+  const oauthOnly = entry.nativeAuth?.oauth === true && nativeAuthEnvRefs(entry).length === 0
+  if (!oauthOnly) return true
+  if (providerIdOf(entry) === 'openai-codex') return true
+  if (options.credentialConfigured === true) return true
+  return typeof options.apiKeyEnv === 'string' && options.apiKeyEnv.length > 0
+}
+
+export type LiveProbeRequest = {
+  provider?: string
+  baseURL?: string
+  api?: string
+  apiKey?: string
+}
+
+export type LiveProbePlan =
+  | { ok: false; reason: 'needs-key' | 'needs-base-url' }
+  | { ok: true; request: LiveProbeRequest }
+
+export type LiveProbeInput = {
+  declared: boolean
+  providerId: string
+  baseURL: string | undefined
+  api: string | undefined
+  typedKey: string
+  savedKeyConfigured: boolean
+  clearingKey: boolean
+  urlUnchanged: boolean
+}
+
+/**
+ * Build a discoverModels request that actually hits the remote.
+ *
+ * pi-ai's discoverModels returns the local catalog as soon as `provider`
+ * names an installed catalog route, before reading the URL or key. Connection
+ * tests therefore omit `provider` for built-in routes and require a typed
+ * key. Custom (declared) routes have no catalog shortcut; passing `provider`
+ * lets the host load the already-saved key when the URL is unchanged and the
+ * key box is empty.
+ */
+export function planLiveConnectionProbe(input: LiveProbeInput): LiveProbePlan {
+  const typed = input.typedKey.trim()
+  const catalogBacked = input.declared !== true
+  if (catalogBacked) {
+    if (typed === '') return { ok: false, reason: 'needs-key' }
+    if (input.baseURL === undefined || input.baseURL.trim() === '') return { ok: false, reason: 'needs-base-url' }
+    return {
+      ok: true,
+      request: {
+        baseURL: input.baseURL,
+        ...(input.api !== undefined ? { api: input.api } : {}),
+        apiKey: typed,
+      },
+    }
+  }
+  if (input.baseURL === undefined || input.baseURL.trim() === '') {
+    return { ok: false, reason: 'needs-base-url' }
+  }
+  const useSaved = input.urlUnchanged && input.savedKeyConfigured && !input.clearingKey && typed === ''
+  if (!useSaved && typed === '' && protocolNeedsKey(input.api, input.baseURL)) {
+    return { ok: false, reason: 'needs-key' }
+  }
+  return {
+    ok: true,
+    request: {
+      ...(useSaved ? { provider: input.providerId } : {}),
+      baseURL: input.baseURL,
+      ...(input.api !== undefined ? { api: input.api } : {}),
+      ...(typed.length > 0 ? { apiKey: typed } : {}),
+    },
+  }
+}
+
+/** True when two endpoint drafts resolve to the same normalized base URL. */
+export function endpointsMatch(a: string | undefined, b: string | undefined, api: string | undefined): boolean {
+  if (a === undefined || b === undefined) return false
+  const left = a.trim()
+  const right = b.trim()
+  if (left === '' || right === '') return false
+  try {
+    return normalizeBaseURL(left, api) === normalizeBaseURL(right, api)
+  } catch {
+    return left === right
   }
 }
 

@@ -678,9 +678,9 @@ describe('ProviderEditor nativeAuth, Gemini, and connection probe', () => {
     expect(env.onClose).toHaveBeenCalledWith(true)
   })
 
-  it('hides password input for keyless OAuth providers and probes connection when requested', async () => {
+  it('hides password input for keyless OAuth providers that cannot take an explicit key', async () => {
     const oauthRow: ProviderRow = {
-      entry: { provider: 'openai-codex', id: 'openai-codex', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-codex'], nativeAuth: { env: [], oauth: true } },
+      entry: { provider: 'github-copilot', id: 'github-copilot', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'github-copilot'], nativeAuth: { env: [], oauth: true } },
       configured: false,
       removable: false,
       apiKeyEnv: undefined,
@@ -692,10 +692,135 @@ describe('ProviderEditor nativeAuth, Gemini, and connection probe', () => {
     const tree = ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row: oauthRow, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
     expect(textContent(tree)).toContain('OAuth')
     expect(nodes(tree, (n) => n.type === Input && n.props['type'] === 'password')).toHaveLength(0)
+  })
 
-    const testBtn = nodes(tree, (n) => n.type === Button && n.props['data-testid'] === 'dsh-models-test-connection')[0]!
+  it('shows an API key field for OpenAI Codex so a stored or replacement key can be saved', async () => {
+    const codexRow: ProviderRow = {
+      entry: { provider: 'openai-codex', id: 'openai-codex', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'openai-codex'], nativeAuth: { env: [], oauth: true } },
+      configured: true,
+      removable: false,
+      apiKeyEnv: undefined,
+      credential: undefined,
+    }
+    const env = makeProviderEditorEnv({
+      user: { providers: { 'openai-codex': {} } },
+      value: { providers: { 'openai-codex': {} } },
+      providers: [codexRow.entry],
+    })
+    await env.store.load()
+    const render = () => {
+      env.resetCursor()
+      return ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row: codexRow, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
+    }
+    expect(nodes(render(), (n) => n.type === Input && n.props['type'] === 'password')).toHaveLength(1)
+    expect(textContent(render())).toContain(t('models.keyOauthOverrideHint'))
+    type(render(), text().apiKey, 'sk-codex-new')
+    clickButton(render(), t('common.save'))
+    await settle()
+    expect(env.credSet).toHaveBeenCalledWith('OPENAI_CODEX_API_KEY', 'sk-codex-new')
+    expect(env.onClose).toHaveBeenCalledWith(true)
+  })
+
+  it('live-probes built-in Gemini with a typed key and never sends provider (catalog shortcut)', async () => {
+    const provider: ConfigurableProviderView = {
+      provider: 'google',
+      id: 'google',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'google'],
+      defaultBaseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false },
+    }
+    const env = makeProviderEditorEnv({
+      user: { providers: { google: {} } },
+      value: { providers: { google: {} } },
+      providers: [provider],
+    })
+    await env.store.load()
+    const row = env.store.getSnapshot().rows[0]!
+    const render = () => {
+      env.resetCursor()
+      return ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
+    }
+    const testBtn = (tree: ReturnType<typeof render>) => nodes(tree, (n) => n.type === Button && n.props['data-testid'] === 'dsh-models-test-connection')[0]!
+    ;(testBtn(render()).props['onClick'] as () => void)()
+    await settle()
+    expect(env.discoverModels).not.toHaveBeenCalled()
+    expect(textContent(render())).toContain(t('models.testConnectionNeedsKey'))
+
+    type(render(), text().apiKey, 'AIza-bad')
+    ;(testBtn(render()).props['onClick'] as () => void)()
+    await settle()
+    expect(env.discoverModels).toHaveBeenCalledWith('llm-pi-ai', {
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta',
+      api: 'google-generative-ai',
+      apiKey: 'AIza-bad',
+    })
+  })
+
+  it('passes provider id so a custom Gemini test reuses the already-saved key', async () => {
+    const provider: ConfigurableProviderView = {
+      provider: 'gemini-relay',
+      id: 'gemini-relay',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'gemini-relay'],
+      declared: true,
+    }
+    const profile = { api: 'google-generative-ai', baseURL: 'https://gateway.example.com/v1beta', apiKeyEnv: 'GEMINI_RELAY_API_KEY' }
+    const env = makeProviderEditorEnv({
+      user: { providers: { 'gemini-relay': profile } },
+      value: { providers: { 'gemini-relay': profile } },
+      providers: [provider],
+      credentials: { GEMINI_RELAY_API_KEY: { configured: true, writable: true, masked: 'AIza…99' } },
+    })
+    await env.store.load()
+    const row = env.store.getSnapshot().rows[0]!
+    const render = () => {
+      env.resetCursor()
+      return ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
+    }
+    expect(nodes(render(), (n) => n.type === Button && labelOf(n.props['children'] as ReactNode) === t('models.keyClear'))).toHaveLength(0)
+    const testBtn = nodes(render(), (n) => n.type === Button && n.props['data-testid'] === 'dsh-models-test-connection')[0]!
     ;(testBtn.props['onClick'] as () => void)()
     await settle()
-    expect(env.discoverModels).toHaveBeenCalledTimes(1)
+    expect(env.discoverModels).toHaveBeenCalledWith('llm-pi-ai', {
+      provider: 'gemini-relay',
+      baseURL: 'https://gateway.example.com/v1beta',
+      api: 'google-generative-ai',
+    })
+  })
+
+  it('unbinds a shared credential without deleting the vault entry other providers still use', async () => {
+    const google: ConfigurableProviderView = {
+      provider: 'google',
+      id: 'google',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'google'],
+      nativeAuth: { env: ['GEMINI_API_KEY'], oauth: false },
+    }
+    const relay: ConfigurableProviderView = {
+      provider: 'relay',
+      id: 'relay',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'relay'],
+      declared: true,
+    }
+    const env = makeProviderEditorEnv({
+      user: { providers: { google: { apiKeyEnv: 'SHARED_KEY' }, relay: { apiKeyEnv: 'SHARED_KEY' } } },
+      value: { providers: { google: { apiKeyEnv: 'SHARED_KEY' }, relay: { apiKeyEnv: 'SHARED_KEY' } } },
+      providers: [google, relay],
+      credentials: { SHARED_KEY: { configured: true, source: 'file', writable: true, masked: 'sk-…' } },
+    })
+    await env.store.load()
+    const row = env.store.getSnapshot().rows.find((item) => item.entry.provider === 'google')!
+    const render = () => {
+      env.resetCursor()
+      return ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
+    }
+    clickButton(render(), t('models.keyClear'))
+    clickButton(render(), t('common.save'))
+    await settle()
+    expect(env.credUnset).not.toHaveBeenCalled()
+    expect(env.mutate).toHaveBeenCalledWith('llm-pi-ai', [{ op: 'unset', path: ['providers', 'google', 'apiKeyEnv'] }], 3)
+    expect(env.onClose).toHaveBeenCalledWith(true)
   })
 })
