@@ -10,6 +10,8 @@ export const DshPortalContext = createContext<HTMLElement | null>(null)
 
 export const DSH_PORTAL_SCOPE_ATTR = 'data-dsh-portal-scope'
 export const DSH_PORTAL_ROOT_ATTR = 'data-dsh-portal-root'
+/** Workbench fires this on a pane host after moving it between grid / drawer / park. */
+export const DSH_PANE_ADOPTED_EVENT = 'dsh-pane-adopted'
 
 export function useDshPortalContainer(): HTMLElement | undefined {
   return useContext(DshPortalContext) ?? undefined
@@ -40,6 +42,25 @@ export function resolveScopedPortalContainer(
   return scope as HTMLElement
 }
 
+/**
+ * Cached overlay mounts go stale when a drawer scope unmounts, or when
+ * workbench adopts the trigger out of that scope without rebuilding React.
+ */
+export function isScopedPortalStale(
+  from: Element | null | undefined,
+  container: HTMLElement | undefined,
+  fallback?: HTMLElement,
+): boolean {
+  if (!container) return false
+  if (typeof container.isConnected === 'boolean' && !container.isConnected) return true
+  const next = resolveScopedPortalContainer(from, fallback) ?? fallback
+  return next !== undefined && next !== container
+}
+
+export function notifyPaneAdopted(host: EventTarget): void {
+  host.dispatchEvent(new Event(DSH_PANE_ADOPTED_EVENT, { bubbles: true }))
+}
+
 export function useScopedPortalContainer(
   anchor: Element | null | undefined,
   refreshKey?: unknown,
@@ -52,6 +73,42 @@ export function useScopedPortalContainer(
     setContainer(resolveScopedPortalContainer(anchor, fallback) ?? fallback)
   }, [anchor, fallback, refreshKey])
   return container ?? fallback
+}
+
+/** Close an open overlay when its drawer/portal scope unmounts or the trigger leaves it. */
+export function useDismissOnStalePortalScope(
+  open: boolean | undefined,
+  anchor: Element | null | undefined,
+  container: HTMLElement | undefined,
+  onOpenChange?: (open: boolean) => void,
+): void {
+  const fallback = useDshPortalContainer()
+  useIsoLayoutEffect(() => {
+    if (!open || !onOpenChange) return
+    const dismissIfStale = () => {
+      if (isScopedPortalStale(anchor, container, fallback)) onOpenChange(false)
+    }
+    dismissIfStale()
+
+    const stop: Array<() => void> = []
+    const root = typeof document !== 'undefined' ? document : null
+    if (root && typeof root.addEventListener === 'function') {
+      root.addEventListener(DSH_PANE_ADOPTED_EVENT, dismissIfStale)
+      stop.push(() => root.removeEventListener(DSH_PANE_ADOPTED_EVENT, dismissIfStale))
+    }
+
+    if (typeof MutationObserver !== 'undefined' && container && hasClosest(container)) {
+      const scope = container.closest(`[${DSH_PORTAL_SCOPE_ATTR}]`)
+      if (scope) {
+        const observer = new MutationObserver(dismissIfStale)
+        observer.observe(scope, { childList: true, subtree: true })
+        if (scope.parentElement) observer.observe(scope.parentElement, { childList: true })
+        stop.push(() => observer.disconnect())
+      }
+    }
+
+    return () => { for (const unbind of stop) unbind() }
+  }, [open, anchor, container, fallback, onOpenChange])
 }
 
 export function cx(...parts: Array<string | false | null | undefined>): string {

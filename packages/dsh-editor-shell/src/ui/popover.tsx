@@ -1,6 +1,6 @@
 import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { useState, type ReactNode } from 'react'
-import { useScopedPortalContainer } from './shared.ts'
+import { useDismissOnStalePortalScope, useScopedPortalContainer } from './shared.ts'
 import './popover.styles.ts'
 
 /* 虚拟锚点：稿纸选区等没有真实触发器的浮层，由调用方提供
@@ -25,6 +25,7 @@ export function Popover(props: {
 }) {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const container = useScopedPortalContainer(anchorEl, props.open)
+  useDismissOnStalePortalScope(props.open, anchorEl, container, props.onOpenChange)
   return (
     <PopoverPrimitive.Root open={props.open} onOpenChange={props.onOpenChange}>
       {props.anchor
