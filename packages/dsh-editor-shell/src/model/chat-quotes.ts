@@ -81,7 +81,7 @@ function markdownFenceRanges(text: string): readonly MessageQuoteRange[] {
         inParagraph = false
       } else {
         const prefix = listItemPrefix(line)
-        const listInterrupts = prefix !== null && !(inParagraph && prefix.ordered && prefix.start !== 1)
+        const listInterrupts: boolean = prefix !== null && !(inParagraph && prefix.ordered && prefix.start !== 1)
         inParagraph = !listInterrupts
       }
     }
