@@ -1051,4 +1051,6 @@ export const en: { [K in keyof typeof zh]: string } = {
   'settings.botCacheTtlHours': '{hours} hr',
   'settings.botCacheTtlNever': 'Never expires',
   'settings.botIdleTooLong': 'Idle recap time must be shorter than cache validity.',
+  'chat.secretReveal': 'Show secret',
+  'chat.secretHide': 'Hide secret',
 }

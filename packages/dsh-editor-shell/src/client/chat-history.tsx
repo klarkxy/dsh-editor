@@ -16,6 +16,7 @@ import {
   ChatEntry, ChatProcessBlock, ChatProcessStack, ChatRowView, ChatStepFromRow, ChatStepItem,
   PendingCard, ProjectContextReceiptView,
 } from './chat-cards.tsx'
+import { ChatSecretText } from './chat-secret-text.tsx'
 import { clusterChatRows, processDetailRows } from '../model/chat-cards.ts'
 
 
@@ -138,7 +139,7 @@ export function ChatHistory({
             enter={isNewMessage('local-outgoing')}>
             <div className="dsh-partner__bubble">
               <Text size="2" as="p">
-                {outgoing.text}
+                <ChatSecretText text={outgoing.text} />
               </Text>
               {outgoing.projectContextReceipt ? <ProjectContextReceiptView receipt={outgoing.projectContextReceipt} /> : null}
               <Text size="1" color="gray" mt="1" role={outgoing.state === 'failed' ? 'alert' : 'status'}>

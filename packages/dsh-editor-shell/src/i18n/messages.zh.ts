@@ -1049,4 +1049,6 @@ export const zh = {
   'settings.botCacheTtlHours': '{hours} 小时',
   'settings.botCacheTtlNever': '永不失效',
   'settings.botIdleTooLong': '闲置回顾时间须短于缓存有效期。',
+  'chat.secretReveal': '显示密钥',
+  'chat.secretHide': '隐藏密钥',
 } as const

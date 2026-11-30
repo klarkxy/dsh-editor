@@ -231,3 +231,44 @@ defineStyles('dsh.components', 'dsh-chat-change', `
 }
 :is(.shell, .dsh-drawer) .writing-change-file code { font-size: var(--dsh-ui-text-sm); }
 `)
+
+/* 发送气泡中的凭据脱敏：原文不改写，仅视觉遮罩并在聚焦/点击时按条切换显隐。 */
+defineStyles('dsh.surfaces', 'dsh-chat-secret', `
+:is(.shell, .dsh-drawer) .chat-secret {
+  display: inline-flex; align-items: baseline; gap: var(--dsh-ui-space-1);
+  max-width: 100%; margin: 0 2px;
+  font-family: var(--dsh-ui-font-mono); font-size: var(--dsh-ui-text-sm);
+}
+:is(.shell, .dsh-drawer) .chat-secret__value {
+  min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap;
+}
+:is(.shell, .dsh-drawer) .chat-secret__mask {
+  -webkit-text-fill-color: transparent;
+  background-color: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 12 20'%3E%3Cpath d='M6 5.6v8.8M2.19 7.8l7.62 4.4M2.19 12.2l7.62-4.4' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") left center / 1ch 100% repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 12 20'%3E%3Cpath d='M6 5.6v8.8M2.19 7.8l7.62 4.4M2.19 12.2l7.62-4.4' stroke='%23000' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") left center / 1ch 100% repeat-x;
+}
+:is(.shell, .dsh-drawer) .chat-secret__toggle {
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  align-self: center; padding: 2px; margin: 0; border: 0;
+  border-radius: var(--dsh-ui-radius-xs);
+  background: transparent; color: var(--dsh-ui-muted);
+  cursor: pointer; line-height: 1;
+  transition: background-color var(--dsh-ui-duration-fast) var(--dsh-ui-ease-out), color var(--dsh-ui-duration-fast) var(--dsh-ui-ease-out);
+}
+:is(.shell, .dsh-drawer) .chat-secret__toggle:hover {
+  background: var(--dsh-ui-hover); color: var(--dsh-ui-text);
+}
+:is(.shell, .dsh-drawer) .chat-secret__toggle:focus-visible {
+  outline: 2px solid var(--dsh-ui-accent); outline-offset: 1px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.shell, .dsh-drawer) .chat-secret__toggle { transition: none; }
+}
+@media (forced-colors: active) {
+  :is(.shell, .dsh-drawer) .chat-secret__mask {
+    -webkit-text-fill-color: initial; background-color: transparent;
+    -webkit-mask: none; mask: none;
+  }
+}
+`)
