@@ -919,6 +919,7 @@ export const zh = {
   'models.keyHide': '隐藏密钥',
   'models.keyClear': '清除已保存密钥',
   'models.keyClearPending': '保存后将清除已保存的 API 密钥，并退回环境变量认证。',
+  'models.keyClearSharedNative': '该密钥仍被其他提供方使用，且与当前提供方的原生环境变量同名；清除后仍会继续使用它。请先为其中一个提供方改用独立凭据名。',
   'models.keySavedHint': '已保存密钥（{masked}），留空保留原密钥，输入新密钥将替换。',
   'models.keyEnvDetected': '已检测到环境变量 {env}，留空即可直接使用。',
   'models.keyEnvMissing': '未检测到环境变量 {env}，请填写 API 密钥或在运行环境中配置。',

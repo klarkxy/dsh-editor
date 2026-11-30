@@ -921,6 +921,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'models.keyHide': 'Hide key',
   'models.keyClear': 'Clear saved key',
   'models.keyClearPending': 'Saving clears the stored API key and falls back to environment auth.',
+  'models.keyClearSharedNative': 'Another provider still uses this key, and it matches this provider’s native environment variable, so clearing it would keep using the same key. Give one provider its own credential name first.',
   'models.keySavedHint': 'Saved key ({masked}). Leave blank to keep it, or enter a new key to replace it.',
   'models.keyEnvDetected': 'Detected {env} in the environment. Leave blank to use it.',
   'models.keyEnvMissing': '{env} is not set in the environment. Enter an API key or configure it in the runtime environment.',

@@ -118,31 +118,41 @@ export function ModelListEditor(props: {
   const capacityText = (index: number, field: 'contextWindow' | 'maxTokens', stored: unknown): string => {
     const key = capacityDraftKey(index, field)
     if (Object.prototype.hasOwnProperty.call(capacityDrafts, key)) return capacityDrafts[key]!
-    return typeof stored === 'number' ? formatCapacity(stored) : ''
+    if (typeof stored === 'number') return formatCapacity(stored)
+    return typeof stored === 'string' ? stored : ''
   }
-  const editCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (raw: string): void => {
-    setCapacityDrafts((current) => ({ ...current, [capacityDraftKey(index, field)]: raw }))
-    if (raw.trim() === '') patch(index, { [field]: undefined })
-    else {
-      const n = parseCapacity(raw)
-      if (n !== undefined) patch(index, { [field]: n })
-    }
-  }
-  const commitCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (): void => {
-    const key = capacityDraftKey(index, field)
-    const raw = capacityDrafts[key]
-    if (raw === undefined) return
-    if (raw.trim() === '') patch(index, { [field]: undefined })
-    else {
-      const n = parseCapacity(raw)
-      if (n !== undefined) patch(index, { [field]: n })
-    }
+  const dropCapacityDraft = (key: string): void => {
     setCapacityDrafts((current) => {
       if (!(key in current)) return current
       const next = { ...current }
       delete next[key]
       return next
     })
+  }
+  const editCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (raw: string): void => {
+    setCapacityDrafts((current) => ({ ...current, [capacityDraftKey(index, field)]: raw }))
+    if (raw.trim() === '') patch(index, { [field]: undefined })
+    else {
+      const n = parseCapacity(raw)
+      patch(index, { [field]: n !== undefined ? n : raw })
+    }
+  }
+  const commitCapacity = (index: number, field: 'contextWindow' | 'maxTokens') => (): void => {
+    const key = capacityDraftKey(index, field)
+    const raw = capacityDrafts[key]
+    if (raw === undefined) return
+    if (raw.trim() === '') {
+      patch(index, { [field]: undefined })
+      dropCapacityDraft(key)
+      return
+    }
+    const n = parseCapacity(raw)
+    if (n === undefined) {
+      patch(index, { [field]: raw })
+      return
+    }
+    patch(index, { [field]: n })
+    dropCapacityDraft(key)
   }
   const remove = (index: number): void => {
     onChange(models.filter((_, at) => at !== index))

@@ -12,7 +12,7 @@ import { ActivityDots } from './ui/index.ts'
 import type { SettingsSchemaService, ShellContext } from './shared.ts'
 import { t } from '../i18n/index.ts'
 import { failureMessage, modelFailureLabel, protocolLabel, targetLabel, text } from './settings-models-copy.ts'
-import { shouldDeleteCredentialOnClear, type ModelsStore as Store } from './settings-models-state.ts'
+import { nativeEnvWouldReuseClearedKey, shouldDeleteCredentialOnClear, type ModelsStore as Store } from './settings-models-state.ts'
 import { ModelListEditor, lookupCatalogFacts } from './settings-models-catalog.tsx'
 
 /* A loose draft object we hand to the editor. The store layer accepts plain
@@ -225,6 +225,18 @@ export function ProviderEditor(props: {
       setFailure(t('models.keyRequired'))
       return
     }
+    if (
+      keyRemoval !== undefined
+      && keyValue.length === 0
+      && nativeEnvWouldReuseClearedKey(
+        { ...row, apiKeyEnv: keyRemoval.ref, credential: activeKeyState },
+        store.getSnapshot().rows,
+        keyRemoval.ref,
+      )
+    ) {
+      setFailure(t('models.keyClearSharedNative'))
+      return
+    }
     setBusy(true)
     setFailure(undefined)
     try {
@@ -343,6 +355,11 @@ export function ProviderEditor(props: {
             size="sm"
             className="models-button"
             onClick={() => {
+              if (nativeEnvWouldReuseClearedKey(row, store.getSnapshot().rows, keyRef)) {
+                setFailure(t('models.keyClearSharedNative'))
+                return
+              }
+              setFailure(undefined)
               setKeyDraft('')
               setKeyRemoval({ ref: keyRef })
             }}>

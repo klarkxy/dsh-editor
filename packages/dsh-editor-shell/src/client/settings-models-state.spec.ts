@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ConfigurableProviderView, CredentialView, EditorRemote, RpcResult, SettingsNamespaceView } from '../dsh-compat.ts'
 import type { SettingsDescribeFace, SettingsMirrorSnapshot } from './shared.ts'
 import type { ProviderRow, SettingsSchemaOps } from './settings-models-store.ts'
-import { managedCredentialRef, ModelsStore, removeProviderProfile, shouldDeleteCredentialOnClear } from './settings-models-state.ts'
+import { managedCredentialRef, ModelsStore, nativeEnvWouldReuseClearedKey, removeProviderProfile, shouldDeleteCredentialOnClear } from './settings-models-state.ts'
 import { t } from '../i18n/index.ts'
 
 const provider: ConfigurableProviderView = { provider: 'example', settingsNs: 'models', settingsPath: ['example'] }
@@ -157,6 +157,31 @@ describe('provider deletion', () => {
     expect(shouldDeleteCredentialOnClear(row, [row])).toBe(true)
     expect(shouldDeleteCredentialOnClear(row, [row, other])).toBe(false)
     expect(shouldDeleteCredentialOnClear({ ...row, apiKeyEnv: 'SHARED_KEY' }, [row])).toBe(false)
+  })
+
+  it('detects a shared native env key that nativeAuth would keep using after unbind', () => {
+    const openai: ProviderRow = {
+      entry: {
+        provider: 'openai',
+        settingsNs: 'llm-pi-ai',
+        settingsPath: ['providers', 'openai'],
+        nativeAuth: { env: ['OPENAI_API_KEY'], oauth: false },
+      },
+      configured: true,
+      removable: false,
+      apiKeyEnv: 'OPENAI_API_KEY',
+      credential: { configured: true, writable: true },
+    }
+    const relay: ProviderRow = {
+      entry: { provider: 'relay', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'relay'] },
+      configured: true,
+      removable: true,
+      apiKeyEnv: 'OPENAI_API_KEY',
+      credential: { configured: true, writable: true },
+    }
+    expect(nativeEnvWouldReuseClearedKey(openai, [openai], 'OPENAI_API_KEY')).toBe(false)
+    expect(nativeEnvWouldReuseClearedKey(openai, [openai, relay], 'OPENAI_API_KEY')).toBe(true)
+    expect(nativeEnvWouldReuseClearedKey(openai, [openai, relay], 'SHARED_KEY')).toBe(false)
   })
 
   it('unsets its managed key before deleting the settings path with the loaded revision', async () => {

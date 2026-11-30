@@ -187,6 +187,15 @@ export function shouldDeleteCredentialOnClear(row: ProviderRow, rows: ProviderRo
   return !credentialHasOtherUsers(rows, managed, providerIdOf(row.entry))
 }
 
+/**
+ * True when unbinding `ref` would still leave this provider authenticated:
+ * another row keeps the vault entry, and nativeAuth.env reads that same name.
+ */
+export function nativeEnvWouldReuseClearedKey(row: ProviderRow, rows: ProviderRow[], ref: string): boolean {
+  if (!nativeAuthEnvRefs(row.entry).includes(ref)) return false
+  return credentialHasOtherUsers(rows, ref, providerIdOf(row.entry))
+}
+
 /* Drop a user-added provider and (if its key is one this page owns) the
    matching stored credential. The unset lands first so a settings-rejected
    second step leaves the row visible and the operation safely retryable.

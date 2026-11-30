@@ -617,6 +617,27 @@ describe('Gemini & capacity enhancements', () => {
     expect(form.models()).toEqual([{ id: 'm', contextWindow: 8500, maxTokens: 8500 }])
   })
 
+  it('keeps invalid capacity text on blur so save validation can reject it', () => {
+    const form = editor([{ id: 'm', contextWindow: 9, maxTokens: 9 }])
+    click(form.render(), `${text().modelAdvanced} 1`)
+    let typed = ''
+    for (const character of '8.5g') {
+      typed += character
+      typeValue(field(form.render(), `${text().modelContext} 1`), typed)
+      expect(field(form.render(), `${text().modelContext} 1`).props.value).toBe(typed)
+    }
+    ;(field(form.render(), `${text().modelContext} 1`).props.onBlur as () => void)()
+    expect(field(form.render(), `${text().modelContext} 1`).props.value).toBe('8.5g')
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: '8.5g', maxTokens: 9 }])
+    typed = ''
+    for (const character of '8.5k') {
+      typed += character
+      typeValue(field(form.render(), `${text().modelMax} 1`), typed)
+    }
+    ;(field(form.render(), `${text().modelMax} 1`).props.onBlur as () => void)()
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: '8.5g', maxTokens: 8500 }])
+  })
+
   it('renders minimal/low/medium/high level checkboxes for google-generative-ai models', () => {
     const form = editor([{ id: 'gemini-2.5-pro', reasoningEfforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' } }], { api: 'google-generative-ai' })
     click(form.render(), `${text().modelAdvanced} 1`)

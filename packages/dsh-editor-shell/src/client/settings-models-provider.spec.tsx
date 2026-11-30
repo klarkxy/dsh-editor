@@ -823,4 +823,39 @@ describe('ProviderEditor nativeAuth, Gemini, and connection probe', () => {
     expect(env.mutate).toHaveBeenCalledWith('llm-pi-ai', [{ op: 'unset', path: ['providers', 'google', 'apiKeyEnv'] }], 3)
     expect(env.onClose).toHaveBeenCalledWith(true)
   })
+
+  it('refuses to clear a shared native env key that nativeAuth would keep using', async () => {
+    const openai: ConfigurableProviderView = {
+      provider: 'openai',
+      id: 'openai',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'openai'],
+      nativeAuth: { env: ['OPENAI_API_KEY'], oauth: false },
+    }
+    const relay: ConfigurableProviderView = {
+      provider: 'relay',
+      id: 'relay',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'relay'],
+      declared: true,
+    }
+    const env = makeProviderEditorEnv({
+      user: { providers: { openai: { apiKeyEnv: 'OPENAI_API_KEY' }, relay: { apiKeyEnv: 'OPENAI_API_KEY' } } },
+      value: { providers: { openai: { apiKeyEnv: 'OPENAI_API_KEY' }, relay: { apiKeyEnv: 'OPENAI_API_KEY' } } },
+      providers: [openai, relay],
+      credentials: { OPENAI_API_KEY: { configured: true, source: 'file', writable: true, masked: 'sk-…' } },
+    })
+    await env.store.load()
+    const row = env.store.getSnapshot().rows.find((item) => item.entry.provider === 'openai')!
+    const render = () => {
+      env.resetCursor()
+      return ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
+    }
+    clickButton(render(), t('models.keyClear'))
+    expect(textContent(render())).toContain(t('models.keyClearSharedNative'))
+    clickButton(render(), t('common.save'))
+    await settle()
+    expect(env.credUnset).not.toHaveBeenCalled()
+    expect(env.mutate).not.toHaveBeenCalled()
+  })
 })
