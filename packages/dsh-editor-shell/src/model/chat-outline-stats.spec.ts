@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { BOT_INIT_SENTINEL } from 'dsh-editor-workbench/contracts'
 import {
   countVisibleToolRows,
   formatDecodeRate,
@@ -8,6 +9,7 @@ import {
   parseSessionStats,
   parseTurnOutline,
   resolveRowTurnSeqs,
+  sanitizeOutlinePrompt,
 } from './chat-outline-stats.ts'
 
 describe('parseTurnOutline & formatOutlineState', () => {
@@ -35,6 +37,24 @@ describe('parseTurnOutline & formatOutlineState', () => {
       items: [
         { turn: 1, seq: 10, prompt: '第一轮提问', response: '', loaded: false },
         { turn: 2, seq: 25, prompt: '第二轮 提问', response: '第二轮 回答', loaded: true },
+      ],
+    })
+  })
+
+  it('hides work-init prompts, including truncated official previews', () => {
+    expect(sanitizeOutlinePrompt(`${BOT_INIT_SENTINEL}\n下面是这部作品的概况`)).toBe('')
+    expect(sanitizeOutlinePrompt(BOT_INIT_SENTINEL.slice(0, 8))).toBe('')
+    expect(sanitizeOutlinePrompt('第一轮提问')).toBe('第一轮提问')
+
+    const state = formatOutlineState([
+      { turn: 1, seq: 4, prompt: `${BOT_INIT_SENTINEL} 下面是这部作品的概况，由 Editor 读取文件整理而成`, response: '已根据作品概况建好索引。' },
+      { turn: 2, seq: 10, prompt: '下一章怎么写', response: '从港口冲突起笔。' },
+    ])
+    expect(state).toEqual({
+      status: 'ready',
+      items: [
+        { turn: 1, seq: 4, prompt: '', response: '已根据作品概况建好索引。', loaded: true },
+        { turn: 2, seq: 10, prompt: '下一章怎么写', response: '从港口冲突起笔。', loaded: true },
       ],
     })
   })

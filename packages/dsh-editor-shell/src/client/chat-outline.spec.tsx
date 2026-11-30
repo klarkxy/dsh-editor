@@ -90,6 +90,8 @@ describe('ChatOutlinePopoverContent', () => {
     expect(items).toHaveLength(2)
     expect(items[0]?.props['data-turn-target']).toBe(10)
     expect(items[1]?.props['data-turn-target']).toBe(25)
+    expect(items[0]?.props['aria-describedby']).toContain('dsh-outline-prompt-1')
+    expect(items[0]?.props['aria-describedby']).toContain('dsh-outline-response-1')
 
     ;(items[0]?.props.onClick as () => void)()
     expect(onSelectTurn).toHaveBeenCalledWith({
@@ -99,6 +101,21 @@ describe('ChatOutlinePopoverContent', () => {
       response: '好的，我先调整夜景描写。',
       loaded: false,
     })
+  })
+
+  it('keeps an init turn jump target without showing the hidden work-init prompt', () => {
+    const tree = ChatOutlinePopoverContent({
+      locale: 'zh',
+      outline: formatOutlineState([
+        { turn: 1, seq: 4, prompt: '【DSH Editor 作品概况】下面是这部作品的概况', response: '索引已建好。' },
+      ]),
+      stats: formatStatsState(undefined),
+      onSelectTurn: vi.fn(),
+    })
+    const contentText = textOf(tree)
+    expect(contentText).not.toContain('【DSH Editor 作品概况】')
+    expect(contentText).toContain('第 1 轮')
+    expect(contentText).toContain('索引已建好。')
   })
 
   it('renders graceful empty and unavailable states', () => {

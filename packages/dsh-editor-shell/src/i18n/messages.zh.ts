@@ -1059,6 +1059,7 @@ export const zh = {
   'chat.outlineEarlier': '较早',
   'chat.outlineJumpHint': '跳转到第 {turn} 轮',
   'chat.outlineJumpLoadHint': '加载并跳转到第 {turn} 轮',
+  'chat.outlineJumpFailed': '未能加载到该轮对话，请稍后重试。',
   'chat.statsTitle': '会话统计',
   'chat.statsEmpty': '暂无会话统计',
   'chat.statsUnavailable': '统计暂不可用',

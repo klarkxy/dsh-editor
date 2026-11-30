@@ -1,3 +1,4 @@
+import { BOT_INIT_SENTINEL } from 'dsh-editor-workbench/contracts'
 import type { SessionStatsProjection, TurnOutlineEntry } from '../dsh-compat.ts'
 import type { Locale } from '../i18n/index.ts'
 
@@ -44,6 +45,19 @@ function normalizePreview(text: unknown): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+/**
+ * Official `turnOutline` does not know Editor-owned hidden prompts.
+ * Drop work-init (and truncated prefixes of that sentinel) so the outline
+ * does not re-expose text that `chatRows` already hides.
+ */
+export function sanitizeOutlinePrompt(text: unknown): string {
+  const normalized = normalizePreview(text)
+  if (!normalized) return ''
+  if (normalized.startsWith(BOT_INIT_SENTINEL)) return ''
+  if (normalized.startsWith('【DSH') && BOT_INIT_SENTINEL.startsWith(normalized)) return ''
+  return normalized
+}
+
 /** Narrow a raw `turnOutline` projection snapshot, dropping malformed rows. */
 export function parseTurnOutline(raw: unknown): TurnOutlineEntry[] | undefined {
   if (!Array.isArray(raw)) return undefined
@@ -55,7 +69,7 @@ export function parseTurnOutline(raw: unknown): TurnOutlineEntry[] | undefined {
     byTurn.set(record.turn, {
       turn: record.turn,
       seq: record.seq,
-      prompt: normalizePreview(record.prompt),
+      prompt: sanitizeOutlinePrompt(record.prompt),
       response: normalizePreview(record.response),
     })
   }

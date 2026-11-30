@@ -108,36 +108,45 @@ export function ChatOutlinePopoverContent({
         {outline.status === 'ready' ? (
           <ScrollArea scrollbars="vertical" className="dsh-chat-outline__scroll">
             <ul className="dsh-chat-outline__list">
-              {outline.items.map((item) => (
-                <li key={item.turn} className="dsh-chat-outline__entry">
-                  <button
-                    type="button"
-                    className="dsh-chat-outline__item"
-                    data-testid="dsh-chat-outline-item"
-                    data-turn={item.turn}
-                    data-turn-target={item.seq}
-                    aria-label={item.loaded || !hasMore
-                      ? t('chat.outlineJumpHint', { turn: item.turn })
-                      : t('chat.outlineJumpLoadHint', { turn: item.turn })}
-                    onClick={() => onSelectTurn(item)}
-                  >
-                    <span className="dsh-chat-outline__item-head">
-                      <span className="dsh-chat-outline__turn">
-                        {t('chat.outlineTurnLabel', { turn: item.turn })}
+              {outline.items.map((item) => {
+                const promptId = `dsh-outline-prompt-${item.turn}`
+                const responseId = `dsh-outline-response-${item.turn}`
+                const describedBy = [
+                  item.prompt ? promptId : undefined,
+                  item.response ? responseId : undefined,
+                ].filter(Boolean).join(' ')
+                return (
+                  <li key={item.turn} className="dsh-chat-outline__entry">
+                    <button
+                      type="button"
+                      className="dsh-chat-outline__item"
+                      data-testid="dsh-chat-outline-item"
+                      data-turn={item.turn}
+                      data-turn-target={item.seq}
+                      aria-label={item.loaded || !hasMore
+                        ? t('chat.outlineJumpHint', { turn: item.turn })
+                        : t('chat.outlineJumpLoadHint', { turn: item.turn })}
+                      aria-describedby={describedBy || undefined}
+                      onClick={() => onSelectTurn(item)}
+                    >
+                      <span className="dsh-chat-outline__item-head">
+                        <span className="dsh-chat-outline__turn">
+                          {t('chat.outlineTurnLabel', { turn: item.turn })}
+                        </span>
+                        {!item.loaded && hasMore ? (
+                          <span className="dsh-chat-outline__earlier">{t('chat.outlineEarlier')}</span>
+                        ) : null}
                       </span>
-                      {!item.loaded && hasMore ? (
-                        <span className="dsh-chat-outline__earlier">{t('chat.outlineEarlier')}</span>
+                      <span id={promptId} className="dsh-chat-outline__prompt">
+                        {item.prompt || t('chat.outlineNoPrompt', { turn: item.turn })}
+                      </span>
+                      {item.response ? (
+                        <span id={responseId} className="dsh-chat-outline__response">{item.response}</span>
                       ) : null}
-                    </span>
-                    <span className="dsh-chat-outline__prompt">
-                      {item.prompt || t('chat.outlineNoPrompt', { turn: item.turn })}
-                    </span>
-                    {item.response ? (
-                      <span className="dsh-chat-outline__response">{item.response}</span>
-                    ) : null}
-                  </button>
-                </li>
-              ))}
+                    </button>
+                  </li>
+                )
+              })}
             </ul>
           </ScrollArea>
         ) : (

@@ -69,6 +69,7 @@ import {
   resolveRowTurnSeqs,
   type OutlineItemView,
 } from '../model/chat-outline-stats.ts'
+import { decideOutlineJump, historyWindowFingerprint } from '../model/chat-outline-jump.ts'
 import type { ChatOutgoing } from '../model/chat-history.ts'
 import { ModelPicker, type ModelPickerState } from './chat-model-picker.tsx'
 import { useBotConversation, useBotSettings } from './bot-conversation.ts'
@@ -204,7 +205,15 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     [rawSessionStats, visibleToolCount],
   )
   const pendingJumpSeqRef = useRef<number | null>(null)
-  useEffect(() => { pendingJumpSeqRef.current = null }, [session.sessionId])
+  const jumpFailedRef = useRef(false)
+  const jumpHistoryRef = useRef('')
+  const prevLoadingOlderRef = useRef(false)
+  const [jumpEpoch, setJumpEpoch] = useState(0)
+  useEffect(() => {
+    pendingJumpSeqRef.current = null
+    jumpFailedRef.current = false
+    prevLoadingOlderRef.current = false
+  }, [session.sessionId])
   const scrollToTurnSeq = useCallback((seq: number): boolean => {
     const container = historyRef.current
     if (!container) return false
@@ -229,23 +238,47 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       pendingJumpSeqRef.current = null
       return
     }
-    if (!snapshot.hasMore) return
     pendingJumpSeqRef.current = item.seq
-    if (!snapshot.loadingOlder) void loadOlder(session)
-  }, [scrollToTurnSeq, snapshot.hasMore, snapshot.loadingOlder, session])
+    jumpFailedRef.current = false
+    jumpHistoryRef.current = historyWindowFingerprint(transcript.nodes)
+    prevLoadingOlderRef.current = snapshot.loadingOlder === true
+    setJumpEpoch((value) => value + 1)
+  }, [scrollToTurnSeq, snapshot.loadingOlder, transcript.nodes])
   useLayoutEffect(() => {
     const targetSeq = pendingJumpSeqRef.current
+    const wasLoading = prevLoadingOlderRef.current
+    const nowLoading = snapshot.loadingOlder === true
+    prevLoadingOlderRef.current = nowLoading
     if (targetSeq === null) return
-    if (scrollToTurnSeq(targetSeq)) {
+    const targetFound = scrollToTurnSeq(targetSeq)
+    if (targetFound) {
       pendingJumpSeqRef.current = null
       return
     }
-    if (snapshot.hasMore && !snapshot.loadingOlder) {
-      void loadOlder(session)
-    } else if (!snapshot.hasMore) {
+    const loadCycleEnded = wasLoading && !nowLoading
+    const currentFp = historyWindowFingerprint(transcript.nodes)
+    const phase = decideOutlineJump({
+      pendingSeq: targetSeq,
+      targetFound: false,
+      hasMore: snapshot.hasMore === true,
+      loadingOlder: nowLoading,
+      loadFailed: jumpFailedRef.current || (loadCycleEnded && snapshot.historyLoadStatus === 'error'),
+      historyUnchangedAfterLoad: loadCycleEnded && currentFp === jumpHistoryRef.current,
+    })
+    if (phase === 'fail') {
       pendingJumpSeqRef.current = null
+      jumpFailedRef.current = false
+      setNote(t('chat.outlineJumpFailed'))
+      return
     }
-  }, [rows, snapshot.hasMore, snapshot.loadingOlder, session, scrollToTurnSeq])
+    if (phase === 'load') {
+      jumpHistoryRef.current = currentFp
+      void loadOlder(session).catch(() => {
+        jumpFailedRef.current = true
+        setJumpEpoch((value) => value + 1)
+      })
+    }
+  }, [jumpEpoch, rows, transcript.nodes, snapshot.hasMore, snapshot.loadingOlder, snapshot.historyLoadStatus, session, scrollToTurnSeq])
   /* 流式更新跟随到底部；用户主动上翻阅读时松开，回到底部附近再重新跟随。
      依赖全部是记忆化数据:只有历史内容真的变化才补 scrollTop,draft 输入等
      无关重渲染不再触发;用 layout effect 在绘制前完成,避免跟随时闪一帧。

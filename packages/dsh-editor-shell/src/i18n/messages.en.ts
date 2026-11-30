@@ -1061,6 +1061,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'chat.outlineEarlier': 'Earlier',
   'chat.outlineJumpHint': 'Jump to turn {turn}',
   'chat.outlineJumpLoadHint': 'Load and jump to turn {turn}',
+  'chat.outlineJumpFailed': 'Could not load that turn. Try again later.',
   'chat.statsTitle': 'Session stats',
   'chat.statsEmpty': 'No stats yet',
   'chat.statsUnavailable': 'Stats unavailable',
