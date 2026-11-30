@@ -176,7 +176,7 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
         version: 'v1',
         offset: 0,
         eof: true,
-        data: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        data: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
         missingFonts: [],
         generation: 'gen-1',
       },
@@ -229,7 +229,7 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
         version: 'v1',
         offset: 0,
         eof: true,
-        data: new Uint8Array([1, 2, 3]),
+        data: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 1, 2, 3]),
       },
     }))
     const ctx = { remote: { officeKit: { generation: vi.fn(), render }, workspaceFiles: { readBytes } } } as never
@@ -268,7 +268,7 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
         version: 'v1',
         offset: 0,
         eof: true,
-        data: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        data: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
       },
     }))
     const ctx = { remote: { workspaceFiles: { readBytes } } } as never
