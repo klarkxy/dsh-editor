@@ -1,7 +1,15 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { EditorRemote, WorkspaceId } from '../dsh-compat.ts'
+import type { Context } from '@deepseek-ai/cordis'
+import type { FileSystemLike, ManuscriptHost } from 'dsh-manuscript/host-api'
+import { apply as applyWorkbench, dispatchEditorFiles, mapEditorFilesError } from 'dsh-editor-workbench'
+import { WORKBENCH_RPC_CHANNEL } from 'dsh-editor-workbench/contracts'
+import type { EditorRemote, SessionId, WorkspaceId } from '../dsh-compat.ts'
 import type { ShellContext } from '../client/shared.ts'
+import { provideEditorUiWorkspace } from '../client/ui-workspace.ts'
 import {
   archiveSessionId,
   buildArchiveUploadUrl,
@@ -20,6 +28,10 @@ import {
   uploadDeepseekChatArchive,
   type ChatImportProgress,
 } from './chat-import.ts'
+
+function retainStub(sessionId: string, ready: Promise<{ session: { sessionId: string } }>, release: () => void) {
+  return { sessionId, binding: { session: { sessionId } }, ready, release }
+}
 
 describe('DeepSeek chat import model helpers', () => {
   afterEach(() => {
@@ -147,15 +159,184 @@ describe('DeepSeek chat import model helpers', () => {
     expect(index.map((row: { id: string }) => row.id)).toEqual(['passwd', 'passwd-2'])
   })
 
-  it('attaches an imported session as the current companion before opening it', async () => {
-    const call = vi.fn(async () => ({ ok: true as const, value: {} }))
-    const openSession = vi.fn(async () => {})
-    await openImportedChatSession({
+  it('loads an imported session before attaching it as the current companion', async () => {
+    const order: string[] = []
+    let resolveReady!: (value: { session: { sessionId: string } }) => void
+    const ready = new Promise<{ session: { sessionId: string } }>((resolve) => { resolveReady = resolve })
+    const release = vi.fn(() => { order.push('release') })
+    const retain = vi.fn((sessionId: string) => {
+      order.push('retain')
+      return retainStub(sessionId, ready, release)
+    })
+    const call = vi.fn(async () => {
+      order.push('attach')
+      return { ok: true as const, value: {} }
+    })
+    const openSession = vi.fn(async () => { order.push('open') })
+    const opening = openImportedChatSession({
+      sessions: { retain },
       connection: { rpc: { call } },
       uiWorkspace: { openSession },
     } as never, 'imported-1')
+    expect(retain).toHaveBeenCalledWith('imported-1', expect.objectContaining({ source: 'workspaceOperation' }))
+    expect(call).not.toHaveBeenCalled()
+    expect(openSession).not.toHaveBeenCalled()
+    resolveReady({ session: { sessionId: 'imported-1' } })
+    await opening
+    expect(order).toEqual(['retain', 'attach', 'open', 'release'])
     expect(call).toHaveBeenCalledWith(expect.any(String), 'bot.attach', { sessionId: 'imported-1', reason: 'first' })
     expect(openSession).toHaveBeenCalledWith('imported-1')
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('releases the temporary session hold when companion attach fails', async () => {
+    const release = vi.fn()
+    const retain = vi.fn((sessionId: string) => retainStub(
+      sessionId,
+      Promise.resolve({ session: { sessionId } }),
+      release,
+    ))
+    const openSession = vi.fn(async () => {})
+    await expect(openImportedChatSession({
+      sessions: { retain },
+      connection: {
+        rpc: {
+          call: vi.fn(async () => ({
+            ok: false as const,
+            error: { code: 'session-not-found', message: 'session is not live', details: {} },
+          })),
+        },
+      },
+      uiWorkspace: { openSession },
+    } as never, 'imported-1')).rejects.toThrow()
+    expect(openSession).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('opens a cold imported session so the visible chat and persisted companion both point at it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-chat-import-open-'))
+    const live = new Map<string, { id: string; header: { cwd: string }; refs: number }>()
+    live.set('old-1', { id: 'old-1', header: { cwd: root }, refs: 1 })
+    const retain = vi.fn((sessionId: string) => {
+      let released = false
+      let loaded = false
+      const ready = Promise.resolve().then(() => {
+        if (released) throw new Error('aborted')
+        const existing = live.get(sessionId)
+        if (existing) existing.refs += 1
+        else live.set(sessionId, { id: sessionId, header: { cwd: root }, refs: 1 })
+        loaded = true
+        return { session: { sessionId } }
+      })
+      return {
+        sessionId,
+        binding: { session: { sessionId } },
+        ready,
+        release() {
+          if (released) return
+          released = true
+          if (!loaded) return
+          const held = live.get(sessionId)
+          if (!held) return
+          held.refs -= 1
+          if (held.refs <= 0) live.delete(sessionId)
+        },
+      }
+    })
+    const fs: FileSystemLike = {
+      async resolve(path, options) {
+        const targetKey = path === '.' ? (options?.cwd ?? root) : `${options?.cwd ?? root}/${path}`
+        return { targetKey, displayPath: targetKey }
+      },
+      contains(parent, child) {
+        return child.targetKey === parent.targetKey || child.targetKey.startsWith(`${parent.targetKey}/`)
+      },
+      async stat(target) {
+        return target.targetKey === root ? { type: 'directory', version: 'root' } : undefined
+      },
+      async lstat() { return undefined },
+      async readText() { throw new Error('not used') },
+      async listDir() { return [] },
+      async writeText() { throw new Error('not used') },
+    }
+    const host = {
+      sessions: {
+        get: (sessionId: string) => {
+          const held = live.get(sessionId)
+          return held ? { id: held.id, header: held.header, requestHeader: () => undefined } : undefined
+        },
+      },
+      workspaceRegistry: {
+        resolveByPath: async (path: string) => path === root
+          ? { path: root, sessionIds: ['old-1', 'imported-1'] }
+          : undefined,
+      },
+      sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' as const, workspaceRoot: root, sessionId: 'imported-1' }) },
+      fs,
+      sessionQuery: { readSession: async () => ({ events: [] }) },
+      connection: { rpc: { call: vi.fn(), handle: vi.fn() }, requestRejection: () => undefined },
+      webServer: { register: vi.fn(() => vi.fn()) },
+    } as unknown as ManuscriptHost & { sessionQuery: { readSession(): Promise<{ events: unknown[] }> } }
+    applyWorkbench({
+      ...host,
+      provide: vi.fn(),
+      effect: (setup: () => unknown) => setup(),
+    } as unknown as Context)
+
+    const call = async (channel: string, endpoint: string, payload: unknown) => {
+      expect(channel).toBe(WORKBENCH_RPC_CHANNEL)
+      try {
+        return { ok: true as const, value: await dispatchEditorFiles(host as unknown as Context, endpoint, payload, new AbortController().signal) }
+      } catch (error) {
+        return mapEditorFilesError(error)
+      }
+    }
+    const cold = await call(WORKBENCH_RPC_CHANNEL, 'bot.attach', { sessionId: 'imported-1', reason: 'first' })
+    expect(cold).toMatchObject({ ok: false, error: { code: 'session-not-found' } })
+
+    const provide = vi.fn()
+    let cleanup: (() => void) | undefined
+    const ctx = {
+      provide,
+      effect: vi.fn((setup: () => () => void) => { cleanup = setup(); return cleanup }),
+      connection: { rpc: { call } },
+      sessions: {
+        retain,
+        create: vi.fn(),
+        list: { getSnapshot: () => ({ ids: ['old-1'], byId: { 'old-1': { id: 'old-1', cwd: root } } }) },
+      },
+      workspaces: {
+        archiveSession: vi.fn(async () => undefined),
+        list: {
+          getSnapshot: () => ({
+            items: [{ workspaceId: 'ws-1', path: root, title: '作品', sessionIds: ['old-1', 'imported-1'], createdAt: '', updatedAt: '' }],
+            archivedSessionIds: [],
+          }),
+        },
+      },
+      remote: { directoryPicker: { pick: vi.fn() }, session: { selectModel: vi.fn() } },
+    } as unknown as ShellContext
+    try {
+      provideEditorUiWorkspace(ctx)
+      const uiWorkspace = provide.mock.calls[0]?.[1] as {
+        openSession(id: SessionId): Promise<void>
+        current: { getSnapshot(): { sessionId: string } | undefined }
+      }
+      ctx.uiWorkspace = uiWorkspace
+      await uiWorkspace.openSession('old-1' as SessionId)
+      expect(uiWorkspace.current.getSnapshot()?.sessionId).toBe('old-1')
+
+      await openImportedChatSession(ctx, 'imported-1' as SessionId)
+      expect(uiWorkspace.current.getSnapshot()?.sessionId).toBe('imported-1')
+      const persisted = JSON.parse(await readFile(join(root, '.dsh-editor/bot.json'), 'utf8')) as { current?: string }
+      expect(persisted.current).toBe('imported-1')
+      expect(retain).toHaveBeenCalledWith('imported-1', expect.objectContaining({ source: 'workspaceOperation' }))
+      expect(retain).toHaveBeenCalledWith('imported-1', expect.objectContaining({ source: 'mainView' }))
+      expect(live.get('imported-1')?.refs).toBeGreaterThan(0)
+    } finally {
+      cleanup?.()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('collects streamed NDJSON progress and final outcome cleanly', () => {

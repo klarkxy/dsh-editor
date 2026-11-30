@@ -639,24 +639,32 @@ export async function importDeepseekChatArchive(
 }
 
 /**
- * Make an imported conversation the work's current companion segment, then
- * switch the visible chat to it. Does not confirm unsaved drafts; the Shell
- * wraps this with `canLeaveAssistantDraft`.
+ * Load an imported conversation into the live session table, make it the
+ * work's current companion segment, then switch the visible chat to it.
+ * Does not confirm unsaved drafts; the Shell wraps this with
+ * `canLeaveAssistantDraft`.
  */
 export async function openImportedChatSession(
   ctx: Partial<ShellContext>,
   sessionId: SessionId,
 ): Promise<void> {
-  const rpc = ctx.connection?.rpc
-  if (rpc) {
-    const attached = await safeRpcCall(() => rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.attach', {
-      sessionId,
-      reason: 'first',
-    }))
-    if (!attached.ok) throw new Error(errorMessage(attached))
-  }
+  if (!ctx.sessions?.retain) throw new Error('session switcher is unavailable')
   if (!ctx.uiWorkspace?.openSession) throw new Error('session switcher is unavailable')
-  await ctx.uiWorkspace.openSession(sessionId)
+  const held = ctx.sessions.retain(sessionId, { source: 'workspaceOperation' })
+  try {
+    await held.ready
+    const rpc = ctx.connection?.rpc
+    if (rpc) {
+      const attached = await safeRpcCall(() => rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.attach', {
+        sessionId,
+        reason: 'first',
+      }))
+      if (!attached.ok) throw new Error(errorMessage(attached))
+    }
+    await ctx.uiWorkspace.openSession(sessionId)
+  } finally {
+    held.release()
+  }
 }
 
 /** Map a structured import failure code to a localized message. */
