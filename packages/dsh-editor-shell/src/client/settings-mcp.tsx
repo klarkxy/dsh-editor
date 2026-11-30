@@ -713,7 +713,17 @@ export function SettingsMcpSection(props: { ctx: ShellContext }): ReactNode {
   }
 
   const handleReloadForm = () => {
-    if (formState.mode !== 'edit' || !formState.row) return
+    const latestRevision = snapshot.namespace?.revision
+    if (formState.mode === 'create') {
+      setFormError(null)
+      setFormConflict(false)
+      setFormState((current) => ({
+        ...current,
+        expectedRevision: latestRevision,
+      }))
+      return
+    }
+    if (!formState.row) return
     const latest = snapshot.rows.find((row) => row.name === formState.row!.name)
     if (!latest?.config) {
       setFormError(t('mcp.loadFailed'))
@@ -726,7 +736,7 @@ export function SettingsMcpSection(props: { ctx: ShellContext }): ReactNode {
       mode: 'edit',
       initialDraft: draftFromServerRow(latest),
       row: latest,
-      expectedRevision: snapshot.namespace?.revision,
+      expectedRevision: latestRevision,
     })
   }
 
@@ -737,8 +747,15 @@ export function SettingsMcpSection(props: { ctx: ShellContext }): ReactNode {
     try {
       const result = await store.saveServer(name, entry, formState.expectedRevision)
       if (!result.ok) {
-        setFormConflict(isSettingsConflictCode(result.error?.code))
+        const conflict = isSettingsConflictCode(result.error?.code)
+        setFormConflict(conflict)
         setFormError(failureMessage(result))
+        if (conflict && formState.mode === 'create') {
+          setFormState((current) => ({
+            ...current,
+            expectedRevision: store.getSnapshot().namespace?.revision,
+          }))
+        }
         return
       }
       setFormState((current) => ({ ...current, open: false }))
@@ -844,7 +861,7 @@ export function SettingsMcpSection(props: { ctx: ShellContext }): ReactNode {
         existingRow={formState.row}
         saving={formSaving}
         serverError={formError}
-        onReload={formConflict && formState.mode === 'edit' ? handleReloadForm : undefined}
+        onReload={formConflict ? handleReloadForm : undefined}
         onOpenChange={(open) => setFormState((current) => ({ ...current, open }))}
         onSubmit={(name, entry) => void handleSave(name, entry)}
       />

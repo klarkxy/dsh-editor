@@ -305,6 +305,20 @@ describe('MCP settings UI', () => {
     }))
     expect(conflictHtml).toContain('dsh-mcp-form-reload')
     expect(conflictHtml).toContain(t('mcp.reloadConfig'))
+
+    const createConflictHtml = render(createElement(McpServerFormDialog, {
+      open: true,
+      mode: 'create',
+      initialDraft: emptyMcpFormDraft(),
+      existingNames: new Set(),
+      saving: false,
+      serverError: t('mcp.conflict'),
+      onReload() {},
+      onOpenChange() {},
+      onSubmit: vi.fn(),
+    }))
+    expect(createConflictHtml).toContain('dsh-mcp-form-reload')
+    expect(createConflictHtml).toContain(t('mcp.reloadConfig'))
   })
 
   it('masks tokens in the server list while the edit form keeps the real URL', () => {
