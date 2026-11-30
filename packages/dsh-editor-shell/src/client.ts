@@ -2,6 +2,7 @@ import { provideOfficialLayout } from './client/official-layout.ts'
 import { provideOfficialSurfaces } from './client/official-surfaces.tsx'
 import { requestPluginNavSection } from './model/plugin-navigation.ts'
 import type { Context } from '@deepseek-ai/cordis'
+import { bindDeepseekChatImportRemote, mountDeepseekChatImportRemote } from './client/chat-import-remote.ts'
 import type { SettingsScope } from './dsh-compat.ts'
 import type { ReactNode } from 'react'
 import { registerRoot } from './root-registration.ts'
@@ -22,7 +23,7 @@ import { COMMANDS_SERVICE, MESSAGE_CARDS_SERVICE, createCommandRegistry, createM
 export const name = 'dsh-editor-shell-client'
 export const inject = [
   'slots', 'sessions', 'workspaces', 'connection', 'configForms', 'settingsSchema', 'remote',
-  'remote.session', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account',
+  'remote.session', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account', 'remote.workspaceFiles', 'remote.officeKit', 'remote.mcpManager',
   'uiSession', 'locale', 'theme', 'shortcuts',
 ] as const
 
@@ -90,6 +91,8 @@ export { Tree } from './app/files/tree.tsx'
 export { DeepSeekWhaleMark, PaperStage, useObservable } from './client/components.tsx'
 export { currentSession } from './model/components.ts'
 
+export { bindDeepseekChatImportRemote, mountDeepseekChatImportRemote }
+
 type SettingsSlot = { get<T>(entryId: string): SettingsScope<T> }
 
 export function apply(ctx: Context): void {
@@ -126,6 +129,8 @@ export function apply(ctx: Context): void {
     const messageCards = createMessageCardRegistry()
     ctx.provide(COMMANDS_SERVICE, commands)
     ctx.provide(MESSAGE_CARDS_SERVICE, messageCards)
+    mountDeepseekChatImportRemote(ctx, client.remote)
+    bindDeepseekChatImportRemote(ctx)
     ctx.inject(['sidebarRight'], (previewCtx) => registerShellRoot(previewCtx as ShellContext, {
       writingScope,
       migrateWriting: migrateWritingPreferences,

@@ -44,7 +44,7 @@ export function object(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-const WRITING_EFFORTS = new Set(['off', 'low', 'medium', 'high', 'xhigh', 'max'])
+const WRITING_EFFORTS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 /** Host `off` and public `none` are the same none-thinking slot. */
 export function normalizeWritingEffort(value: unknown): string | undefined {

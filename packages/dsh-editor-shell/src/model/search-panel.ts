@@ -156,6 +156,17 @@ export function replaceBlockedByDirty(input: { activePath: string; activeDirty: 
   return input.activeDirty && Boolean(input.activePath) && input.paths.includes(input.activePath)
 }
 
+/** Tree may highlight an open reference preview; search/replace always keys off the manuscript. */
+export function filesRailDocumentPaths(input: {
+  manuscriptPath: string
+  previewPath: string | null
+}): { treeActivePath: string; searchActivePath: string } {
+  return {
+    treeActivePath: input.previewPath ?? input.manuscriptPath,
+    searchActivePath: input.manuscriptPath,
+  }
+}
+
 /** Results and confirmation belong to one exact search context, including the active folder. */
 export function searchIdentity(input: { sessionId: string; revision: number; query: string; scope: SearchScope; activePath: string }): string {
   return JSON.stringify([input.sessionId, input.revision, input.query, input.scope,

@@ -8,11 +8,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
   type KeyboardEvent,
 } from 'react';
 import {
   chatRows,
+  loadOlder,
   partialView,
   send,
   stop,
@@ -59,6 +61,22 @@ import { botSegmentMarkerTime, recapForSegment } from '../model/bot-conversation
 import { PartnerEmptyState, PartnerSetupState } from '../app/assistant/partner-empty.tsx'
 import { useAuxRailActionsHost } from '../app/shell/aux-rail.tsx'
 import { ChatHistory } from './chat-history.tsx'
+import { ChatOutlineTrigger, projectionSource } from './chat-outline.tsx'
+import {
+  countVisibleToolRows,
+  earliestLoadedSeq,
+  formatOutlineState,
+  formatStatsState,
+  parseTurnOutline,
+  resolveRowTurnSeqs,
+  type OutlineItemView,
+} from '../model/chat-outline-stats.ts'
+import { decideOutlineJump, historyWindowFingerprint } from '../model/chat-outline-jump.ts'
+import {
+  getDeepseekChatImportRemote,
+  subscribeDeepseekChatImportRemote,
+} from './chat-import-remote.ts'
+import { openImportedChatSession } from '../model/chat-import.ts'
 import type { ChatOutgoing } from '../model/chat-history.ts'
 import { ModelPicker, type ModelPickerState } from './chat-model-picker.tsx'
 import { useBotConversation, useBotSettings } from './bot-conversation.ts'
@@ -102,8 +120,14 @@ export async function settleConversationStop(input: {
 }
 
 
-export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
+export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed, onOpenImportedSession }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void; onOpenImportedSession?(sessionId: SessionId): void | boolean | Promise<void | boolean> }) {
   const locale = useLocale()
+  const importRemote = useSyncExternalStore(
+    subscribeDeepseekChatImportRemote,
+    getDeepseekChatImportRemote,
+    getDeepseekChatImportRemote,
+  )
+  const openImportedSession = onOpenImportedSession ?? ((id: SessionId) => openImportedChatSession(ctx, id))
   /* 搭档页头并入辅助栏页签行右端动作位；非栏内挂载（overlay/隐藏）退回内联页头。 */
   const actionsHost = useAuxRailActionsHost()
   const messageCards = (ctx as ShellContext & { [MESSAGE_CARDS_SERVICE]?: ShellMessageCardRegistry })[MESSAGE_CARDS_SERVICE]
@@ -185,6 +209,119 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const rows = useMemo(() => chatRows(transcript), [transcript.nodes, locale])
   const historyBlocks = useMemo(() => clusterChatRows(rows, messageCards), [rows, messageCards, messageCardTick])
   const visibleCalls = useMemo(() => visibleRunningCalls(transcript.runningCalls ?? []), [transcript.runningCalls])
+  const turnOutlineSource = useMemo(() => projectionSource(session, 'turnOutline'), [session])
+  const sessionStatsSource = useMemo(() => projectionSource(session, 'sessionStats'), [session])
+  const rawTurnOutline = useObservable(turnOutlineSource)
+  const rawSessionStats = useObservable(sessionStatsSource)
+  const parsedTurnOutline = useMemo(() => parseTurnOutline(rawTurnOutline), [rawTurnOutline])
+  const turnSeqByRowId = useMemo(
+    () => resolveRowTurnSeqs(rows, parsedTurnOutline, {
+      earliestSeq: earliestLoadedSeq(transcript.nodes),
+      hasMore: snapshot.hasMore === true,
+    }),
+    [rows, parsedTurnOutline, transcript.nodes, snapshot.hasMore],
+  )
+  const loadedTurnSeqs = useMemo(() => new Set(turnSeqByRowId.values()), [turnSeqByRowId])
+  const outlineState = useMemo(
+    () => formatOutlineState(rawTurnOutline, loadedTurnSeqs),
+    [rawTurnOutline, loadedTurnSeqs],
+  )
+  const visibleToolCount = useMemo(() => countVisibleToolRows(rows), [rows])
+  const statsState = useMemo(
+    () => formatStatsState(rawSessionStats, visibleToolCount),
+    [rawSessionStats, visibleToolCount],
+  )
+  const pendingJumpSeqRef = useRef<number | null>(null)
+  const jumpFailedRef = useRef(false)
+  const jumpHistoryRef = useRef('')
+  const prevLoadingOlderRef = useRef(false)
+  const jumpSessionIdRef = useRef(session.sessionId)
+  const awaitingHistoryRef = useRef(false)
+  const [jumpEpoch, setJumpEpoch] = useState(0)
+  const scrollToTurnSeq = useCallback((seq: number): boolean => {
+    const container = historyRef.current
+    if (!container) return false
+    const target = container.querySelector<HTMLElement>(`[data-turn-seq="${seq}"]`)
+    if (!target) return false
+    bottomPinnedRef.current = false
+    const reducedMotion = typeof globalThis.matchMedia === 'function'
+      && globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const behavior: ScrollBehavior = reducedMotion ? 'auto' : 'smooth'
+    if (typeof container.scrollTo === 'function'
+      && typeof target.getBoundingClientRect === 'function'
+      && typeof container.getBoundingClientRect === 'function') {
+      const top = target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+      container.scrollTo({ top: Math.max(0, top), behavior })
+    } else if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior, block: 'start' })
+    }
+    return true
+  }, [])
+  const handleSelectOutlineTurn = useCallback((item: OutlineItemView) => {
+    if (scrollToTurnSeq(item.seq)) {
+      pendingJumpSeqRef.current = null
+      return
+    }
+    pendingJumpSeqRef.current = item.seq
+    jumpFailedRef.current = false
+    jumpHistoryRef.current = historyWindowFingerprint(transcript.nodes)
+    prevLoadingOlderRef.current = snapshot.loadingOlder === true
+    setJumpEpoch((value) => value + 1)
+  }, [scrollToTurnSeq, snapshot.loadingOlder, transcript.nodes])
+  useLayoutEffect(() => {
+    if (jumpSessionIdRef.current !== session.sessionId) {
+      jumpSessionIdRef.current = session.sessionId
+      pendingJumpSeqRef.current = null
+      jumpFailedRef.current = false
+      prevLoadingOlderRef.current = snapshot.loadingOlder === true
+      awaitingHistoryRef.current = false
+    }
+    const targetSeq = pendingJumpSeqRef.current
+    const wasLoading = prevLoadingOlderRef.current
+    const nowLoading = snapshot.loadingOlder === true
+    prevLoadingOlderRef.current = nowLoading
+    if (targetSeq === null) return
+    const targetFound = scrollToTurnSeq(targetSeq)
+    if (targetFound) {
+      pendingJumpSeqRef.current = null
+      awaitingHistoryRef.current = false
+      return
+    }
+    const loadCycleEnded = wasLoading && !nowLoading
+    const currentFp = historyWindowFingerprint(transcript.nodes)
+    const loadFailed = jumpFailedRef.current || (loadCycleEnded && snapshot.historyLoadStatus === 'error')
+    let historyUnchangedAfterLoad = false
+    if (awaitingHistoryRef.current) {
+      awaitingHistoryRef.current = false
+      historyUnchangedAfterLoad = !nowLoading && currentFp === jumpHistoryRef.current
+    } else if (loadCycleEnded && currentFp === jumpHistoryRef.current && !loadFailed) {
+      awaitingHistoryRef.current = true
+      queueMicrotask(() => setJumpEpoch((value) => value + 1))
+      return
+    }
+    const phase = decideOutlineJump({
+      pendingSeq: targetSeq,
+      targetFound: false,
+      hasMore: snapshot.hasMore === true,
+      loadingOlder: nowLoading,
+      loadFailed,
+      historyUnchangedAfterLoad,
+    })
+    if (phase === 'fail') {
+      pendingJumpSeqRef.current = null
+      jumpFailedRef.current = false
+      awaitingHistoryRef.current = false
+      setNote(t('chat.outlineJumpFailed'))
+      return
+    }
+    if (phase === 'load') {
+      jumpHistoryRef.current = currentFp
+      void loadOlder(session).catch(() => {
+        jumpFailedRef.current = true
+        setJumpEpoch((value) => value + 1)
+      })
+    }
+  }, [jumpEpoch, rows, transcript.nodes, snapshot.hasMore, snapshot.loadingOlder, snapshot.historyLoadStatus, session, scrollToTurnSeq])
   /* 流式更新跟随到底部；用户主动上翻阅读时松开，回到底部附近再重新跟随。
      依赖全部是记忆化数据:只有历史内容真的变化才补 scrollTop,draft 输入等
      无关重渲染不再触发;用 layout effect 在绘制前完成,避免跟随时闪一帧。
@@ -489,11 +626,20 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   </>
   const suggestionKind = partnerSuggestionKind(activePath)
   const partnerHeader = <PartnerHeader
-    trailing={overlay && onHide ? <UiIconButton
-      label={t('chat.closeAssistant')}
-      onClick={onHide}>
-      <CrossIcon size="sm" />
-    </UiIconButton> : null} />
+    trailing={<>
+      <ChatOutlineTrigger
+        key={session.sessionId}
+        locale={locale}
+        outline={outlineState}
+        stats={statsState}
+        hasMore={snapshot.hasMore}
+        onSelectTurn={handleSelectOutlineTurn} />
+      {overlay && onHide ? <UiIconButton
+        label={t('chat.closeAssistant')}
+        onClick={onHide}>
+        <CrossIcon size="sm" />
+      </UiIconButton> : null}
+    </>} />
   return (
     <aside
       ref={chatRef}
@@ -514,6 +660,11 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         partial={partial} hasPartial={Boolean(transcript.partial)} visibleCalls={visibleCalls}
         queuedSubmissions={queuedSubmissions} pendingItems={pendingItems} outgoing={outgoing}
         outgoingIsCanonical={outgoingIsCanonical} hasTurnError={hasTurnError}
+        turnSeqByRowId={turnSeqByRowId}
+        workspaceId={workspaceId}
+        workspaceTitle={workspace?.title}
+        importRemote={importRemote}
+        onOpenImportedSession={openImportedSession}
         empty={showEmptyHistory
           ? (modelBlocked
             ? <PartnerSetupState

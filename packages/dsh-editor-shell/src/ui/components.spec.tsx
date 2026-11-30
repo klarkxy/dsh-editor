@@ -12,6 +12,7 @@ import {
   DataList,
   Dialog,
   Disclosure,
+  Drawer,
   EmptyState,
   Field,
   Flex,
@@ -368,6 +369,15 @@ describe('overlay components', () => {
     }))
     expect(out).toContain('pop-body')
     expect(out).toContain('dsh-popover')
+  })
+
+  it('Drawer exposes a nested portal root inside its stacking scope', () => {
+    const out = html(createElement(Drawer, {
+      open: true, onOpenChange() {}, title: '搭档', closeLabel: '关闭',
+    }, 'body'))
+    expect(out).toContain('data-dsh-portal-scope')
+    expect(out).toContain('dsh-drawer__portal')
+    expect(out).toContain('data-dsh-portal-root')
   })
 })
 

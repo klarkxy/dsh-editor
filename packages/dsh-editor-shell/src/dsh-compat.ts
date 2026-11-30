@@ -67,6 +67,29 @@ export type SessionFace = ObservableSource<SessionLifecycle> & {
   command(line: string): Promise<RpcResult<{ matched: boolean }>>
 }
 
+/** Upstream `@deepseek-ai/dsh-session-turn-outline` projection item (`turnOutline`). */
+export type TurnOutlineEntry = {
+  readonly turn: number
+  readonly seq: number
+  readonly prompt: string
+  readonly response: string
+}
+
+/** Upstream `turnOutline` projection wire value. */
+export type TurnOutlineProjection = readonly TurnOutlineEntry[]
+
+/** Upstream `@deepseek-ai/dsh-session-stats` projection (`sessionStats`). */
+export type SessionStatsProjection = {
+  readonly turns: number
+  readonly steps: number
+  readonly llmMs: number
+  readonly toolMs: number
+  readonly ttftMs: number
+  readonly ttftSteps: number
+  readonly decodeMs: number
+  readonly decodeTokens: number
+}
+
 export type AssistantBlock = {
   kind?: string
   type?: string
@@ -141,17 +164,47 @@ export type SettingsNamespaceView = {
   revision: number
   schema?: unknown
 }
+export type LlmNativeAuth = {
+  env: string[]
+  oauth: boolean
+}
+export type LlmProviderInfo = {
+  id: string
+  provider?: string
+  name?: string
+  displayName?: string
+  active?: boolean
+  declared?: boolean
+  defaultBaseURL?: string
+  baseURLEnv?: string
+  nativeAuth?: LlmNativeAuth
+  error?: string
+  [key: string]: unknown
+}
 export type ConfigurableProviderView = {
   id?: string
   provider?: string
   name?: string
   displayName?: string
+  active?: boolean
+  declared?: boolean
+  defaultBaseURL?: string
+  baseURLEnv?: string
+  nativeAuth?: LlmNativeAuth
+  error?: string
   settingsNs: string
   settingsPath: string[]
   [key: string]: unknown
 }
-export type CredentialView = { configured: boolean; source?: string; writable?: boolean }
-export type DiscoveredModelView = { id: string; name?: string; [key: string]: unknown }
+export type CredentialView = { configured: boolean; source?: string; writable?: boolean; masked?: string }
+export type DiscoveredModelView = {
+  id: string
+  name?: string
+  contextWindow?: number
+  maxTokens?: number
+  inputModalities?: unknown
+  [key: string]: unknown
+}
 
 /* dsh-api-account-controller (0.2.1) remote `account` namespace. Optional on
    the shell's remote proxy: hosts without the account controller leave it
@@ -195,6 +248,84 @@ export type AccountProfileView = {
 
 /** `AccountDetails['profile']`: profile and balance failures resolve independently. */
 export type AccountProfileResult = { status: 'ready'; value: AccountProfileView } | { status: 'failed' }
+
+/** Provider lifetime token returned by `@deepseek-ai/dsh-office-kit`. */
+export type OfficeKitGeneration = string
+
+/** Foreground preview vs speculative background conversion priority. */
+export type OfficeKitPriority = 'foreground' | 'background'
+
+/** Complete workspace byte slice returned by `workspaceFiles.readBytes`. */
+export type WorkspaceFileBytes = {
+  readonly absolutePath: string
+  readonly version: string
+  readonly bytes?: number
+  readonly offset: number
+  readonly data: Uint8Array
+  readonly eof: boolean
+}
+
+/** PDF bytes converted from an Office document via `remote.officeKit.render`. */
+export type RenderedDocumentBytes = WorkspaceFileBytes & {
+  readonly missingFonts: readonly string[]
+  readonly generation: OfficeKitGeneration
+}
+
+/* @deepseek-ai/dsh-mcp-manager (0.2.2-rc.5) remote `mcpManager` namespace. */
+export type McpCloseResult = {
+  closeConfirmed: boolean
+  cleanupError?: string
+}
+
+export type McpConnectionStatus =
+  | { state: 'closed'; result: McpCloseResult }
+  | { state: 'waiting-credentials'; lastError: string }
+  | { state: 'connecting'; attempt: number }
+  | { state: 'connected'; toolCount: number; connectedAt: number }
+  | {
+    state: 'reconnecting'
+    attempt: number
+    maxAttempts: number
+    nextRetryAtMs: number
+    lastError: string
+  }
+  | {
+    state: 'failed'
+    reason: 'gave-up' | 'reconnect-disabled' | 'unclosed-generation'
+    lastError?: string
+  }
+
+export type McpManagedServerStatus =
+  | McpConnectionStatus
+  | { state: 'disabled' }
+  | { state: 'failed'; reason: 'load'; lastError: string }
+  | { state: 'failed'; reason: 'cleanup'; result: McpCloseResult }
+
+export type McpManagedServerView = {
+  name: string
+  configured: boolean
+  status: McpManagedServerStatus
+}
+
+export type McpProbeStage = 'connect' | 'list'
+
+export type McpProbeSuccess = {
+  ok: true
+  serverInfo?: { name: string; version: string }
+  toolNames: string[]
+  truncated: boolean
+  durationMs: number
+}
+
+export type McpProbeFailure = {
+  ok: false
+  stage: McpProbeStage
+  message: string
+  durationMs: number
+}
+
+export type McpProbeResult = (McpProbeSuccess | McpProbeFailure) & McpCloseResult
+
 
 export type SettingsScopeSnapshot<T> = {
   status: 'loading' | 'ready' | 'unavailable'
@@ -243,6 +374,7 @@ export type EditorRemote = {
     unset(ref: string): Promise<RpcResult<void>>
   }
   llm: {
+    listProviders?(): Promise<RpcResult<LlmProviderInfo[]>>
     listConfigurableProviders(): Promise<RpcResult<ConfigurableProviderView[]>>
     discoverModels(settingsNs: string, request: unknown, signal?: AbortSignal): Promise<RpcResult<DiscoveredModelView[]>>
   }
@@ -275,13 +407,83 @@ export type EditorRemote = {
     /** Streams `{type, state}` events: the full state once, then every change; ends/errors on carrier loss. */
     watch(signal?: AbortSignal): AsyncIterable<AccountUpdate> & { dispose(): void }
   }
+  /* Optional DSH 0.2.2-rc.5 workspaceFiles byte-read namespace for binary reference previews (e.g. PDF). */
+  workspaceFiles?: {
+    readBytes(
+      workspaceFileScopeId: SessionId,
+      path: string,
+      options: { readonly range?: { readonly offset?: number; readonly length?: number }; readonly baseFile?: string },
+      signal?: AbortSignal,
+    ): Promise<RpcResult<WorkspaceFileBytes>>
+  }
+  /* Optional DSH 0.2.2-rc.5 LibreOffice Kit conversion namespace for Office reference previews. */
+  officeKit?: {
+    generation(signal?: AbortSignal): Promise<RpcResult<OfficeKitGeneration>>
+    render(
+      workspaceFileScopeId: SessionId,
+      path: string,
+      priority: OfficeKitPriority,
+      signal?: AbortSignal,
+    ): Promise<RpcResult<RenderedDocumentBytes>>
+  }
+  /* MCP server manager controller namespace; absent when the host composition
+     does not load `@deepseek-ai/dsh-mcp-manager`. */
+  mcpManager?: {
+    /** Streams the complete server list on open and after each status or entry change. */
+    watch(signal?: AbortSignal): AsyncIterable<McpManagedServerView[]> & { dispose(): void }
+    probe(name: string, signal?: AbortSignal): Promise<RpcResult<McpProbeResult>>
+    restart(name: string): Promise<RpcResult<void>>
+  }
+  /* DeepSeek chat export importer limits; absent when the host does not load it. */
+  deepseekChatImport?: {
+    limits(signal?: AbortSignal): Promise<RpcResult<DeepseekChatImportLimits>>
+  }
 }
+
+export type DeepseekChatImportFailureReason =
+  | 'too-large'
+  | 'unreadable-archive'
+  | 'missing-manifest'
+  | 'missing-index'
+  | 'unsupported-version'
+  | 'no-conversations'
+  | 'workspace-not-found'
+  | 'busy'
+
+export type DeepseekChatImportSkip = {
+  conversationId: string
+  title: string | null
+  reason: string
+}
+
+export type DeepseekChatImportResult = {
+  workspaceId: string
+  workspacePath: string
+  sessionIds: string[]
+  conversationCount: number
+  omittedByLimit: number
+  skipped: DeepseekChatImportSkip[]
+}
+
+export type DeepseekChatImportLimits = {
+  maxUploadBytes: number
+  maxArchiveBytes?: number
+}
+
+export type DeepseekChatImportResponse =
+  | { ok: true; value: DeepseekChatImportResult }
+  | { ok: false; error: { reason: DeepseekChatImportFailureReason; message: string } }
+
+export type DeepseekChatImportLine =
+  | { type: 'progress'; done: number; total: number }
+  | { type: 'outcome'; outcome: DeepseekChatImportResponse }
 
 export type EditorSessions = {
   list: ObservableSource<SessionListState>
   create(opts?: { workspaceId?: WorkspaceId; cwd?: string }): Promise<SessionId>
   retain(id: SessionId, options: { source: 'workspaceOperation' | 'mainView'; signal?: AbortSignal }): EditorSessionReference
   binding(id: SessionId): { session: SessionFace } | undefined
+  refresh?(): Promise<void>
 }
 
 export type EditorSessionReference = {

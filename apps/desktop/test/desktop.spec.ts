@@ -11,7 +11,7 @@ import { isAllowedNavigation, parseDshWebUrl } from '../src/dsh-url.js';
 import { clipboardWritePayload, isTrustedClipboardSender, readTrustedClipboardText, writeTrustedClipboardText } from '../src/clipboard.js';
 import { PROFILE_DEPLOY_ALGORITHM, PROFILE_MARKER, deployProfile } from '../src/profile.js';
 import { sanitizeHostLockedPluginOverrides } from '../src/user-plugins.js';
-import { installNavigationPolicy, isAllowedExternalUrl } from '../src/navigation.js';
+import { APP_CONTENT_SECURITY_POLICY, installNavigationPolicy, isAllowedExternalUrl } from '../src/navigation.js';
 import { DshSupervisor } from '../src/supervisor.js';
 import { hasPackagedRuntimeCache, materializePackagedRuntime, readProfileDeployIdentity, runtimeFromResources, shouldMaterializePackagedRuntime, treeDigest } from '../src/runtime-cache.js';
 import { claimPrimaryInstance, createDesktopLifecycle, exportFileFilter, type DesktopLifecycleDeps, type EditorInput, type EditorWindow } from '../src/window-lifecycle.js';
@@ -490,6 +490,32 @@ describe('BrowserWindow policy', () => {
     preventDefault.mockClear()
     navigate?.({ preventDefault }, 'http://127.0.0.1:43112/settings')
     expect(preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('allows blob preview frames without opening http(s) or wildcard frames', () => {
+    let csp: string | undefined
+    const existing = { 'X-Existing': ['keep'] }
+    installNavigationPolicy({
+      on() { /* navigation coverage lives in the sibling test */ },
+      setWindowOpenHandler() { /* popup denial lives in the sibling test */ },
+      session: {
+        setPermissionRequestHandler() { /* permission denial lives in the sibling test */ },
+        webRequest: {
+          onHeadersReceived(handler) {
+            handler({ responseHeaders: existing }, (response) => {
+              csp = response.responseHeaders['Content-Security-Policy']?.[0]
+              expect(response.responseHeaders['X-Existing']).toEqual(['keep'])
+            })
+          },
+        },
+      },
+    }, new URL('http://127.0.0.1:43111/'))
+    expect(csp).toBe(APP_CONTENT_SECURITY_POLICY)
+    expect(csp).toMatch(/(?:^|; )frame-src blob:(?:;|$)/)
+    expect(csp).not.toMatch(/frame-src[^;]*(?:\*|https?:|'self')/)
+    expect(csp).toMatch(/(?:^|; )object-src blob:(?:;|$)/)
+    expect(csp).not.toMatch(/object-src 'none'/)
+    expect(csp).toMatch(/(?:^|; )frame-ancestors 'none'(?:;|$)/)
   })
 })
 

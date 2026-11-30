@@ -1,5 +1,6 @@
 import type { DomainFacility } from '@deepseek-ai/dsh-storage-domain'
 import type { SettingsForms } from '@deepseek-ai/dsh-settings'
+import DeepseekChatImportService from '@deepseek-ai/dsh-deepseek-chat-import'
 import { importWritingModels } from './writing-ai-migration.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { registerHostRpc, type HostRpcContext } from '@klarkxy/dsh-plugin-kit/host-rpc'
@@ -53,6 +54,10 @@ export async function apply(ctx: Context, config: ShellFeatureConfig = {}): Prom
       else delete preferences.modelsReady
     }
   }, 'shell.writing-model-readiness')
+  /* Host compositions load this plugin; unit tests of apply() may omit ctx.plugin. */
+  if (typeof ctx.plugin === 'function' && !ctx.get('deepseekChatImport', true)) {
+    ctx.plugin(DeepseekChatImportService)
+  }
   // models.dev lookups fetch lazily on first call; nothing touches the network here.
   const modelsCatalog = createModelsCatalog()
   ctx.effect(() => registerHostRpc(ctx as Context & HostRpcContext, SHELL_RPC_CHANNEL, async (endpoint, payload, signal) => {

@@ -182,6 +182,7 @@ export const ChatColumn = memo(function ChatColumn(props: {
   onHide?(): void
   rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }
   onRewriteConsumed?(id: number): void
+  onOpenImportedSession?(sessionId: SessionId): void | boolean | Promise<void | boolean>
 }) {
   const { ctx, chatSession } = props
   return (
@@ -203,7 +204,8 @@ export const ChatColumn = memo(function ChatColumn(props: {
         onApplied={props.onApplied}
         onHide={props.onHide}
         rewriteRequest={props.rewriteRequest}
-        onRewriteConsumed={props.onRewriteConsumed} />
+        onRewriteConsumed={props.onRewriteConsumed}
+        onOpenImportedSession={props.onOpenImportedSession} />
     </ShellErrorBoundary>
   );
 })

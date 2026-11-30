@@ -14,6 +14,7 @@ import {
   isPreviewableResourcePath,
   type FileMenuKind,
 } from '../../project-files.ts'
+import { isReferencePreviewPath } from '../../model/reference-preview.ts'
 import {
   canMoveTreeEntry,
   errorMessage,
@@ -117,6 +118,7 @@ type RowProps = {
   onRowFocus(path: string): void
   onOpen(path: string): void
   onPreviewImage(path: string): void
+  onOpenReference?(path: string): void
   onFileMenu(kind: FileMenuKind, path: string, position: { x: number; y: number }, trigger?: HTMLElement | null): void
   onCreateFile(directory: string): void
   onCreateFolder(directory: string): void
@@ -131,7 +133,7 @@ type RowProps = {
 }
 
 function TreeRows(props: RowProps): ReactNode {
-  const { path, level, loaded, active, openPaths, highlightPath, menuTargetPath, tabbablePath, onRowFocus, onOpen, onPreviewImage, onFileMenu, onCreateFile, onCreateFolder, loadSubtree, toggleDirectory, dropHover, onTreeDragStart, onTreeDragOver, onTreeDrop, onTreeDragEnd } = props
+  const { path, level, loaded, active, openPaths, highlightPath, menuTargetPath, tabbablePath, onRowFocus, onOpen, onPreviewImage, onOpenReference, onFileMenu, onCreateFile, onCreateFolder, loadSubtree, toggleDirectory, dropHover, onTreeDragStart, onTreeDragOver, onTreeDrop, onTreeDragEnd } = props
   /* loaded 在写入时已按 visibleTreeEntries 排序并过滤,这里直接渲染。 */
   const visible = loaded[path] ?? []
   return (
@@ -221,7 +223,17 @@ function TreeRows(props: RowProps): ReactNode {
               draggable={true}
               data-drop={dropHover === child ? 'true' : undefined}
               onFocus={() => onRowFocus(child)}
-              onClick={() => (isPreviewableResourcePath(child) ? onPreviewImage(child) : onOpen(child))}
+              onClick={() => {
+                if (isReferencePreviewPath(child) && onOpenReference) {
+                  onOpenReference(child)
+                  return
+                }
+                if (isPreviewableResourcePath(child)) {
+                  onPreviewImage(child)
+                  return
+                }
+                onOpen(child)
+              }}
               onDragStart={(event: ReactDragEvent<HTMLButtonElement>) => onTreeDragStart({ kind: 'file', path: child }, event)}
               onDragOver={(event: ReactDragEvent<HTMLButtonElement>) => onTreeDragOver(treeDropDirectory('file', child), child, event)}
               onDrop={(event: ReactDragEvent<HTMLButtonElement>) => onTreeDrop(treeDropDirectory('file', child), event)}
@@ -259,12 +271,13 @@ export function Tree(props: {
   menuTargetPath?: string
   onOpen(path: string): void
   onPreviewImage(path: string): void
+  onOpenReference?(path: string): void
   onFileMenu(kind: FileMenuKind, path: string, position: { x: number; y: number }, trigger?: HTMLElement | null): void
   onCreateFile(directory: string): void
   onCreateFolder(directory: string): void
   onMove(source: TreeDragEntry, targetDir: string): void
 }) {
-  const { ctx, sessionId, active, expandPath, revision, highlightPath, menuTargetPath, onOpen, onPreviewImage, onFileMenu, onCreateFile, onCreateFolder, onMove } = props
+  const { ctx, sessionId, active, expandPath, revision, highlightPath, menuTargetPath, onOpen, onPreviewImage, onOpenReference, onFileMenu, onCreateFile, onCreateFolder, onMove } = props
   const [dragSource, setDragSource] = useState<TreeDragEntry | null>(null)
   const [dropHover, setDropHover] = useState<string | null>(null)
   const [loaded, setLoaded] = useState<Record<string, TreeEntry[]>>({})
@@ -470,6 +483,7 @@ export function Tree(props: {
               onRowFocus={setFocusedPath}
               onOpen={onOpen}
               onPreviewImage={onPreviewImage}
+              onOpenReference={onOpenReference}
               onFileMenu={onFileMenu}
               onCreateFile={onCreateFile}
               onCreateFolder={onCreateFolder}

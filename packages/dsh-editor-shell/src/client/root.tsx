@@ -35,8 +35,10 @@ import './palette.styles.ts'
 import './dialogs.styles.ts'
 import './select.styles.ts'
 import './pinned-pane.styles.ts'
+import './reference-preview.styles.ts'
 import './ui/activity.styles.ts'
 import { safeRpcCall, type ShellContext, type WorkspaceOpenState, proposalAppliedNavigation } from './shared.ts'
+import { openImportedChatSession } from '../model/chat-import.ts'
 import { useTransientSuccessNote } from './transient-note.ts'
 import { ShellErrorBoundary, useObservable } from './components.tsx'
 import { BoundProposalCard, CenterOverlays, ChatColumn, EditorColumn, SidebarTools } from './root-columns.tsx'
@@ -45,7 +47,7 @@ import { CrossIcon } from './icons.tsx'
 import { ConfirmDialog } from './dialogs.tsx'
 import { type SettingsRenderSlot } from './settings.tsx'
 import { SettingsWorkspace } from '../app/settings/settings-page.tsx'
-import { isPluginsSection, normalizeSettingsSection, readStoredTab, type SettingsTab } from '../model/settings.ts'
+import { isPluginsEntrySection, normalizeSettingsSection, preservePluginsEntrySection, readStoredTab, type SettingsTab } from '../model/settings.ts'
 import { consumePluginNavTarget, pluginNavVersion, registerPluginNavOpener, subscribePluginNav } from '../model/plugin-navigation.ts'
 import { useTheme } from './theme.tsx'
 import { WindowControls } from './window-controls.tsx'
@@ -62,8 +64,10 @@ import { CommandPalette } from './command-palette.tsx'
 import { Select as HostSelect } from './select.tsx'
 import { ActivityDots, Button as HostButton, Dialog as HostDialog, Input as HostInput, TextArea as HostTextArea, ShellUiProvider, useChromeMotion } from './ui/index.ts'
 import { windowBridge } from '../model/window-controls.ts'
-import { replaceOutcomeForIdentity, searchIdentity, type ReplaceOutcome, type SearchReplaceReport, type SearchScope } from '../model/search-panel.ts'
+import { replaceOutcomeForIdentity, searchIdentity, type ReplaceOutcome, type SearchHit, type SearchReplaceReport, type SearchScope } from '../model/search-panel.ts'
 import { PinnedPane } from './pinned-pane.tsx'
+import { ReferencePreview } from './reference-preview.tsx'
+import { isReferencePreviewPath } from '../model/reference-preview.ts'
 import { canPinPath, storedPinnedPath, validatePinnedPath } from '../pinned-pane-view.ts'
 import { collectDocuments, ExportPreviewDialog } from './export-dialog.tsx'
 import { downloadExport } from '../model/export-dialog.ts'
@@ -110,6 +114,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     ? workspaces.items.find((workspace) => workspace.workspaceId === workspaceOpen.workspaceId) ?? selectedWorkspace
     : selectedWorkspace
   const [path, setPath] = useState('')
+  const [referencePreviewPath, setReferencePreviewPath] = useState<string | null>(null)
   const [files, setFiles] = useState<string[]>([])
   const [workbenchNote, setWorkbenchNote] = useState('')
   const [treeRevision, setTreeRevision] = useState(0)
@@ -141,6 +146,12 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     if (!assistantDraftDirty) return true
     return await new Promise<boolean>((resolve) => setLeaveConfirm({ resolve }))
   }
+  const openImportedSession = useCallback(async (sessionId: SessionId) => {
+    if (!(await canLeaveAssistantDraft())) return false
+    await openImportedChatSession(ctx, sessionId)
+    setAssistantDraftDirty(false)
+    return true
+  }, [ctx, assistantDraftDirty])
   const resolveLeaveConfirm = (value: boolean) => {
     leaveConfirm?.resolve(value)
     setLeaveConfirm(null)
@@ -171,10 +182,21 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     setTreeRevision, setContentRevision, pinnedPath, openWorkspaceId })
   const {
     editorDirty, setEditorDirty, editorDirtyRef, editorHandleRef, latestDocRef,
-    saveEditorBeforeAction, openDocument, onEditorHandle, onEditorSaved, reveal,
+    saveEditorBeforeAction, openDocument: openManuscriptDocument, onEditorHandle, onEditorSaved, reveal,
     historyOpen, setHistoryOpen, snapshots, snapshotBusy,
     rollbackTarget, setRollbackTarget, commitSnapshot, requestRollback, confirmRollback,
   } = documents
+  const openReferencePreview = useCallback((targetPath: string) => {
+    setReferencePreviewPath(targetPath)
+  }, [])
+  const openDocument = useCallback((nextPath: string, hit?: SearchHit) => {
+    if (isReferencePreviewPath(nextPath)) {
+      setReferencePreviewPath(nextPath)
+      return
+    }
+    setReferencePreviewPath(null)
+    openManuscriptDocument(nextPath, hit)
+  }, [openManuscriptDocument])
   const chapterFiles = useMemo(() => sortChapterPaths(files), [files])
   /* 建议里《X》的显示标题与概览一致（首个标题，退回文件名）；
      惰性取：文档文本异步进编辑器；状态变化时重渲染重新解析。 */
@@ -199,7 +221,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     const text = handle?.getText() || handle?.getDocument()?.text || ''
     return readableDocumentTitle(path, text)
   }, [path, editorHandleRef])
-  const fileActions = useRootFileActions({ ctx, fileSession, workspaceOpen, path, setPath, editorDirty, editorDirtyRef,
+  const fileActions = useRootFileActions({ ctx, fileSession, workspaceOpen, path, setPath, setReferencePreviewPath, editorDirty, editorDirtyRef,
     chapterFiles, openDocument, setWorkbenchNote, setTreeRevision, setContentRevision,
     setTreeExpansionPath, saveEditorBeforeAction, openWorkspaceId })
   const {
@@ -290,10 +312,10 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   }, [ctx])
   const selectSettingsSection = useCallback((id: string) => {
     setSettingsSection(id)
-    if (isPluginsSection(id)) selectPanel('plugins')
+    if (isPluginsEntrySection(id)) selectPanel('plugins')
   }, [selectPanel])
   const openPlugins = useCallback(() => {
-    setSettingsSection((current) => isPluginsSection(current) ? current : 'plugins-installed')
+    setSettingsSection((current) => preservePluginsEntrySection(current))
     selectPanel('plugins')
   }, [selectPanel])
   const closePlugins = useCallback(() => {
@@ -319,7 +341,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   /* selectPanel('plugins') → 插件分区；selectPanel(null) → 关闭整页。 */
   useEffect(() => {
     if (!pluginsOpen) { setSettingsOpen(false); return }
-    setSettingsSection((current) => consumePluginNavTarget() ?? (isPluginsSection(current) ? current : 'plugins-installed'))
+    setSettingsSection((current) => consumePluginNavTarget() ?? preservePluginsEntrySection(current))
   }, [pluginsOpen])
   const seatContextRef = useRef<ShellToolSeatContext | null>(null)
   /* 工作区 <main> 的句柄。 */
@@ -389,6 +411,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   }, [assistantEnabled, assistantVisible, chatFocusNonce, focusMode, layout.aux.tab])
   useEffect(() => {
     if (!openWorkspaceId) setPath('')
+    setReferencePreviewPath(null)
     setFiles([]); setWorkbenchNote(''); setTreeExpansionPath('')
     setSearchOpen(false); setHighlightPath(null); setExportChapters(null); setExportNote('')
   }, [openWorkspaceId])
@@ -762,6 +785,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
       onOpenDocument={openDocument}
       onSearchReplaced={onSearchReplaced}
       activePath={path}
+      previewPath={referencePreviewPath}
       activeDirty={editorDirty}
       fileRevision={treeRevision}
       historyOpen={historyOpen}
@@ -776,6 +800,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
       menuTargetPath={fileMenu?.path}
       onOpen={openDocument}
       onPreviewImage={openImagePreview}
+      onOpenReference={openReferencePreview}
       onFileMenu={openFileMenu}
       onCreateFile={onTreeCreateFile}
       onCreateFolder={onTreeCreateFolder}
@@ -821,7 +846,8 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
                 onApplied={onAppliedChat}
                 onHide={() => workbench.setAuxOpen(false)}
                 rewriteRequest={rewriteRequest?.workspaceId === openWorkspaceId ? rewriteRequest : undefined}
-                onRewriteConsumed={consumeRewriteRequest} />
+                onRewriteConsumed={consumeRewriteRequest}
+                onOpenImportedSession={openImportedSession} />
             : <Notice tone="info" title={t('aux.partnerDisabled')} />
     }
     reference={<ReferencePanel
@@ -937,6 +963,12 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
               onSaved={onEditorSaved}
               completionSessionId={chatSession?.sessionId}
               onRewrite={requestRewrite} />
+            {referencePreviewPath ? <ReferencePreview
+              ctx={ctx}
+              sessionId={fileSession.sessionId}
+              path={referencePreviewPath}
+              hasManuscript={Boolean(path)}
+              onClose={() => setReferencePreviewPath(null)} /> : null}
             <CenterOverlays
               show={Boolean(fileSession) && !focusMode}
               renderSlot={renderSlot}
@@ -969,7 +1001,8 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
             /* 钉住＝作者行为：开辅助栏并切到「资料」（§2 切换来源 2）。 */
             if (target) workbench.pinReference()
           }} exportDocuments={exportDocuments}
-          openDocument={openDocument} />
+          openDocument={openDocument}
+          openReferencePreview={openReferencePreview} />
         {renderCommandPalette()}
         {renderImportDialog()}
         <ExportPreviewDialog
