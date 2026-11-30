@@ -173,6 +173,8 @@ describe('mcp arg and key-value helpers', () => {
       args: ['C:\\my folder\\file.js'],
     })
     expect(parseMcpArgs(formatMcpArgs(['say "hello"']))).toEqual({ args: ['say "hello"'] })
+    expect(parseMcpArgs(formatMcpArgs(["C:\\O'Brien\\"]))).toEqual({ args: ["C:\\O'Brien\\"] })
+    expect(parseMcpArgs(formatMcpArgs(["C:\\O'Brien\\\\"]))).toEqual({ args: ["C:\\O'Brien\\\\"] })
   })
 
   it('splits multiline launch args the way a textarea paste keeps them', () => {
@@ -323,6 +325,18 @@ describe('mcp arg and key-value helpers', () => {
     )
     expect(stillInvalidLiteral.ok).toBe(false)
     if (!stillInvalidLiteral.ok) expect(stillInvalidLiteral.fieldErrors.url).toBe(t('mcp.errUrlInvalid'))
+
+    const ftpWithTemplate = validateMcpFormDraft(
+      {
+        ...emptyMcpFormDraft(),
+        name: 'ftp-template',
+        transport: 'streamable-http',
+        url: 'ftp://${credential:MCP_HOST}/mcp',
+      },
+      { mode: 'edit', existingNames: existing },
+    )
+    expect(ftpWithTemplate.ok).toBe(false)
+    if (!ftpWithTemplate.ok) expect(ftpWithTemplate.fieldErrors.url).toBe(t('mcp.errUrlInvalid'))
   })
 
   it('masks plaintext tokens in list summaries and leaves form drafts intact', () => {

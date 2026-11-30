@@ -175,7 +175,8 @@ function quoteMcpArg(arg: string): string {
   if (!arg.includes("'") && (arg.includes('"') || arg.endsWith('\\'))) {
     return `'${arg}'`
   }
-  return `"${arg.replace(/"/g, '\\"')}"`
+  const body = arg.replace(/\\+$/, '')
+  return `"${body.replace(/"/g, '\\"')}"${arg.slice(body.length)}`
 }
 
 export function formatMcpArgs(args: readonly string[] | undefined): string {
@@ -333,6 +334,14 @@ function isValidHttpUrl(value: string): boolean {
   return /^https?:\/\/\S+/i.test(value)
 }
 
+/** Literal scheme when it appears before any credential template. */
+function determinedUrlProtocol(value: string): string | undefined {
+  const templateAt = value.search(/\$\{/u)
+  const prefix = templateAt >= 0 ? value.slice(0, templateAt) : value
+  const match = prefix.match(/^([A-Za-z][A-Za-z0-9+.-]*):/u)
+  return match?.[1]?.toLowerCase()
+}
+
 export function validateMcpFormDraft(
   draft: McpServerFormDraft,
   options: {
@@ -410,8 +419,13 @@ export function validateMcpFormDraft(
   } else {
     const bad = findInvalidTemplate(url)
     if (bad) fieldErrors.url = t('mcp.errTemplate', { token: bad })
-    else if (!containsCredentialTemplate(url) && !isValidHttpUrl(url)) {
-      fieldErrors.url = t('mcp.errUrlInvalid')
+    else {
+      const protocol = determinedUrlProtocol(url)
+      if (protocol && protocol !== 'http' && protocol !== 'https') {
+        fieldErrors.url = t('mcp.errUrlInvalid')
+      } else if (!containsCredentialTemplate(url) && !isValidHttpUrl(url)) {
+        fieldErrors.url = t('mcp.errUrlInvalid')
+      }
     }
   }
 
