@@ -310,7 +310,7 @@ describe('MCP settings UI', () => {
       open: true,
       mode: 'create',
       initialDraft: emptyMcpFormDraft(),
-      existingNames: new Set(),
+      existingNames: new Set<string>(),
       saving: false,
       serverError: t('mcp.conflict'),
       onReload() {},
