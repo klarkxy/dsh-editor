@@ -67,7 +67,7 @@ try {
     assert.deepEqual(navIds, [
       'settings-nav-writing', 'settings-nav-models', 'settings-nav-assistant',
       'settings-nav-appearance', 'settings-nav-shortcuts',
-      'settings-nav-plugins-installed', 'settings-nav-plugins-discovery',
+      'settings-nav-plugins-installed', 'settings-nav-plugins-discovery', 'settings-nav-mcp',
       'settings-nav-usage', 'settings-nav-about', 'settings-nav-advanced',
     ], navIds.join(','))
     await shot(theme + '-settings')
