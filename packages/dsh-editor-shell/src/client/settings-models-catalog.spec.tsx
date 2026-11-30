@@ -638,6 +638,36 @@ describe('Gemini & capacity enhancements', () => {
     expect(form.models()).toEqual([{ id: 'm', contextWindow: '8.5g', maxTokens: 8500 }])
   })
 
+  it('drops stale capacity drafts when the same model is re-adopted with valid capacity', async () => {
+    const discover = vi.fn(async () => ({
+      ok: true,
+      value: [{ id: 'm', contextWindow: 131072, maxTokens: 16384 }],
+    }))
+    const form = editor([{ id: 'm', contextWindow: 9, maxTokens: 9 }], { discover })
+    click(form.render(), `${text().modelAdvanced} 1`)
+    typeValue(field(form.render(), `${text().modelContext} 1`), '8.5g')
+    typeValue(field(form.render(), `${text().modelMax} 1`), 'nope')
+    ;(field(form.render(), `${text().modelContext} 1`).props.onBlur as () => void)()
+    ;(field(form.render(), `${text().modelMax} 1`).props.onBlur as () => void)()
+    expect(field(form.render(), `${text().modelContext} 1`).props.value).toBe('8.5g')
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: '8.5g', maxTokens: 'nope' }])
+
+    pressButton(form.render(), text().fetchModels)
+    await settle()
+    const checkbox = nodes(form.render(), node => node.type === Checkbox && node.props['id'] === 'model-candidate-m')[0]!
+    ;(checkbox.props.onCheckedChange as () => void)()
+    pressButton(form.render(), text().candidateAdopt)
+    await settle()
+
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: 131072, maxTokens: 16384 }])
+    expect(field(form.render(), `${text().modelContext} 1`).props.value).toBe('131072')
+    expect(field(form.render(), `${text().modelMax} 1`).props.value).toBe('16384')
+    ;(field(form.render(), `${text().modelContext} 1`).props.onBlur as () => void)()
+    ;(field(form.render(), `${text().modelMax} 1`).props.onBlur as () => void)()
+    expect(form.models()).toEqual([{ id: 'm', contextWindow: 131072, maxTokens: 16384 }])
+    expect(field(form.render(), `${text().modelContext} 1`).props.value).toBe('131072')
+  })
+
   it('renders minimal/low/medium/high level checkboxes for google-generative-ai models', () => {
     const form = editor([{ id: 'gemini-2.5-pro', reasoningEfforts: { minimal: 'minimal', low: 'low', medium: 'medium', high: 'high' } }], { api: 'google-generative-ai' })
     click(form.render(), `${text().modelAdvanced} 1`)

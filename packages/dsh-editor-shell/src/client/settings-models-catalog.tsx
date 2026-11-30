@@ -385,6 +385,28 @@ export function ModelListEditor(props: {
     closePicker()
     // 下一次渲染前 lookup 就已经在读 refs.latest;先同步过去,采纳结果不丢。
     refs.latest = next
+    /* 容量输入优先展示按行号存放的草稿。重新采纳会改写模型上的
+       contextWindow/maxTokens,必须清掉对应草稿,否则旧的无效输入会
+       盖住新值,失焦时再写回去把保存卡死。 */
+    setCapacityDrafts((current) => {
+      const drop = new Set<string>()
+      next.forEach((model, index) => {
+        if (typeof model['id'] !== 'string' || !picked.has(model['id'] as string)) return
+        drop.add(capacityDraftKey(index, 'contextWindow'))
+        drop.add(capacityDraftKey(index, 'maxTokens'))
+      })
+      if (drop.size === 0) return current
+      let changed = false
+      const remaining: Record<string, string> = {}
+      for (const [key, value] of Object.entries(current)) {
+        if (drop.has(key)) {
+          changed = true
+          continue
+        }
+        remaining[key] = value
+      }
+      return changed ? remaining : current
+    })
     /* 采纳候选自带字段也算自动写入:作者随后改 ID 时,没被手改的字段
        跟 models.dev 补的一样被清掉。 */
     next.forEach((model, index) => {
