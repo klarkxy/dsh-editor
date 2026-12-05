@@ -12,7 +12,7 @@
 
 - **稿纸中心体验**：支持章节导航、查找替换、版本回滚，以及 Markdown / TXT / DOCX / EPUB 导出；修改过的段落淡色标注，可在对话中定位或一键撤销。
 - **单一写作搭档**：每部作品对应一个常驻写作搭档，根据小说、文章或技术文档内容自动选用写法，后台自动整理长对话与上下文。
-- **统一插件生态**：支持 DSH 官方插件、内置插件与按需安装的社区 npm 插件（如 `@klarkxy/dsh-zhihu`、`@klarkxy/dsh-web-search-manager`、`@klarkxy/dsh-current-title`、`@klarkxy/dsh-mood`、`@klarkxy/dsh-recap`）。
+- **统一插件生态**：支持 DSH 官方插件、内置插件与按需安装的公共插件（安装后归入「用户插件」）（如 `@klarkxy/dsh-zhihu`、`@klarkxy/dsh-web-search-manager`、`@klarkxy/dsh-current-title`、`@klarkxy/dsh-mood`、`@klarkxy/dsh-recap`）。
 - **「原稿」设计系统**：支持浅色 / 深色 / 跟随系统主题、命令面板分组跳转与快捷键自定义。
 
 ## 安装
@@ -30,14 +30,14 @@ pnpm install
 pnpm typecheck
 pnpm test
 pnpm build
-node scripts/check-docs.mjs
+pnpm run check:docs
 ```
 
-启动桌面开发模式或 Web 调试模式：
+启动桌面开发模式或 Web 调试模式（`pnpm dev` 仅支持 **Windows x64 + Node 26.10.0**；非 Windows 环境请使用 `pnpm dev:web`，macOS 桌面版通过 Releases 分发）：
 
 ```bash
-pnpm dev       # 桌面端开发
-pnpm dev:web   # Web 调试
+pnpm dev       # 桌面端开发（Windows x64 + Node 26.10.0）
+pnpm dev:web   # Web 调试（跨平台）
 ```
 
 更多架构与设计说明见 [`docs/README.md`](docs/README.md)。

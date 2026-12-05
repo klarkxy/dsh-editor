@@ -1,2 +1,4 @@
 # The generated inventory is compared byte-for-byte with its LF template.
 packages/dsh-editor-shell/src/design-system/dsw-vars.ts text eol=lf
+*.md text eol=lf
+*.mjs text eol=lf
