@@ -1,8 +1,8 @@
-# DSH Editor — Agent Guidelines
+# AGENTS.md
 
-构建与测试命令见 `package.json`，基础文档链接与命名卫生由 `node scripts/check-docs.mjs` 校验。本文件仅保留无法机械化的产品与协作判断准则：
+Build and test commands live in `package.json`; LF line endings and entry-doc link integrity are enforced by `node scripts/check-docs.mjs`. Irreducible judgment calls only:
 
-- **开工前阅读**：改动产品行为先读 [`docs/product-principles.md`](docs/product-principles.md) 与 [`docs/architecture.md`](docs/architecture.md)；涉及可见界面先读 [`docs/ui-agent-guide.md`](docs/ui-agent-guide.md) 与 [`docs/ui-design.md`](docs/ui-design.md)。
-- **固定技术栈与权威边界**：固定 React / Electron / CodeMirror + Radix primitives 与自有「原稿」设计系统；DSH 是会话、模型、权限与运行时状态的权威，Editor 保持稿纸中心，不得为美化复制状态、改变审批/写入契约或破坏中文输入法。
-- **文档与代码一致**：写或改 README 与指南前对照源码核实命令、快捷键与默认值；私有包（`dsh-editor-*`）README 用简体中文，公开 npm 包（`@klarkxy/*`）根 `README.md` 用英文且中文放 `docs/README.zh-CN.md`（不写“DSH Editor 预装/内置”等宿主耦合措辞）。
-- **产品术语**：使用「文档概览」「小说工具」与 Quick / Chat / Thinking / Fantasy 四档模型命名；文档与代码注释不使用表情符号，保持 LF 换行。
+- **Read before editing**: Read [`docs/product-principles.md`](docs/product-principles.md) and [`docs/architecture.md`](docs/architecture.md) before changing product behavior; read [`docs/ui-agent-guide.md`](docs/ui-agent-guide.md) and [`docs/ui-design.md`](docs/ui-design.md) before any visible UI change.
+- **Fixed stack & authority**: Stay on React / Electron / CodeMirror + Radix primitives and the repo's custom "Manuscript" design system. DSH is the authority for sessions, models, permissions, and runtime state; keep Editor manuscript-centric and never duplicate state, alter approval/write contracts, or break Chinese IME input for styling.
+- **Docs accuracy & package language split**: Verify commands, shortcuts, and defaults against source code before editing docs. Private packages (`dsh-editor-*`) use Simplified Chinese `README.md`; public npm packages (`@klarkxy/*`) use English root `README.md` with Simplified Chinese in `docs/README.zh-CN.md`, avoiding DSH-Editor-specific coupling language.
+- **Terminology & style**: Use exact product terms ("文档概览", "小说工具") and model tiers (`Quick` / `Chat` / `Thinking` / `Fantasy`). No emojis in docs or code comments; keep LF line endings.
