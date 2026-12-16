@@ -245,6 +245,8 @@ describe('profile deployment', () => {
     expect(composition).toContain('dsh-tool-skill')
     expect(composition).toContain("new URL('skills/', baseUrl)")
     expect(composition).toContain('writing_change')
+    expect(composition).toContain('先结合当前文稿、上下文与既有设定理解真实意图')
+    expect(composition).toContain('作者知情后已拍板的取舍')
     expect(composition).not.toContain('writing_propose')
     expect(composition).toMatch(/- id: tool-bash\r?\n  name: '@deepseek-ai\/dsh-tool-bash'\r?\n  disabled: true/)
     expect(composition).toMatch(/- id: tool-pwsh\r?\n  name: '@deepseek-ai\/dsh-tool-pwsh'\r?\n  disabled: true/)
