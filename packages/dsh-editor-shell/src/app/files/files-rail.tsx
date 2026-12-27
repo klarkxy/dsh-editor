@@ -62,6 +62,10 @@ type FilesRailProps = {
   onFileMenu(kind: FileMenuKind, path: string, position: { x: number; y: number }, trigger?: HTMLElement | null): void
   onCreateFile(directory: string): void
   onCreateFolder(directory: string): void
+  onImportTxtFiles?(files: File[]): void
+  txtImportBusy?: boolean
+  onExportBookTxt?(): void
+  bookExportBusy?: boolean
   onMove(source: { kind: FileMenuKind; path: string }, targetDir: string): void
 }
 
@@ -70,6 +74,7 @@ export const FilesRail = memo(function FilesRail(props: FilesRailProps) {
   const [searchSubmitTick, setSearchSubmitTick] = useState(0)
   const [composing, setComposing] = useState(false)
   const searchInput = useRef<HTMLInputElement | null>(null)
+  const txtImportInput = useRef<HTMLInputElement | null>(null)
   const mountedDuringReplace = useRef(props.replaceBusy).current
   useEffect(() => { if (props.searchOpen) searchInput.current?.focus() }, [props.searchOpen])
   const closeSearch = () => { if (props.replaceBusy) return; props.onSearchQueryChange(''); props.onSearchRequestClose() }
@@ -113,8 +118,26 @@ export const FilesRail = memo(function FilesRail(props: FilesRailProps) {
                 <MenuItem onSelect={() => props.onCreateFolder('')}>
                   {t('sidebar.newFolder')}
                 </MenuItem>
+                {props.onImportTxtFiles ? <MenuItem
+                  data-testid="dsh-files-import-txt"
+                  disabled={props.txtImportBusy}
+                  onSelect={() => txtImportInput.current?.click()}>
+                  {props.txtImportBusy ? t('sidebar.importingTxt') : t('sidebar.importTxt')}
+                </MenuItem> : null}
               </MenuContent>
             </Menu>
+            {props.onImportTxtFiles ? <input
+              ref={txtImportInput}
+              type="file"
+              accept=".txt,text/plain"
+              multiple
+              hidden
+              aria-label={t('sidebar.importTxt')}
+              onChange={(event) => {
+                const picked = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
+                event.currentTarget.value = ''
+                if (picked.length > 0) props.onImportTxtFiles?.(picked)
+              }} /> : null}
             <Menu>
               <MenuTrigger>
                 <button
@@ -139,6 +162,12 @@ export const FilesRail = memo(function FilesRail(props: FilesRailProps) {
                   onSelect={() => props.onOpenHistory()}>
                   {t('common.history')}
                 </MenuItem>
+                {props.onExportBookTxt ? <MenuItem
+                  data-testid="dsh-files-export-book-txt"
+                  disabled={props.bookExportBusy}
+                  onSelect={() => props.onExportBookTxt?.()}>
+                  {t('sidebar.exportBookTxt')}
+                </MenuItem> : null}
               </MenuContent>
             </Menu>
           </div>

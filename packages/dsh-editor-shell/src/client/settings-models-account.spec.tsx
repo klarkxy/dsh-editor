@@ -456,4 +456,124 @@ describe('useDeepseekAccount + account row controls', () => {
     expect(statusTexts).toHaveLength(1)
     expect(statusTexts[0]!.props.children).toBe('当前环境不支持账号登录。')
   })
+
+  it('does not re-poll getState or reopen watch when parent re-renders with a fresh account proxy', async () => {
+    const stream = makeStream()
+    const base = makeRemote(stream)
+    const listeners = new Map<string, Array<() => void>>()
+    let proxyCount = 0
+    const ctx = {
+      remote: {
+        get account() {
+          proxyCount += 1
+          return { ...base }
+        },
+      },
+      on: (event: string, listener: () => void) => {
+        const group = listeners.get(event) ?? []
+        group.push(listener)
+        listeners.set(event, group)
+        return () => { listeners.set(event, group.filter((entry) => entry !== listener)) }
+      },
+      emit(event: string) { for (const listener of listeners.get(event) ?? []) listener() },
+    } as unknown as ShellContext & { emit(event: string): void }
+
+    render(() => Harness({ ctx }))
+    await tick()
+    render(() => Harness({ ctx }))
+    render(() => Harness({ ctx }))
+    render(() => Harness({ ctx }))
+    await tick()
+    expect(proxyCount).toBeGreaterThan(3)
+    expect(base.getState).toHaveBeenCalledTimes(1)
+    expect(base.watch).toHaveBeenCalledTimes(1)
+    expect(stream.disposed).toBe(false)
+  })
+
+  it('resumes watching via the current ctx.remote.account proxy after disconnect and connection/reset', async () => {
+    const stream1 = makeStream()
+    const stream2 = makeStream()
+    let activeRemote = makeRemote(stream1)
+    const listeners = new Map<string, Array<() => void>>()
+    const ctx = {
+      remote: {
+        get account() {
+          return { ...activeRemote }
+        },
+      },
+      on: (event: string, listener: () => void) => {
+        const group = listeners.get(event) ?? []
+        group.push(listener)
+        listeners.set(event, group)
+        return () => { listeners.set(event, group.filter((entry) => entry !== listener)) }
+      },
+      emit(event: string) { for (const listener of listeners.get(event) ?? []) listener() },
+    } as unknown as ShellContext & { emit(event: string): void }
+
+    render(() => Harness({ ctx }))
+    await tick()
+    expect(activeRemote.getState).toHaveBeenCalledTimes(1)
+    expect(activeRemote.watch).toHaveBeenCalledTimes(1)
+
+    // Carrier drop closes stream1 -> sets retryPending.
+    stream1.end()
+    await tick()
+
+    // Swap to a new remote proxy and emit connection/reset.
+    const nextRemote = makeRemote(stream2, {
+      getState: vi.fn(async () => ({ ok: true, value: view('credential-stored') })),
+    })
+    activeRemote = nextRemote
+    ctx.emit('connection/reset')
+    await tick()
+    expect(nextRemote.getState).toHaveBeenCalledTimes(1)
+    expect(nextRemote.watch).toHaveBeenCalledTimes(1)
+
+    stream2.push(update(view('credential-stored')))
+    await tick()
+    const tree = render(() => Harness({ ctx }))
+    expect(byTestId(tree, 'dsh-models-account-signout')).toBeTruthy()
+  })
+
+  it('does not re-fetch getProfile in signed-in state when parent re-renders with a fresh account proxy', async () => {
+    const stream = makeStream()
+    const base = makeRemote(stream, {
+      getState: vi.fn(async () => ({ ok: true, value: view('credential-stored') })),
+    })
+    const listeners = new Map<string, Array<() => void>>()
+    let proxyCount = 0
+    const ctx = {
+      remote: {
+        get account() {
+          proxyCount += 1
+          return { ...base }
+        },
+      },
+      on: (event: string, listener: () => void) => {
+        const group = listeners.get(event) ?? []
+        group.push(listener)
+        listeners.set(event, group)
+        return () => { listeners.set(event, group.filter((entry) => entry !== listener)) }
+      },
+      emit(event: string) { for (const listener of listeners.get(event) ?? []) listener() },
+    } as unknown as ShellContext & { emit(event: string): void }
+
+    render(() => Harness({ ctx }))
+    await tick()
+    // Initial signed-in render triggers getProfile once, then setProfileLabel causes a re-render.
+    render(() => Harness({ ctx }))
+    await tick()
+    await tick()
+    const tree = render(() => Harness({ ctx }))
+    render(() => Harness({ ctx }))
+    render(() => Harness({ ctx }))
+    await tick()
+
+    expect(proxyCount).toBeGreaterThan(5)
+    expect(base.getState).toHaveBeenCalledTimes(1)
+    expect(base.watch).toHaveBeenCalledTimes(1)
+    expect(base.getProfile).toHaveBeenCalledTimes(1)
+    const statusTexts = nodes(tree, (node) => node.props.className === 'models-account-status')
+    expect(statusTexts.map((node) => node.props.children)).toContain('作者甲')
+  })
 })

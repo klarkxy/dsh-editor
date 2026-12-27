@@ -438,9 +438,10 @@ describe('add endpoint card', () => {
     clickButton(harness.render(), t('common.save'))
     await settle()
     const models = (harness.mutate.mock.calls[0]![1] as { value: { models: Record<string, unknown>[] } }[])[0]!.value.models
+    const claudeEfforts = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' }
     expect(models).toEqual([
-      { id: 'claude-sonnet-4', input: ['text', 'image'] },
-      { id: 'claude-opus-4' },
+      { id: 'claude-sonnet-4', input: ['text', 'image'], reasoningEfforts: claudeEfforts },
+      { id: 'claude-opus-4', reasoningEfforts: claudeEfforts },
     ])
   })
 
@@ -600,7 +601,16 @@ function makeProviderEditorEnv(options: {
     credentials: { describe: async (refs: string[]) => ({ ok: true as const, value: Object.fromEntries(refs.map((r) => [r, options.credentials?.[r] ?? { configured: false, writable: true }])) }), set: credSet, unset: credUnset },
     settings: { mutate, openSettingsDocument: async () => ({ ok: true as const, value: {} }) },
   }
-  const ctx = { configForms: { describe: () => describeFace }, settingsSchema: schema, remote } as unknown as ShellContext
+  const rpcCall = vi.fn(async (_channel: string, _endpoint: string, _payload: unknown) => ({
+    ok: true as const,
+    value: { ok: true, latencyMs: 42, endpoint: 'https://api.example.com/v1/chat/completions', mode: 'stream' as const, status: 200 },
+  }))
+  const ctx = {
+    configForms: { describe: () => describeFace },
+    settingsSchema: schema,
+    remote,
+    connection: { rpc: { call: rpcCall } },
+  } as unknown as ShellContext
   const store = new ModelsStore(ctx.remote, describeFace, schema)
   const onClose = vi.fn()
   return {
@@ -610,6 +620,7 @@ function makeProviderEditorEnv(options: {
     credSet,
     credUnset,
     discoverModels,
+    rpcCall,
     onClose,
     resetCursor: () => { cursor = 0 },
   }
@@ -857,5 +868,50 @@ describe('ProviderEditor nativeAuth, Gemini, and connection probe', () => {
     await settle()
     expect(env.credUnset).not.toHaveBeenCalled()
     expect(env.mutate).not.toHaveBeenCalled()
+  })
+
+  it('previews effective endpoint and uses models.test.connection when models are configured', async () => {
+    const provider: ConfigurableProviderView = {
+      provider: 'acme',
+      id: 'acme',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'acme'],
+      declared: true,
+    }
+    const profile = {
+      api: 'openai-completions',
+      baseURL: 'https://api.example.com',
+      apiKeyEnv: 'ACME_API_KEY',
+      models: [{ id: 'gpt-5' }, { id: 'grok-4.6' }],
+    }
+    const env = makeProviderEditorEnv({
+      user: { providers: { acme: profile } },
+      value: { providers: { acme: profile } },
+      providers: [provider],
+      credentials: { ACME_API_KEY: { configured: true, writable: true, masked: 'sk-…12' } },
+    })
+    await env.store.load()
+    const row = env.store.getSnapshot().rows[0]!
+    const render = () => {
+      env.resetCursor()
+      return ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
+    }
+
+    const initial = render()
+    expect(textContent(initial)).toContain('https://api.example.com/v1/chat/completions')
+    // Switch test model to second model and trigger live inference test.
+    select(initial, t('models.testConnectionModel'), 'grok-4.6')
+    const testBtn = nodes(render(), (n) => n.type === Button && n.props['data-testid'] === 'dsh-models-test-connection')[0]!
+    ;(testBtn.props['onClick'] as () => void)()
+    await settle()
+    expect(env.discoverModels).not.toHaveBeenCalled()
+    expect(env.rpcCall).toHaveBeenCalledWith('/dsh-editor-shell', 'models.test.connection', {
+      provider: 'acme',
+      model: 'grok-4.6',
+      api: 'openai-completions',
+      baseURL: 'https://api.example.com',
+      credentialRef: 'ACME_API_KEY',
+    })
+    expect(textContent(render())).toContain('42 ms')
   })
 })

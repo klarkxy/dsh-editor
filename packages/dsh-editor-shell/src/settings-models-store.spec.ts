@@ -11,11 +11,14 @@ import {
   addableRows,
   apiKeyEnvOf,
   apiKeyFailure,
+  catalogFill,
   credentialDot,
   deriveDisplayName,
   deriveKeyRef,
   deriveRoute,
   discoveryFailureKind,
+  documentedReasoningForModel,
+  effectiveEndpointPreview,
   isAccountRow,
   isLocalNetworkHost,
   isLoopbackHost,
@@ -964,5 +967,87 @@ describe('Gemini, nativeAuth, and directory parity', () => {
     const envMissing = joinProviderRows(joined, ns, { GEMINI_API_KEY: { configured: false, writable: false } }, opsSchema)
     expect(credentialDot(envMissing[0]!)).toBe('missing')
     expect(providerUsable(envMissing[0]!)).toBe(false)
+  })
+})
+
+describe('protocol-aware /v1 normalization, # verbatim direct, and endpoint preview', () => {
+  it('appends /v1 for unversioned OpenAI-compatible paths and never doubles existing version segments', () => {
+    expect(normalizeBaseURL('https://api.example.com', 'openai-completions')).toBe('https://api.example.com/v1')
+    expect(normalizeBaseURL('https://api.example.com/openai', 'openai-responses')).toBe('https://api.example.com/openai/v1')
+    expect(normalizeBaseURL('https://api.example.com/v1', 'openai-completions')).toBe('https://api.example.com/v1')
+    expect(normalizeBaseURL('https://api.example.com/v2', 'openai-responses')).toBe('https://api.example.com/v2')
+    expect(normalizeBaseURL('https://api.example.com/openai/v1', 'openai-completions')).toBe('https://api.example.com/openai/v1')
+    expect(normalizeBaseURL('https://api.example.com/api/v3', 'openai-completions')).toBe('https://api.example.com/api/v3')
+    expect(normalizeBaseURL('127.0.0.1:11434', 'openai-completions')).toBe('http://127.0.0.1:11434/v1')
+    expect(normalizeBaseURL('::1:11434', 'openai-completions')).toBe('http://[::1]:11434/v1')
+  })
+
+  it('honors trailing # as verbatim direct without version insertion or suffix stripping', () => {
+    expect(normalizeBaseURL('https://api.example.com/custom#', 'openai-completions')).toBe('https://api.example.com/custom')
+    expect(normalizeBaseURL('https://api.example.com/custom/chat/completions#', 'openai-completions')).toBe('https://api.example.com/custom/chat/completions')
+    expect(normalizeBaseURL('https://api.example.com/v1#', 'anthropic-messages')).toBe('https://api.example.com/v1')
+    expect(normalizeBaseURL('https://generativelanguage.googleapis.com#', 'google-generative-ai')).toBe('https://generativelanguage.googleapis.com')
+    expect(normalizeBaseURL('::1:11434/raw#', 'openai-completions')).toBe('http://[::1]:11434/raw')
+  })
+
+  it('builds effective endpoint previews across all four protocols', () => {
+    expect(effectiveEndpointPreview('https://api.example.com', 'openai-completions')).toBe('https://api.example.com/v1/chat/completions')
+    expect(effectiveEndpointPreview('https://api.example.com/custom#', 'openai-completions')).toBe('https://api.example.com/custom/chat/completions')
+    expect(effectiveEndpointPreview('https://api.example.com', 'openai-responses')).toBe('https://api.example.com/v1/responses')
+    expect(effectiveEndpointPreview('https://api.anthropic.com/v1', 'anthropic-messages')).toBe('https://api.anthropic.com/v1/messages')
+    expect(effectiveEndpointPreview('https://generativelanguage.googleapis.com', 'google-generative-ai'))
+      .toBe('https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent')
+    expect(effectiveEndpointPreview('https://generativelanguage.googleapis.com', 'google-generative-ai', 'gemini-4-neon'))
+      .toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:streamGenerateContent')
+    expect(effectiveEndpointPreview('', 'openai-completions')).toBe('')
+  })
+})
+
+describe('documented reasoning fallback rules and catalogFill priority', () => {
+  it('covers documented model families including vendor-prefixed ids', () => {
+    expect(documentedReasoningForModel('grok-4.6')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh'], canDisable: false })
+    expect(documentedReasoningForModel('xai/grok-4.7-fast')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh'], canDisable: false })
+    expect(documentedReasoningForModel('gemini-4-carbon')).toEqual({ efforts: ['low', 'medium', 'high'], canDisable: false })
+    expect(documentedReasoningForModel('gemini-4-hydrogen')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh'], canDisable: false })
+    expect(documentedReasoningForModel('google/gemini-4-neon')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh'], canDisable: false })
+    expect(documentedReasoningForModel('deepseek-v4')).toEqual({ efforts: ['none', 'low', 'high', 'max'], canDisable: true })
+    expect(documentedReasoningForModel('deepseek-r1')).toEqual({ efforts: ['none', 'low', 'high', 'max'], canDisable: true })
+    expect(documentedReasoningForModel('gpt-6.3-astra')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh'], canDisable: false })
+    expect(documentedReasoningForModel('gpt-5-mini')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh'], canDisable: false })
+    expect(documentedReasoningForModel('o3-pro')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh'], canDisable: false })
+    expect(documentedReasoningForModel('claude-opus-5-5')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], canDisable: false })
+    expect(documentedReasoningForModel('claude-sonnet-4.5')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], canDisable: false })
+    expect(documentedReasoningForModel('kimi-k3.1')).toEqual({ efforts: ['low', 'high', 'max'], canDisable: false })
+    expect(documentedReasoningForModel('minimax-m4')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], canDisable: false })
+    expect(documentedReasoningForModel('minimax-m3.1')).toEqual({ efforts: ['low', 'medium', 'high', 'xhigh', 'max'], canDisable: false })
+    expect(documentedReasoningForModel('unknown-plain-model')).toBeUndefined()
+  })
+
+  it('enforces priority: explicit reasoningEfforts > discovery > models.dev > documented fallback', () => {
+    // 1. Explicit reasoningEfforts (including false or custom) is never overwritten
+    expect(catalogFill({ id: 'gpt-5', reasoningEfforts: { high: 'custom-high' } }, 'pi-ai', 'openai-completions', {
+      reasoning: { efforts: ['low'], canDisable: false },
+    }).patch).toEqual({})
+    expect(catalogFill({ id: 'gpt-5', reasoningEfforts: false }, 'pi-ai', 'openai-completions', {}).patch).toEqual({})
+
+    // 2. models.dev wins over documented fallback (including explicit reasoning: false)
+    expect(catalogFill({ id: 'gpt-5' }, 'pi-ai', 'openai-completions', {
+      reasoning: { efforts: ['low', 'high'], canDisable: true },
+    }).patch).toEqual({
+      reasoningEfforts: { off: null, low: 'low', high: 'high' },
+    })
+    expect(catalogFill({ id: 'gpt-5' }, 'pi-ai', 'openai-completions', {
+      reasoning: false,
+    }).patch).toEqual({})
+
+    // 3. Documented fallback fills when models.dev has no reasoning info
+    expect(catalogFill({ id: 'deepseek-v4' }, 'pi-ai', 'openai-completions', {}).patch).toEqual({
+      reasoningEfforts: { off: 'none', low: 'low', high: 'high', max: 'max' },
+    })
+
+    // 4. Gemini protocol filters documented efforts to Gemini-valid levels only
+    expect(catalogFill({ id: 'gemini-4-neon' }, 'pi-ai', 'google-generative-ai', {}).patch).toEqual({
+      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high' },
+    })
   })
 })

@@ -285,18 +285,16 @@ export function ModelListEditor(props: {
       const row = latest[index]
       if (row?.id !== id) continue
       const facts = merged[id]
-      if (facts === undefined) {
-        if (announce && notes[index] === undefined) notes[index] = t.autofillMiss
-        continue
-      }
-      const { patch: fill, fields } = catalogFill(row, family, api, facts)
+      const { patch: fill, fields } = catalogFill(row, family, api, facts ?? {})
       if (fields.length === 0) {
-        if (announce && notes[index] === undefined) notes[index] = t.autofillNone
+        if (announce && notes[index] === undefined) {
+          notes[index] = facts === undefined ? t.autofillMiss : t.autofillNone
+        }
         continue
       }
       fills[index] = fill
       const note = t.autofilled(joinList(fields.map((field) => FIELD_LABEL[field])))
-      notes[index] = stale ? note + t.autofillStale : note
+      notes[index] = stale && facts !== undefined ? note + t.autofillStale : note
     }
     if (Object.keys(fills).length > 0) {
       /* 立刻写回 refs.latest：重叠的 lookup 在同一轮完成时叠在已补全的草稿上，
@@ -371,6 +369,9 @@ export function ModelListEditor(props: {
       if (candidate.name !== undefined) next['name'] = candidate.name
       if (candidate.contextWindow !== undefined) next['contextWindow'] = candidate.contextWindow
       if (candidate.maxTokens !== undefined) next['maxTokens'] = candidate.maxTokens
+      if (family === 'pi-ai' && next['reasoningEfforts'] === undefined && candidate['reasoningEfforts'] !== undefined) {
+        next['reasoningEfforts'] = candidate['reasoningEfforts']
+      }
       if (inputKey !== undefined) {
         const input = candidate['inputModalities']
         if (Array.isArray(input)) {

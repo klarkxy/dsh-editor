@@ -2,14 +2,16 @@
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Box, Button, Checkbox, Flex, IconButton, Input, Notice, Text } from '../ui/index.ts'
 import type { CredentialView, DiscoveredModelView, SettingsNamespaceView, SettingsPathOpView } from '../dsh-compat.ts'
-import { apiKeyFailure, catalogFill, deriveDisplayName, deriveKeyRef, deriveRoute, discoveryFailureKind, isSettingsConflict, isValidEndpointBaseURL, layoutOf, modelDrafts, nativeAuthEnvRefs, NO_KEY_PLACEHOLDER, normalizeBaseURL, parseModelIds, pathOps, protocolChoices, protocolOrder, providerIdOf, refFor, validateModels, type ProviderRow } from './settings-models-store.ts'
+import { apiKeyFailure, catalogFill, CONNECTION_TEST_PROTOCOLS, deriveDisplayName, deriveKeyRef, deriveRoute, discoveryFailureKind, effectiveEndpointPreview, isSettingsConflict, isValidEndpointBaseURL, layoutOf, modelDrafts, nativeAuthEnvRefs, NO_KEY_PLACEHOLDER, normalizeBaseURL, parseModelIds, pathOps, protocolChoices, protocolOrder, providerIdOf, refFor, validateModels, type CatalogFacts, type ProviderRow } from './settings-models-store.ts'
 import { allowsExplicitApiKey, BUILTIN_PROVIDER_PROTOCOLS, endpointsMatch, GEMINI_PROTOCOL, planLiveConnectionProbe, protocolBaseUrlHintKey, protocolBaseUrlPlaceholder, protocolNeedsKey } from './settings-models-protocols.ts'
+import { SHELL_RPC_CHANNEL } from '../capabilities.ts'
+import type { ConnectionTestValue } from '../connection-test.ts'
 import { Select } from './select.tsx'
 import type { SelectOption } from '../model/select.ts'
 import { EyeIcon, EyeOffIcon } from './icons.tsx'
 import { ActivityDots } from './ui/index.ts'
 
-import type { SettingsSchemaService, ShellContext } from './shared.ts'
+import { safeRpcCall, type SettingsSchemaService, type ShellContext } from './shared.ts'
 import { t } from '../i18n/index.ts'
 import { failureMessage, modelFailureLabel, protocolLabel, targetLabel, text } from './settings-models-copy.ts'
 import { nativeEnvWouldReuseClearedKey, shouldDeleteCredentialOnClear, type ModelsStore as Store } from './settings-models-state.ts'
@@ -70,6 +72,7 @@ export function ProviderEditor(props: {
   const [catalogBusy, setCatalogBusy] = useState(false)
   const [probing, setProbing] = useState(false)
   const [probeOutcome, setProbeOutcome] = useState<{ ok: boolean; message: string } | undefined>(undefined)
+  const [selectedTestModelDraft, setSelectedTestModelDraft] = useState('')
   const [failure, setFailure] = useState<string | undefined>(undefined)
   const latestSnapshot = store.getSnapshot()
   const sourceVerified = latestSnapshot.status === 'ready' && !latestSnapshot.refreshing && latestSnapshot.error === null
@@ -136,14 +139,30 @@ export function ProviderEditor(props: {
     ? (stringAt(draft, 'api') ?? stringAt(fallbackRecord, 'api') ?? BUILTIN_PROVIDER_PROTOCOLS[providerId])
     : undefined
   const rawBaseUrl = typeof draft['baseURL'] === 'string' ? draft['baseURL'] : ''
+  const originalDraftBaseUrl = stringAt(committedOriginal, 'baseURL') ?? ''
   const baseUrlInvalid = rawBaseUrl.trim().length > 0 && !isValidEndpointBaseURL(rawBaseUrl, effectiveApi)
   const normalizedDraftBaseUrl = rawBaseUrl.trim().length > 0 && !baseUrlInvalid
-    ? normalizeBaseURL(rawBaseUrl, effectiveApi)
+    ? (rawBaseUrl === originalDraftBaseUrl ? rawBaseUrl.trim() : normalizeBaseURL(rawBaseUrl, effectiveApi))
     : undefined
   const effectiveBaseUrl = normalizedDraftBaseUrl ?? stringAt(fallbackRecord, 'baseURL') ?? row.entry.defaultBaseURL
+  const previewInputBaseUrl = rawBaseUrl.trim().length > 0 ? rawBaseUrl : (effectiveBaseUrl ?? '')
+  const endpointPreview = isPiAi && !baseUrlInvalid ? effectiveEndpointPreview(previewInputBaseUrl, effectiveApi) : ''
 
   const modelsValue = schema.getPath(draft, ['models'])
   const models = modelDrafts(modelsValue)
+  const fallbackModels = modelDrafts(fallbackRecord?.['models'])
+  const availableTestModelIds = [...new Set(
+    (models.length > 0 ? models : fallbackModels)
+      .map((model) => (typeof model['id'] === 'string' ? model['id'].trim() : ''))
+      .filter((id) => id.length > 0),
+  )]
+  const selectedTestModel = availableTestModelIds.includes(selectedTestModelDraft)
+    ? selectedTestModelDraft
+    : (availableTestModelIds[0] ?? '')
+  const supportsRealConnectionTest = isPiAi
+    && effectiveApi !== undefined
+    && CONNECTION_TEST_PROTOCOLS.has(effectiveApi)
+    && selectedTestModel !== ''
   const modelFailure = validateModels(modelsValue, effectiveApi)
   const modelFailureText = modelFailure === undefined ? null : text().modelFailure(modelFailure.index, modelFailureLabel(modelFailure.key))
   const keyFailure = apiKeyFailure(keyDraft)
@@ -177,6 +196,53 @@ export function ProviderEditor(props: {
     if (readOnly || busy || probing) return
     if (baseUrlInvalid) {
       setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsBaseUrl') })
+      return
+    }
+    if (supportsRealConnectionTest && typeof ctx.connection?.rpc?.call === 'function') {
+      if (previewInputBaseUrl.trim() === '') {
+        setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsBaseUrl') })
+        return
+      }
+      const hasSavedKey = activeKeyState?.configured === true && keyRemoval === undefined
+      const needsKey = keyValue === ''
+        && !hasSavedKey
+        && detectedNativeEnv === undefined
+        && (!isDeclared || protocolNeedsKey(effectiveApi, previewInputBaseUrl))
+      if (needsKey) {
+        setProbeOutcome({ ok: false, message: t('models.testConnectionNeedsKey') })
+        return
+      }
+      setProbing(true)
+      setProbeOutcome(undefined)
+      try {
+        const response = await safeRpcCall<ConnectionTestValue>(() =>
+          ctx.connection.rpc.call(SHELL_RPC_CHANNEL, 'models.test.connection', {
+            provider: providerId,
+            model: selectedTestModel,
+            api: effectiveApi,
+            baseURL: previewInputBaseUrl,
+            ...(keyValue.length > 0 ? { apiKey: keyValue } : {}),
+            ...(keyValue.length === 0 && hasSavedKey ? { credentialRef: keyRef } : {}),
+          }))
+        if (!response.ok) {
+          setProbeOutcome({ ok: false, message: failureMessage(response) })
+          return
+        }
+        if (!response.value.ok) {
+          setProbeOutcome({ ok: false, message: response.value.error ?? t('common.requestFailed') })
+          return
+        }
+        setProbeOutcome({
+          ok: true,
+          message: response.value.mode === 'stream'
+            ? t('models.testConnectionStreamOk', { ms: response.value.latencyMs })
+            : t('models.testConnectionJsonOk', { ms: response.value.latencyMs }),
+        })
+      } catch (error) {
+        setProbeOutcome({ ok: false, message: error instanceof Error ? error.message : String(error) })
+      } finally {
+        setProbing(false)
+      }
       return
     }
     const originalUrl = stringAt(fallbackRecord, 'baseURL') ?? row.entry.defaultBaseURL
@@ -440,13 +506,18 @@ export function ProviderEditor(props: {
               onChange={(value) => setField('baseURL', value)} />
             {baseUrlInvalid
               ? <Notice tone="danger" className="models-warning">{text().baseUrlInvalid}</Notice>
-              : <Text size="1" color="gray" className="models-hint">
-                {row.entry.baseURLEnv !== undefined
-                  ? t('models.baseUrlEnvHint', { env: row.entry.baseURLEnv })
-                  : isPiAi
-                    ? t(protocolBaseUrlHintKey(effectiveApi))
-                    : text().baseUrlPlaceholder}
-              </Text>}
+              : <Fragment>
+                <Text size="1" color="gray" className="models-hint">
+                  {row.entry.baseURLEnv !== undefined
+                    ? t('models.baseUrlEnvHint', { env: row.entry.baseURLEnv })
+                    : isPiAi
+                      ? t(protocolBaseUrlHintKey(effectiveApi))
+                      : text().baseUrlPlaceholder}
+                </Text>
+                {endpointPreview ? <Text size="1" color="gray" className="models-hint">
+                  {t('models.effectiveEndpointPreview', { endpoint: endpointPreview })}
+                </Text> : null}
+              </Fragment>}
           </Flex>
           {isPiAi && isDeclared ? <Flex direction="column" gap="2" className="models-field" minWidth="0">
             <Text size="2" weight="medium" className="models-field-label">
@@ -480,6 +551,12 @@ export function ProviderEditor(props: {
               aria-label={t('models.cacheRetention')} />
           </Flex> : null}
           {isPiAi ? <Flex align="center" gap="2" wrap="wrap">
+            {supportsRealConnectionTest ? <Select
+              value={selectedTestModel}
+              options={availableTestModelIds.map<SelectOption>((id) => ({ value: id, label: id }))}
+              onChange={setSelectedTestModelDraft}
+              disabled={readOnly || busy || probing}
+              aria-label={t('models.testConnectionModel')} /> : null}
             <Button
               variant="secondary"
               size="sm"
@@ -742,6 +819,9 @@ export function CustomProviderCard(props: {
               const kinds = input.filter((kind): kind is 'text' | 'image' => kind === 'text' || kind === 'image')
               if (kinds.length > 0) model['input'] = kinds
             }
+            if (candidate['reasoningEfforts'] !== undefined) {
+              model['reasoningEfforts'] = candidate['reasoningEfforts']
+            }
             return model
           })
       const seenIds = new Set(discoveredModels.map((model) => model['id'] as string))
@@ -751,15 +831,17 @@ export function CustomProviderCard(props: {
       let models: Record<string, unknown>[] = [...discoveredModels, ...manualAdditions]
       const ids = models.map((model) => model['id'] as string)
       const catalogRoute = pinnedRoute ?? deriveRoute(normalized, taken)
-      /* models.dev 补空字段;查询失败或查不到就静默沿用发现结果。 */
+      /* models.dev 补空字段;查询失败或未收录时仍应用文档家族推理档位兜底。 */
+      let lookedUp: Record<string, CatalogFacts> = {}
       try {
         const answer = await lookupCatalogFacts(ctx, catalogRoute, ids)
-        models = models.map((model) => {
-          const facts = answer.facts[model['id'] as string]
-          if (facts === undefined) return model
-          return { ...model, ...catalogFill(model, 'pi-ai', protocol, facts).patch }
-        })
+        lookedUp = answer.facts
       } catch { /* 补全失败不挡保存 */ }
+      models = models.map((model) => {
+        const facts = lookedUp[model['id'] as string] ?? {}
+        const { patch } = catalogFill(model, 'pi-ai', protocol, facts)
+        return Object.keys(patch).length > 0 ? { ...model, ...patch } : model
+      })
 
       /* 读取最新已占路由放在 catalog 查询之后,避免长达 15s 的查询窗口内发生并发写入或覆盖保留密钥。 */
       const latest = await readLatestState(!credentialStored)
@@ -917,6 +999,9 @@ export function CustomProviderCard(props: {
         <Text size="1" color="gray" className="models-hint">
           {t(protocolBaseUrlHintKey(protocol))}
         </Text>
+        {effectiveEndpointPreview(baseURL, protocol) ? <Text size="1" color="gray" className="models-hint">
+          {t('models.effectiveEndpointPreview', { endpoint: effectiveEndpointPreview(baseURL, protocol) })}
+        </Text> : null}
       </Flex>
       <Flex direction="column" gap="2" className="models-field" minWidth="0">
         <Text size="2" weight="medium" className="models-field-label">
