@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright'
 import { resolveDshInstallation } from '../scripts/dsh-cli.mjs'
@@ -49,11 +49,21 @@ if (!existsSync(electronExecutable)) {
   await rm(electronDist, { recursive: true, force: true })
   await mkdir(electronDist, { recursive: true })
   if (process.platform === 'win32') {
-    const escaped = (value) => value.replaceAll("'", "''")
+    // Use Windows' built-in System32 bsdtar instead of `powershell.exe Expand-Archive`:
+    // when invoked from PowerShell 7 (`pwsh`), inherited PSModulePath causes
+    // Windows PowerShell 5.1 to load PowerShell 7's Archive module and fail on
+    // the 3-argument .NET Core ExtractToDirectory overload. Pinning System32
+    // avoids Git's GNU tar on PATH, and passing basename with cwd avoids
+    // drive-letter colon misparsing.
+    const systemTar = resolve(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
     await new Promise((resolvePromise, reject) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${escaped(zipPath)}' -DestinationPath '${escaped(electronDist)}' -Force`], { stdio: 'inherit', windowsHide: true })
+      const child = spawn(systemTar, ['-xf', basename(zipPath), '-C', electronDist], {
+        cwd: dirname(zipPath),
+        stdio: 'inherit',
+        windowsHide: true,
+      })
       child.on('error', reject)
-      child.on('exit', (code) => code === 0 ? resolvePromise() : reject(new Error(`Expand-Archive exited ${code}`)))
+      child.on('exit', (code) => code === 0 ? resolvePromise() : reject(new Error(`tar.exe exited ${code}`)))
     })
   } else {
     await new Promise((resolvePromise, reject) => {
