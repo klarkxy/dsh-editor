@@ -386,10 +386,9 @@ async function probeWeb(browser, name, expectedPlugins, index) {
     const onboarding = onboardingContinue.or(configureLater).or(welcome).first()
     // Wait for first-run onboarding modal hydration before probing; Playwright's
     // isVisible() returns immediately without waiting, which raced past 0.4.0's
-    // "预览版说明" modal on clean runners.
-    if (index === 0) {
-      await onboarding.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {})
-    }
+    // "预览版说明" modal on clean runners. Keep a bounded 2s wait on subsequent
+    // boots in case an in-memory onboarding notice reappears after restart.
+    await onboarding.waitFor({ state: 'visible', timeout: index === 0 ? 10_000 : 2_000 }).catch(() => {})
     for (let step = 0; step < 8; step += 1) {
       if (await onboardingContinue.isVisible().catch(() => false)) {
         if (await onboardingContinue.isEnabled().catch(() => false)) {
@@ -413,6 +412,9 @@ async function probeWeb(browser, name, expectedPlugins, index) {
         continue
       }
       break
+    }
+    if (await onboarding.isVisible().catch(() => false)) {
+      throw new Error(`${name}: onboarding dialog remained visible after dismissal loop`)
     }
     const overlay = page.locator(S.manuscriptOverlay)
     const expectsManuscript = expectedPlugins.includes('dsh-manuscript')

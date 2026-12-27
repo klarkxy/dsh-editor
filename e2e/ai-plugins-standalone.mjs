@@ -127,6 +127,7 @@ async function boot(label) {
     }
     break
   }
+  assert.equal(await onboarding.isVisible().catch(() => false), false, `${label}: onboarding dialog remained visible after dismissal loop`)
   await page.screenshot({ path: resolve(output, label + '.png'), fullPage: true })
 }
 async function settings() {
