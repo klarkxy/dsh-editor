@@ -140,3 +140,79 @@
   disabled: true
 - id: ui-settings-subagent
   disabled: true
+
+# DSH 0.3.0 / 0.4.0-rc.1 additions outside the writing editor boundary.
+# Auxiliary model slots: the editor owns its own writing/completion/rewrite
+# model routes and keeps ui-settings-models disabled.
+- id: auxiliary-model
+  disabled: true
+- id: auxiliary-model-session-title
+  disabled: true
+- id: auxiliary-model-timeline-report
+  disabled: true
+- id: auxiliary-model-translation
+  disabled: true
+- id: auxiliary-model-auto-review
+  disabled: true
+# Session full-text search warmup serves the official sidebar search, which is
+# disabled (ui-workspace is off); the editor uses its own workspace search.
+- id: session-search-sqlite
+  disabled: true
+# Vendor CLI account and upstream CLI skill registries target coding-agent CLI
+# bundles rather than writing workspaces.
+- id: cli-account
+  disabled: true
+- id: upstream-skills
+  disabled: true
+# Official DeepSeek Harness desktop telemetry and product analytics must not
+# report from the third-party dsh-editor desktop profile.
+- id: desktop-product-telemetry
+  disabled: true
+- id: product-analytics
+  disabled: true
+# Subagent model selection settings belong to the disabled subagent surface.
+- id: subagent-model-selection-settings
+  disabled: true
+# External IDE/terminal app probing and launchers duplicate the editor's own
+# workspace navigation and do not belong in a writing app.
+- id: open-in-app
+  disabled: true
+- id: ui-open-in-app
+  disabled: true
+# Connector account sections target the disabled official Plugins page.
+- id: mcp-account
+  disabled: true
+- id: ui-connector-account
+  disabled: true
+# Duplicate right-sidebar file tree and official conversation environment
+# overlay; the editor provides its own left file tree and shell header.
+- id: ui-sidebar-files
+  disabled: true
+- id: ui-session-panel
+  disabled: true
+# Multi-device hub and remote connection pairing mount into the disabled
+# official settings chrome and are outside the local writing workflow.
+- id: device-hub
+  disabled: true
+- id: ui-device-info
+  disabled: true
+- id: remote-connection
+  disabled: true
+# Per-turn git working-tree diff tracking feeds the disabled ui-deliverables
+# coding surface.
+- id: workspace-changes
+  disabled: true
+# Official personalized creation and plugin recommendation action cards target
+# the disabled official chat tail and plugin-manager chrome.
+- id: action-cards
+  disabled: true
+- id: client-ui-action-cards
+  disabled: true
+- id: creation-recommendations
+  disabled: true
+- id: client-ui-creation-recommendations
+  disabled: true
+- id: plugin-recommendations
+  disabled: true
+- id: client-ui-plugin-recommendations
+  disabled: true

@@ -2,7 +2,7 @@ import { readPluginCatalog, type CatalogManager } from './catalog.ts'
 import { RETIRED_PLUGIN_PACKAGES } from '../../../apps/desktop/src/distribution-contract.ts'
 import { adaptNativeToolProjection, readNativeToolState, type NativeToolManager } from './native-tools.ts'
 import type { NativeToolState } from './preset-config.ts'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { registerHostRpc, type HostRpcContext } from 'dsh-manuscript/host-api'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -207,7 +207,7 @@ export function apply(ctx: Context): void {
     const profile = host.get('profileContext') as import('@deepseek-ai/dsh-app-boot').ProfileContext | undefined
     if (!profile) return false
     const { readProfilePatches, reconcileProfilePatches } = await import('@deepseek-ai/dsh-app-boot')
-    await reconcileProfilePatches(host.root, readProfilePatches('dsh-editor', profile), 'dsh-editor')
+    await reconcileProfilePatches(host[Context.root], readProfilePatches('dsh-editor', profile), 'dsh-editor')
     return true
   }
   let queue = Promise.resolve()

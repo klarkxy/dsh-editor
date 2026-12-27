@@ -114,6 +114,7 @@ describe('private editor workbench Host RPC', () => {
     expect(register).toHaveBeenCalledWith({
       kind: 'prefix',
       path: WORKBENCH_RPC_CHANNEL,
+      auth: 'required',
       handler: expect.any(Function),
     })
   })

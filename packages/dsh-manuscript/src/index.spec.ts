@@ -79,6 +79,23 @@ describe('manuscript Host workspace authority', () => {
     expect(resolveCalls.every((call) => call.cwd === canonical)).toBe(true)
   })
 
+  it('resolves DSH 0.4 WorkspaceEntity path via workspaceRegistry.environments.mainDirectory and accounts()', async () => {
+    const { host, canonical, resolveCalls } = fixture()
+    host.workspaceRegistry = {
+      resolveByPath: vi.fn(async () => ({
+        defaultEnvironmentId: 'env-default',
+        sessionIds: [],
+        accounts: (id: string) => id === 'session-1',
+      })),
+      environments: {
+        mainDirectory: (envId: string) => envId === 'env-default' ? canonical : undefined,
+      },
+    }
+    const access = await resolveWorkspaceAccess(host, 'session-1')
+    expect(access.workspace.path).toBe(canonical)
+    expect(resolveCalls.every((call) => call.cwd === canonical)).toBe(true)
+  })
+
   it('rejects an unknown or non-live session', async () => {
     const { host } = fixture({ live: false })
     await expect(resolveWorkspaceAccess(host, 'missing')).rejects.toMatchObject({ code: 'SESSION_NOT_FOUND' })

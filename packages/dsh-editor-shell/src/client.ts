@@ -24,7 +24,7 @@ export const name = 'dsh-editor-shell-client'
 export const inject = [
   'slots', 'sessions', 'workspaces', 'connection', 'configForms', 'settingsSchema', 'remote',
   'remote.session', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account', 'remote.workspaceFiles', 'remote.officeKit', 'remote.mcpManager',
-  'uiSession', 'locale', 'theme', 'shortcuts',
+  'uiSession', 'uiSession:sessionStatus', 'locale', 'theme', 'shortcuts',
 ] as const
 
 // Re-exports — keep the old monolith surface so existing callers and specs still work.

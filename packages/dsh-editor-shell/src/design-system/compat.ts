@@ -36,6 +36,8 @@ const ALIAS_MAP: Record<string, string> = {
   'link': 'link',
 
   // 原稿 follow-up：剩余颜色别名按语义归类（字体复合与静态色阶仍 pending）。
+  'appearance-selected-border': 'accent-border',
+  'appearance-selected-fill': 'selected',
   'bg-document-preview': 'raised',
   'bg-document-selection': 'accent-soft',
   'bg-l1': 'surface',
@@ -48,6 +50,7 @@ const ALIAS_MAP: Record<string, string> = {
   'bg-overlay': 'scrim',
   'bg-mask-drop': 'accent-soft',
   'bg-multi-select': 'selected',
+  'bg-presentation-stage': 'sunken',
   'bg-skeleton': 'sunken',
   'border-inverted': 'line-strong',
   'border-inverted2': 'line-strong',
@@ -76,9 +79,7 @@ const ALIAS_MAP: Record<string, string> = {
   'file-diff-deleted-bg': 'danger-soft',
   'file-diff-deleted-gutter': 'danger-soft',
   'file-diff-deleted-marker': 'danger',
-  'fill-l1': 'hover',
   'fill-tsp-secondary': 'hover',
-  'fill-l2': 'selected',
   'fill-tertiary': 'sunken',
   'interactive-bg-hover-accent': 'accent-soft',
   'interactive-bg-hover-solid': 'surface',

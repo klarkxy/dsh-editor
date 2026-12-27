@@ -56,7 +56,7 @@ describe('shell client inject', () => {
     expect(inject).toEqual([
       'slots', 'sessions', 'workspaces', 'connection', 'configForms', 'settingsSchema', 'remote',
       'remote.session', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account', 'remote.workspaceFiles', 'remote.officeKit', 'remote.mcpManager',
-      'uiSession', 'locale', 'theme', 'shortcuts',
+      'uiSession', 'uiSession:sessionStatus', 'locale', 'theme', 'shortcuts',
     ])
   })
 

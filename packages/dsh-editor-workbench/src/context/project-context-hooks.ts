@@ -61,9 +61,9 @@ export async function assembleProjectRules(ctx: Context, assembly: PromptAssembl
   return {
     ...assembly,
     sections: [...assembly.sections.filter(section => !owned.has(section.name)),
-      ...(globals ? [{ name: 'dsh-editor:global-preferences', text: '{{editor_global_preferences}}' }] : []),
-      { name: 'dsh-editor:project-rules', text: '{{editor_project_rules}}' },
-      ...(handoffText ? [{ name: 'dsh-editor:handoff', text: '{{editor_handoff}}' }] : []),
+      ...(globals ? [{ name: 'dsh-editor:global-preferences', text: '{{editor_global_preferences}}', order: 10300 }] : []),
+      { name: 'dsh-editor:project-rules', text: '{{editor_project_rules}}', order: 10310 },
+      ...(handoffText ? [{ name: 'dsh-editor:handoff', text: '{{editor_handoff}}', order: 10320 }] : []),
     ],
     // Substitution results are never parsed again: literal {{...}} in user files stays literal.
     variables: { ...assembly.variables, editor_global_preferences: globals,

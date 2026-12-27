@@ -5,7 +5,7 @@ import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { resolveDshInstallation } from './dsh-cli.mjs'
 
-// Pinned patch on @deepseek-ai/dsh-client-ui-settings-account@0.2.2-rc.5:
+// Pinned patch on @deepseek-ai/dsh-client-ui-settings-account@0.4.0-rc.1:
 // the desktop onboarding entry used to cover the whole workspace with a
 // 「正在加载设置…」 surface while the onboarding controller was still loading,
 // even when no onboarding would ever be shown. The patch makes it render

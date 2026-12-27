@@ -72,15 +72,20 @@ function stageTarball(name) {
   if (name === '@klarkxy/dsh-zhihu') {
     // On-demand public plugin: test its published artifact without adding it to the distribution.
     const pm = resolveBundledPackageManager(process.execPath)
-    const result = spawnSync(pm.command, [...pm.args, 'exec', 'npm', 'pack', name + '@0.1.10', '--ignore-scripts', '--json', '--pack-destination', staging], { cwd: root, env: { ...process.env, ...pm.env }, encoding: 'utf8', windowsHide: true, timeout: 120000 })
+    const result = spawnSync(pm.command, [...pm.args, 'exec', 'npm', 'pack', name + '@0.3.20', '--ignore-scripts', '--json', '--pack-destination', staging], { cwd: root, env: { ...process.env, ...pm.env }, encoding: 'utf8', windowsHide: true, timeout: 120000 })
     if (result.status !== 0) throw new Error(`optional Zhihu fixture download failed (${result.status}, ${result.signal}, ${result.error?.message ?? ''}): ${result.stdout}\n${result.stderr}`)
-    const archive = path.join(staging, 'klarkxy-dsh-zhihu-0.1.10.tgz')
+    const archive = path.join(staging, 'klarkxy-dsh-zhihu-0.3.20.tgz')
     const contents = spawnSync('tar', ['-xOf', path.basename(archive), 'package/package.json'], { cwd: staging, encoding: 'utf8', windowsHide: true })
     if (contents.status !== 0) throw new Error('cannot read optional fixture manifest: ' + contents.stderr)
     const pkg = JSON.parse(contents.stdout)
-    if (pkg.name !== name || pkg.version !== '0.1.10') throw new Error('optional fixture identity mismatch')
+    if (pkg.name !== name || pkg.version !== '0.3.20') throw new Error('optional fixture identity mismatch')
+    const patchContents = spawnSync('tar', ['-xOf', path.basename(archive), 'package/cordis.patch.yml'], { cwd: staging, encoding: 'utf8', windowsHide: true })
+    const patchYml = patchContents.status === 0 ? patchContents.stdout : ''
+    const allInserts = pkg.dshEditor.inserts ?? []
+    const bundleEntries = [...(pkg.dshEditor.entries ?? []), ...allInserts.filter((item) => hasEntry(patchYml, item.id))]
+    const presetOnlyInserts = allInserts.filter((item) => !hasEntry(patchYml, item.id))
     publicPluginPackages.push(name)
-    pluginManifests.push({ name, entries: pkg.dshEditor.entries ?? [], inserts: pkg.dshEditor.inserts ?? [] })
+    pluginManifests.push({ name, entries: bundleEntries, inserts: presetOnlyInserts })
     return archive.replaceAll('\\', '/')
   }
   const manifest = manifestFor(name)
