@@ -55,11 +55,11 @@ export async function apply(ctx: Context, config: ShellFeatureConfig = {}): Prom
       else delete preferences.modelsReady
     }
   }, 'shell.writing-model-readiness')
-  /* Host compositions (dsh-web-app >= 0.4.0) mount deepseek-chat-import directly;
-     only fall back to mounting it here when the loader has no enabled row for it
-     and the service is not already provided (e.g. stripped unit tests). */
+  /* Host compositions (dsh-web-app >= 0.4.0) declare deepseek-chat-import directly;
+     only fall back to mounting it here when the loader has no entry for it at all
+     (respecting explicit disabled: true) and the service is not already provided. */
   const hasLoaderChatImport = [...loader.entries()].some(
-    (entry) => !entry.disabled && entry.id.replace(/^include:/, '') === 'deepseek-chat-import',
+    (entry) => entry.id.replace(/^include:/, '') === 'deepseek-chat-import',
   )
   if (typeof ctx.plugin === 'function' && !hasLoaderChatImport && !ctx.get('deepseekChatImport', true)) {
     ctx.plugin(DeepseekChatImportService)

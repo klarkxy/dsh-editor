@@ -120,7 +120,12 @@ async function dispatchHostRpc(
   }
   const chunks: Buffer[] = []
   let received = 0
+  const abortBodyRead = () => {
+    req.destroy()
+  }
+  signal.addEventListener('abort', abortBodyRead, { once: true })
   try {
+    signal.throwIfAborted()
     for await (const chunk of req) {
       signal.throwIfAborted()
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -143,6 +148,8 @@ async function dispatchHostRpc(
     res.writeHead(500)
     res.end(`handler failure: ${String(error)}`)
     return
+  } finally {
+    signal.removeEventListener('abort', abortBodyRead)
   }
   let body: unknown
   try {
