@@ -10,6 +10,7 @@ import { reconcileReferencePreviewPath } from '../model/reference-preview.ts'
 import { type SearchHit } from '../model/search-panel.ts'
 import { t } from '../i18n/index.ts'
 import type { Dispatch, SetStateAction } from 'react'
+import { nextTxtImportDestination, preflightImportedTxtFile, prepareTxtImportTargetDirectory, validateAndDecodeImportedTxt } from './txt-import.ts'
 
 type TreeCreateRequest = { kind: 'file' | 'folder'; directory: string }
 type FileMenuState = { kind: FileMenuKind; path: string; x: number; y: number } | null
@@ -48,6 +49,7 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
   const [managePath, setManagePath] = useState<string | null>(null)
   const [manageBusy, setManageBusy] = useState(false)
   const [manageNote, setManageNote] = useState('')
+  const [txtImportBusy, setTxtImportBusy] = useState(false)
   const fileManageReturnFocus = useRef<HTMLElement | null>(null)
   const menuYieldsToDialog = useRef(false)
 
@@ -333,9 +335,115 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
     activePath: path,
   })), [fileSession, fileMenu, path])
 
+  const importTxtFiles = useCallback(async (files: readonly File[]) => {
+    if (!fileSession || txtImportBusy || files.length === 0) return
+    if (!(await saveEditorBeforeAction())) return
+    setTxtImportBusy(true)
+    try {
+      const preparedDir = await prepareTxtImportTargetDirectory({
+        listDirectory: () => safeRpcCall<{ entries?: { name: string; type: 'file' | 'directory' | 'other' }[] }>(() =>
+          ctx.connection.rpc.call('/manuscript', 'tree.list', {
+            sessionId: fileSession.sessionId,
+            path: '正文',
+          })),
+        createDirectory: () => safeRpcCall<{ path: string }>(() =>
+          ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'directory.create', {
+            sessionId: fileSession.sessionId,
+            path: '正文',
+          })),
+      })
+      if (!preparedDir.ok) {
+        setWorkbenchNote(t('note.txtImportAllFailed', { details: errorMessage(preparedDir.error as Parameters<typeof errorMessage>[0]) }))
+        return
+      }
+      const existing = preparedDir.existingNames
+      const imported: Array<{ sourceName: string; path: string }> = []
+      const skipped: Array<{ sourceName: string; reason: string }> = []
+      const failed: Array<{ sourceName: string; reason: string }> = []
+      for (const file of files) {
+        try {
+          const preflight = preflightImportedTxtFile({ name: file.name, size: file.size })
+          if (!preflight.ok) {
+            if (preflight.kind === 'skipped') skipped.push({ sourceName: file.name, reason: preflight.reason })
+            else failed.push({ sourceName: file.name, reason: preflight.reason })
+            continue
+          }
+          const bytes = new Uint8Array(await file.arrayBuffer())
+          const validated = validateAndDecodeImportedTxt({ name: file.name, bytes })
+          if (!validated.ok) {
+            if (validated.kind === 'skipped') skipped.push({ sourceName: file.name, reason: validated.reason })
+            else failed.push({ sourceName: file.name, reason: validated.reason })
+            continue
+          }
+          let destination = nextTxtImportDestination(file.name, existing, '正文')
+          let created = false
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            const result = await safeRpcCall(() =>
+              ctx.connection.rpc.call('/manuscript', 'file.create', {
+                sessionId: fileSession.sessionId,
+                path: destination.path,
+                text: validated.text,
+              }))
+            if (result.ok) {
+              created = true
+              break
+            }
+            const message = errorMessage(result)
+            if (attempt === 2 || !/exist|already|已存在/i.test(message)) {
+              throw new Error(message)
+            }
+            existing.add(destination.name.toLowerCase())
+            destination = nextTxtImportDestination(file.name, existing, '正文')
+          }
+          if (!created) throw new Error(t('error.generic'))
+          existing.add(destination.name.toLowerCase())
+          imported.push({ sourceName: file.name, path: destination.path })
+        } catch (error) {
+          failed.push({
+            sourceName: file.name,
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+      if (imported.length > 0) {
+        const first = imported[0]!
+        setTreeExpansionPath(first.path)
+        setTreeRevision((value) => value + 1)
+        openDocument(first.path)
+        setContentRevision((value) => value + 1)
+      }
+      if (skipped.length === 0 && failed.length === 0) {
+        if (imported.length === 1) {
+          setWorkbenchNote(t('note.txtImportedSingle', { path: imported[0]!.path }))
+        } else {
+          const sample = imported.slice(0, 3).map((item) => item.path).join('、')
+          setWorkbenchNote(t('note.txtImportedBatch', { count: imported.length, sample }))
+        }
+      } else {
+        const details = [...skipped, ...failed]
+          .slice(0, 3)
+          .map((item) => `${item.sourceName} (${item.reason})`)
+          .join('; ')
+        if (imported.length === 0) {
+          setWorkbenchNote(t('note.txtImportAllFailed', { details }))
+        } else {
+          setWorkbenchNote(t('note.txtImportSummary', {
+            imported: imported.length,
+            skipped: skipped.length,
+            failed: failed.length,
+            details,
+          }))
+        }
+      }
+    } finally {
+      setTxtImportBusy(false)
+    }
+  }, [ctx, fileSession, openDocument, saveEditorBeforeAction, txtImportBusy])
+
   return {
     createNote, treeCreateRequest, createBusy, fileMenu, setFileMenu, chapterOps, setChapterOps,
     clipboard, deleteTarget, renameTarget, setRenameTarget, managePath, manageBusy, manageNote, setManageNote,
+    txtImportBusy, importTxtFiles,
     fileManageReturnFocus, openImagePreview, openFileMenu, yieldMenuToDialog, restoreTreeTriggerIfMenuDismissed,
     closeFileMenu, beginChapterSplit, beginChapterMerge, applyChapterOps, parentOf,
     openRenameDialog, closeRenameDialog, renameManaged, submitRenameEntry, closeRenameEntryDialog,

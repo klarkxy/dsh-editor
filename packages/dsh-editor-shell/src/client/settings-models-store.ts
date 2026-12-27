@@ -14,6 +14,14 @@ import type {
   SettingsNamespaceView,
   SettingsPathOpView,
 } from '../dsh-compat.ts'
+export {
+  CONNECTION_TEST_PROTOCOLS,
+  effectiveEndpointPreview,
+  isLocalNetworkHost,
+  isLoopbackHost,
+  isValidEndpointBaseURL,
+  normalizeBaseURL,
+} from '../provider-endpoint.ts'
 
 export function isSettingsConflict(code: string | undefined): boolean {
   return code === 'settings/conflict' || code === 'settings-conflict'
@@ -432,16 +440,89 @@ export function reasoningEffortsFromCatalog(
 
 export type CatalogField = 'context' | 'max' | 'input' | 'reasoning'
 
+type DocumentedReasoningRule = {
+  readonly pattern: RegExp
+  readonly efforts: readonly string[]
+  readonly canDisable: boolean
+}
+
 /**
- * The draft patch one catalog fact contributes to a model row. Only empty
- * fields are patched — a value the author or discovery already set always
- * wins — and every write still lands in the draft until the card is saved.
+ * Upstream-documented reasoning effort families used as the final fallback
+ * after explicit `reasoningEfforts`, discovery metadata, and `models.dev`.
+ * Covers gateway-only model IDs absent from the bundled catalog without
+ * patching upstream `@deepseek-ai/dsh-llm-pi-ai`.
+ */
+const DOCUMENTED_REASONING_RULES: readonly DocumentedReasoningRule[] = [
+  {
+    pattern: /^grok-(?:4\.[6-9]|[5-9](?:\.\d+)?)(?:[-_.]|$)/i,
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+    canDisable: false,
+  },
+  {
+    pattern: /^gemini-4-carbon(?:[-_.]|$)/i,
+    efforts: ['low', 'medium', 'high'],
+    canDisable: false,
+  },
+  {
+    pattern: /^gemini-4-(?:hydrogen|neon)(?:[-_.]|$)/i,
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+    canDisable: false,
+  },
+  {
+    pattern: /^deepseek-(?:v4(?:\.\d+)?(?:[-_.]|$)|v[5-9](?:[-_.]|$)|r[1-9](?:[-_.]|$))/i,
+    efforts: ['none', 'low', 'high', 'max'],
+    canDisable: true,
+  },
+  {
+    pattern: /^(?:gpt-6|gpt-5|o[134])(?:[-_.]|$)/i,
+    efforts: ['low', 'medium', 'high', 'xhigh'],
+    canDisable: false,
+  },
+  {
+    pattern: /^(?:kiro-)?claude-(?:opus|sonnet|haiku)-(?:[4-9](?:[.-]\d+)?)(?:[-_.]|$)/i,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    canDisable: false,
+  },
+  {
+    pattern: /^kimi-k3(?:\.\d+)*(?:[-_.]|$)/i,
+    efforts: ['low', 'high', 'max'],
+    canDisable: false,
+  },
+  {
+    pattern: /^minimax-m(?:4|3\.1)(?:[-_.]|$)/i,
+    efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    canDisable: false,
+  },
+]
+
+/** Infer documented reasoning efforts for a model ID (supports `vendor/model` prefix). */
+export function documentedReasoningForModel(
+  modelId: unknown,
+): { efforts: string[]; canDisable: boolean } | undefined {
+  if (typeof modelId !== 'string') return undefined
+  const trimmed = modelId.trim()
+  if (trimmed.length === 0) return undefined
+  const slash = trimmed.lastIndexOf('/')
+  const bare = slash >= 0 ? trimmed.slice(slash + 1) : trimmed
+  if (bare.length === 0) return undefined
+  const rule = DOCUMENTED_REASONING_RULES.find((candidate) => candidate.pattern.test(bare))
+  if (rule === undefined) return undefined
+  return { efforts: [...rule.efforts], canDisable: rule.canDisable }
+}
+
+/**
+ * The draft patch one catalog fact contributes to a model row.
+ *
+ * Strict priority for reasoning efforts:
+ * explicit `reasoningEfforts` > discovery > `models.dev` (`facts.reasoning`) >
+ * documented family fallback ({@link documentedReasoningForModel}).
+ * Only empty fields are patched — values already set on the draft always win.
  */
 export function catalogFill(
   model: Record<string, unknown>,
   family: ModelFamily,
   api: string | undefined,
-  facts: CatalogFacts,
+  facts: CatalogFacts = {},
 ): { patch: Record<string, unknown>; fields: CatalogField[] } {
   const patch: Record<string, unknown> = {}
   const fields: CatalogField[] = []
@@ -458,8 +539,9 @@ export function catalogFill(
     patch[inputKey] = [...facts.input]
     fields.push('input')
   }
-  if (family === 'pi-ai' && model['reasoningEfforts'] === undefined && facts.reasoning !== undefined && facts.reasoning !== false) {
-    const efforts = reasoningEffortsFromCatalog(api, facts.reasoning)
+  if (family === 'pi-ai' && model['reasoningEfforts'] === undefined && facts.reasoning !== false) {
+    const reasoningSpec = facts.reasoning ?? documentedReasoningForModel(model['id'])
+    const efforts = reasoningEffortsFromCatalog(api, reasoningSpec)
     if (efforts !== undefined) {
       patch['reasoningEfforts'] = efforts
       fields.push('reasoning')
@@ -566,140 +648,7 @@ export function routeFailure(route: string, taken: string[]): 'routeInvalid' | '
   return undefined
 }
 
-/* ── 添加接口卡片用的纯逻辑：URL 规范化、路由/名称推导、失败分类 ── */
-
-/* 常见兼容网关会把「接口路径」当 Base URL 贴出来；发现请求自己会再拼这些
-   后缀,所以录入时把结尾的调用路径剥掉,只留真正的 Base URL。 */
-const LISTING_PATH_SUFFIXES = ['/chat/completions', '/completions', '/responses', '/messages', '/models']
-
-/**
- * Whether a hostname sits on the local network: `localhost`, `*.localhost`,
- * `*.local`, single-label hosts, the IPv6 loopback and the private IPv4
- * ranges (127/8, 10/8, 172.16/12, 192.168/16, 169.254/16).
- */
-export function isLocalNetworkHost(hostname: string): boolean {
-  let host = hostname.trim().toLowerCase()
-  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
-  if (host === '' || host === '::1') return true
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true
-  const ip = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/)
-  if (ip !== null) {
-    const a = Number(ip[1])
-    const b = Number(ip[2])
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)
-  }
-  return !host.includes('.')
-}
-
-/**
- * Only loopback hosts (`localhost`, `*.localhost`, `127/8`, `::1`) auto-default
- * schemeless inputs to plaintext `http://`. Non-loopback LAN addresses default
- * to `https://` unless the caller explicitly specifies `http://`.
- */
-export function isLoopbackHost(hostname: string): boolean {
-  let host = hostname.trim().toLowerCase()
-  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
-  if (host === 'localhost' || host.endsWith('.localhost')) return true
-  if (host === '::1' || host === '0:0:0:0:0:0:0:1' || host === '0000:0000:0000:0000:0000:0000:0000:0001') return true
-  const ip = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (ip !== null) {
-    const octets = [Number(ip[1]), Number(ip[2]), Number(ip[3]), Number(ip[4])]
-    return octets[0] === 127 && octets.every((octet) => octet >= 0 && octet <= 255)
-  }
-  return false
-}
-
-function isValidIpv6Literal(candidate: string): boolean {
-  if (!candidate.includes(':')) return false
-  try {
-    const parsed = new URL(`http://[${candidate}]`)
-    return parsed.hostname.startsWith('[') && parsed.hostname.endsWith(']')
-  } catch {
-    return false
-  }
-}
-
-/* 没写协议时从输入开头还原主机名并按需为裸 IPv6 补方括号:`host:port/path`、
-   `[v6]:port`、`::1/v1` 和 `::1:11434/v1` 都可安全交给 URL 解析与 isLoopbackHost。 */
-function parseSchemelessAuthority(url: string): { host: string; authorityWithRest: string } {
-  const sep = url.search(/[/?#]/)
-  const head = sep === -1 ? url : url.slice(0, sep)
-  const rest = sep === -1 ? '' : url.slice(sep)
-  if (head.startsWith('[')) {
-    const end = head.indexOf(']')
-    return { host: end === -1 ? head.slice(1) : head.slice(1, end), authorityWithRest: url }
-  }
-  const first = head.indexOf(':')
-  if (first === -1) return { host: head, authorityWithRest: url }
-  const second = head.indexOf(':', first + 1)
-  if (second === -1) return { host: head.slice(0, first), authorityWithRest: url }
-  const last = head.lastIndexOf(':')
-  const addr = head.slice(0, last)
-  const port = head.slice(last + 1)
-  if (/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 && isValidIpv6Literal(addr) && isLoopbackHost(addr)) {
-    return { host: addr, authorityWithRest: `[${addr}]:${port}${rest}` }
-  }
-  if (isValidIpv6Literal(head)) return { host: head, authorityWithRest: `[${head}]${rest}` }
-  if (/^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 && isValidIpv6Literal(addr)) {
-    return { host: addr, authorityWithRest: `[${addr}]:${port}${rest}` }
-  }
-  return { host: head, authorityWithRest: url }
-}
-
-/**
- * The Base URL a typed/pasted value denotes. When the scheme is missing it
- * adds `http://` only for loopback hosts (see isLoopbackHost) and `https://`
- * otherwise, wraps schemeless bare IPv6 literals in brackets, drops trailing
- * slashes, and repeatedly strips a trailing API call path
- * (`/v1/chat/completions` → `/v1`; for `anthropic-messages`, also strips
- * trailing `/v1` since the upstream Anthropic client appends `/v1/messages`).
- * Query strings are left alone.
- */
-export function normalizeBaseURL(raw: string, protocol?: string): string {
-  let url = raw.trim()
-  if (url === '') return ''
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(url)) {
-    if (url.startsWith('/')) return ''
-    const { host, authorityWithRest } = parseSchemelessAuthority(url)
-    url = `${isLoopbackHost(host) ? 'http' : 'https'}://${authorityWithRest}`
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return url.replace(/\/+$/, '')
-  }
-  if (!parsed.host) return url.replace(/\/+$/, '')
-  let pathname = parsed.pathname.replace(/\/+$/, '')
-  for (;;) {
-    const lower = pathname.toLowerCase()
-    const suffix = LISTING_PATH_SUFFIXES.find((tail) => lower.endsWith(tail))
-    if (suffix === undefined) break
-    pathname = pathname.slice(0, pathname.length - suffix.length).replace(/\/+$/, '')
-  }
-  if (protocol === 'anthropic-messages' && pathname.toLowerCase().endsWith('/v1')) {
-    pathname = pathname.slice(0, pathname.length - '/v1'.length).replace(/\/+$/, '')
-  }
-  if (protocol === 'google-generative-ai' && pathname === '' && parsed.hostname.toLowerCase() === 'generativelanguage.googleapis.com') {
-    pathname = '/v1beta'
-  }
-  return `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}${parsed.hash}`
-}
-
-/**
- * Synchronous endpoint URL validity shared between Connect and Save so manual
- * model mode cannot submit empty, non-HTTP(S), or hostless URLs.
- */
-export function isValidEndpointBaseURL(raw: string, protocol?: string): boolean {
-  const normalized = normalizeBaseURL(raw, protocol)
-  if (normalized === '') return false
-  try {
-    const parsed = new URL(normalized)
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.trim() !== ''
-  } catch {
-    return false
-  }
-}
+/* ── 添加接口卡片用的纯逻辑：路由/名称推导、失败分类 ── */
 
 /* 第二级公共后缀:域名像 foo.example.com.cn 时,路由取 example 而不是 com。 */
 const SECOND_LEVEL_TLDS: ReadonlySet<string> = new Set(['com', 'co', 'net', 'org', 'ac', 'gov', 'edu'])
