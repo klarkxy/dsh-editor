@@ -2,7 +2,12 @@
 
 本文件按版本记录变化，尚未发布的进展集中在「未发布」段；安装、升级和回滚步骤以 [使用者指南](docs/user-guide.md) 为准。
 
-## 0.6.0 - 2026-12-28
+## 0.6.1 - 2026-12-28
+
+### 发行检查修复
+
+- `e2e/desktop.mjs` 在 Windows 干净环境兜底解压 Electron 压缩包时改用系统内置 `tar.exe -xf`，避免在 PowerShell 7（`pwsh`）子环境中调用 `powershell.exe Expand-Archive` 因继承 `PSModulePath` 触发 .NET 方法签名不匹配而失败。
+- `0.6.0` 的干净环境发版检查未通过，未公开发行；以下变化由 `0.6.1` 一并交付。
 
 ### 宿主升级
 

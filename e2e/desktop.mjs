@@ -49,11 +49,14 @@ if (!existsSync(electronExecutable)) {
   await rm(electronDist, { recursive: true, force: true })
   await mkdir(electronDist, { recursive: true })
   if (process.platform === 'win32') {
-    const escaped = (value) => value.replaceAll("'", "''")
+    // Use Windows' built-in bsdtar instead of `powershell.exe Expand-Archive`:
+    // when invoked from PowerShell 7 (`pwsh`), inherited PSModulePath causes
+    // Windows PowerShell 5.1 to load PowerShell 7's Archive module and fail on
+    // the 3-argument .NET Core ExtractToDirectory overload.
     await new Promise((resolvePromise, reject) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${escaped(zipPath)}' -DestinationPath '${escaped(electronDist)}' -Force`], { stdio: 'inherit', windowsHide: true })
+      const child = spawn('tar.exe', ['-xf', zipPath, '-C', electronDist], { stdio: 'inherit', windowsHide: true })
       child.on('error', reject)
-      child.on('exit', (code) => code === 0 ? resolvePromise() : reject(new Error(`Expand-Archive exited ${code}`)))
+      child.on('exit', (code) => code === 0 ? resolvePromise() : reject(new Error(`tar.exe exited ${code}`)))
     })
   } else {
     await new Promise((resolvePromise, reject) => {
