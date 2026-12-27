@@ -379,23 +379,42 @@ async function probeWeb(browser, name, expectedPlugins, index) {
     const ready = await waitReady(port, child, stdout)
     const origin = ready.origin
     await page.goto(ready.href, { waitUntil: 'domcontentloaded' })
-    await page.waitForTimeout(2_000)
     await page.waitForFunction(() => document.body !== null && document.body.children.length > 0)
     const onboardingContinue = page.getByRole('button', { name: '继续', exact: true })
-    for (let step = 0; step < 5 && await onboardingContinue.isVisible({ timeout: 1_000 }).catch(() => false) && await onboardingContinue.isEnabled().catch(() => false); step += 1) {
-      await onboardingContinue.click()
-      await page.waitForTimeout(500)
-    }
     const configureLater = page.getByRole('button', { name: '稍后配置', exact: true })
-    if (index === 0) await configureLater.waitFor({ state: 'visible', timeout: 5_000 }).catch(() => {})
-    if (await configureLater.isVisible({ timeout: 2_000 }).catch(() => false)) {
-      await configureLater.click()
-      await page.waitForTimeout(500)
-    }
     const welcome = page.getByRole('dialog', { name: '开始使用', exact: true })
-    if (await welcome.isVisible()) {
-      await welcome.getByRole('button', { name: '关闭', exact: true }).click()
-      await welcome.waitFor({ state: 'hidden' })
+    const onboarding = onboardingContinue.or(configureLater).or(welcome).first()
+    // Wait for first-run onboarding modal hydration before probing; Playwright's
+    // isVisible() returns immediately without waiting, which raced past 0.4.0's
+    // "预览版说明" modal on clean runners. Keep a bounded 2s wait on subsequent
+    // boots in case an in-memory onboarding notice reappears after restart.
+    await onboarding.waitFor({ state: 'visible', timeout: index === 0 ? 10_000 : 2_000 }).catch(() => {})
+    for (let step = 0; step < 8; step += 1) {
+      if (await onboardingContinue.isVisible().catch(() => false)) {
+        if (await onboardingContinue.isEnabled().catch(() => false)) {
+          await onboardingContinue.click()
+          await page.waitForTimeout(500)
+          await onboarding.waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {})
+          continue
+        }
+        await page.waitForTimeout(250)
+        continue
+      }
+      if (await configureLater.isVisible().catch(() => false)) {
+        await configureLater.click()
+        await page.waitForTimeout(500)
+        await onboardingContinue.or(welcome).first().waitFor({ state: 'visible', timeout: 2_000 }).catch(() => {})
+        continue
+      }
+      if (await welcome.isVisible().catch(() => false)) {
+        await welcome.getByRole('button', { name: '关闭', exact: true }).click()
+        await welcome.waitFor({ state: 'hidden' })
+        continue
+      }
+      break
+    }
+    if (await onboarding.isVisible().catch(() => false)) {
+      throw new Error(`${name}: onboarding dialog remained visible after dismissal loop`)
     }
     const overlay = page.locator(S.manuscriptOverlay)
     const expectsManuscript = expectedPlugins.includes('dsh-manuscript')
@@ -504,4 +523,7 @@ console.log(`matrix report ${path.relative(root, path.join(out, 'report.json'))}
 console.log(`states ${report.states.length}`)
 console.log(`transitions ${report.transitions.length}`)
 console.log(`issues ${report.issues.length}`)
-if (report.issues.length) process.exitCode = 1
+if (report.issues.length) {
+  for (const issue of report.issues) console.error(issue)
+  process.exitCode = 1
+}
