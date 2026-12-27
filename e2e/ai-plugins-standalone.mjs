@@ -100,16 +100,33 @@ async function boot(label) {
   page.on('pageerror', error => report.errors.push(error.message))
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   await page.getByRole('button', { name: '插件', exact: true }).waitFor()
-  await page.getByRole('button', { name: '继续', exact: true }).waitFor({ timeout: 5000 }).catch(() => {})
-  for (let i = 0; i < 5; i++) {
-    const next = page.getByRole('button', { name: '继续', exact: true })
-    if (!await next.isVisible() || !await next.isEnabled()) break
-    await next.click(); await delay(500)
-  }
+  const next = page.getByRole('button', { name: '继续', exact: true })
   const later = page.getByRole('button', { name: '稍后配置', exact: true })
-  if (await later.isVisible()) await later.click()
   const welcome = page.getByRole('dialog', { name: '开始使用', exact: true })
-  if (await welcome.isVisible()) await welcome.getByRole('button', { name: '关闭', exact: true }).click()
+  const onboarding = next.or(later).or(welcome).first()
+  await onboarding.waitFor({ state: 'visible', timeout: label === '00-default-on' ? 10000 : 2000 }).catch(() => {})
+  for (let i = 0; i < 8; i++) {
+    if (await next.isVisible().catch(() => false)) {
+      if (await next.isEnabled().catch(() => false)) {
+        await next.click(); await delay(500)
+        await onboarding.waitFor({ state: 'visible', timeout: 2000 }).catch(() => {})
+        continue
+      }
+      await delay(250)
+      continue
+    }
+    if (await later.isVisible().catch(() => false)) {
+      await later.click(); await delay(500)
+      await next.or(welcome).first().waitFor({ state: 'visible', timeout: 2000 }).catch(() => {})
+      continue
+    }
+    if (await welcome.isVisible().catch(() => false)) {
+      await welcome.getByRole('button', { name: '关闭', exact: true }).click()
+      await welcome.waitFor({ state: 'hidden' })
+      continue
+    }
+    break
+  }
   await page.screenshot({ path: resolve(output, label + '.png'), fullPage: true })
 }
 async function settings() {
