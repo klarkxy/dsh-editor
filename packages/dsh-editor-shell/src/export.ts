@@ -76,13 +76,22 @@ function deriveChapterHeading(filePath: string): { raw: string; display: string 
   return { raw, display: stripped || raw }
 }
 
+function firstNonEmptyLine(text: string): string {
+  for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed.length > 0) return trimmed
+  }
+  return ''
+}
+
 function hasChapterHeadingAtStart(rawText: string, cleanedBody: string, title: { raw: string; display: string }): boolean {
-  if (/^\s{0,3}#{1,6}[ \t]+/.test(rawText.replace(/^\uFEFF/, ''))) return true
-  const firstLine = (cleanedBody.match(/^\s*\S[^\r\n]*/)?.[0] ?? '').trim()
+  const firstRawLine = firstNonEmptyLine(rawText)
+  if (/^#{1,6}[ \t]+\S/.test(firstRawLine)) return true
+  const firstLine = firstNonEmptyLine(cleanedBody)
   if (!firstLine) return false
   if (firstLine === title.display || firstLine === title.raw) return true
   /* 纯数字文件名（如 010.txt）若正文首行已是独立短标题行后跟空行（如「第十章\n\n…」），不再补数字文件名。 */
-  if (/^\d+$/.test(title.raw) && /^\s*[^\r\n]{1,40}\r?\n[ \t]*\r?\n/.test(cleanedBody)) return true
+  if (/^\d+$/.test(title.raw) && /^[^\r\n]{1,40}\r?\n[ \t]*\r?\n/.test(cleanedBody)) return true
   return false
 }
 

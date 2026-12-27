@@ -16,6 +16,7 @@ export type ConnectionTestPayload = {
   model?: unknown
   api?: unknown
   baseURL?: unknown
+  preserveBaseURL?: unknown
   apiKey?: unknown
   credentialRef?: unknown
 }
@@ -118,36 +119,41 @@ function sanitizeEndpointForDisplay(endpoint: string, apiKey: string | undefined
   }
 }
 
-async function boundedText(response: Response): Promise<string> {
+async function boundedText(response: Response): Promise<{ text: string; truncated: boolean }> {
   const declared = Number(response.headers.get('content-length') ?? Number.NaN)
   if (Number.isFinite(declared) && declared > CONNECTION_TEST_BODY_LIMIT) {
     await response.body?.cancel().catch(() => undefined)
-    return ''
+    return { text: '', truncated: true }
   }
-  if (response.body === null) return ''
+  if (response.body === null) return { text: '', truncated: false }
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
+  let truncated = false
   try {
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
+      if (total + value.byteLength > CONNECTION_TEST_BODY_LIMIT) {
+        const room = CONNECTION_TEST_BODY_LIMIT - total
+        if (room > 0) chunks.push(value.subarray(0, room))
+        total = CONNECTION_TEST_BODY_LIMIT
+        truncated = true
+        break
+      }
       total += value.byteLength
-      if (total > CONNECTION_TEST_BODY_LIMIT) return ''
       chunks.push(value)
     }
   } finally {
     await reader.cancel().catch(() => undefined)
   }
-  const body = new Uint8Array(Math.min(total, CONNECTION_TEST_BODY_LIMIT))
+  const body = new Uint8Array(total)
   let offset = 0
   for (const chunk of chunks) {
-    const room = body.byteLength - offset
-    if (room <= 0) break
-    body.set(chunk.byteLength > room ? chunk.subarray(0, room) : chunk, offset)
-    offset += Math.min(chunk.byteLength, room)
+    body.set(chunk, offset)
+    offset += chunk.byteLength
   }
-  return new TextDecoder().decode(body)
+  return { text: new TextDecoder().decode(body), truncated }
 }
 
 function extractErrorMessage(text: string, apiKey: string | undefined): string {
@@ -228,6 +234,29 @@ function extractReplyText(api: string, body: unknown): string {
   return ''
 }
 
+function isRecognizedInferenceResponse(api: string, body: unknown): boolean {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return false
+  const record = body as Record<string, unknown>
+  if (api === 'openai-completions') {
+    return Array.isArray(record['choices']) && record['choices'].length > 0
+  }
+  if (api === 'openai-responses') {
+    if (typeof record['output_text'] === 'string') return true
+    if (Array.isArray(record['output']) && record['output'].length > 0) return true
+    if (typeof record['id'] === 'string' && record['object'] === 'response') return true
+    return false
+  }
+  if (api === 'anthropic-messages') {
+    if (Array.isArray(record['content']) && record['content'].length > 0) return true
+    if (record['type'] === 'message') return true
+    return false
+  }
+  if (api === 'google-generative-ai') {
+    return Array.isArray(record['candidates']) && record['candidates'].length > 0
+  }
+  return false
+}
+
 function interpretStreamData(
   api: string,
   data: string,
@@ -278,6 +307,14 @@ async function readFirstStreamEvent(
     for (;;) {
       const { done, value } = await reader.read()
       if (done) {
+        buffer += decoder.decode()
+        for (;;) {
+          const separator = /\r?\n\r?\n/.exec(buffer)
+          if (separator === null) break
+          const outcome = inspectBlock(buffer.slice(0, separator.index))
+          buffer = buffer.slice(separator.index + separator[0].length)
+          if (outcome !== undefined) return outcome
+        }
         if (buffer.trim().length === 0) return { ok: false, error: '服务返回了空的流式响应。' }
         break
       }
@@ -316,15 +353,16 @@ export async function testProviderConnection(
   const model = typeof payload.model === 'string' ? payload.model.trim() : ''
   const api = typeof payload.api === 'string' ? payload.api.trim() : ''
   const rawBaseURL = typeof payload.baseURL === 'string' ? payload.baseURL.trim() : ''
+  const preserveBaseURL = payload.preserveBaseURL === true
 
   if (provider.length === 0) return badRequest('请先填写提供方标识。')
   if (model.length === 0) return badRequest('请先添加至少一个模型，再测试连接。')
   if (!CONNECTION_TEST_PROTOCOLS.has(api)) return badRequest(`暂不支持测试协议“${api}”。`)
-  if (rawBaseURL.length === 0 || !isValidEndpointBaseURL(rawBaseURL, api)) {
+  if (rawBaseURL.length === 0 || !isValidEndpointBaseURL(rawBaseURL, api, { preserveBaseURL })) {
     return badRequest('API 地址必须是有效的 http:// 或 https:// 地址。')
   }
 
-  const baseEndpoint = effectiveEndpointPreview(rawBaseURL, api, model)
+  const baseEndpoint = effectiveEndpointPreview(rawBaseURL, api, model, { preserveBaseURL })
   let parsedEndpoint: URL
   try {
     parsedEndpoint = new URL(baseEndpoint)
@@ -431,7 +469,7 @@ export async function testProviderConnection(
 
   if (!response.ok) {
     let text = ''
-    try { text = await boundedText(response) } catch { /* ignore */ }
+    try { text = (await boundedText(response)).text } catch { /* ignore */ }
     const latencyMs = Math.max(0, now() - started)
     const detail = extractErrorMessage(text, apiKey)
     const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
@@ -480,9 +518,9 @@ export async function testProviderConnection(
     }
   }
 
-  let text: string
+  let bounded: { text: string; truncated: boolean }
   try {
-    text = await boundedText(response)
+    bounded = await boundedText(response)
   } catch (error) {
     const rawReason = error instanceof Error ? error.message : String(error)
     return {
@@ -498,6 +536,20 @@ export async function testProviderConnection(
     }
   }
   const latencyMs = Math.max(0, now() - started)
+  if (bounded.truncated) {
+    return {
+      ok: true,
+      value: {
+        ok: false,
+        latencyMs,
+        endpoint: safeEndpoint,
+        mode: 'json',
+        status: response.status,
+        error: '服务响应超出 64 KB 测试读取上限，未能验证为兼容的推理接口响应。',
+      },
+    }
+  }
+  const text = bounded.text
   if (text.trim().length === 0) {
     return {
       ok: true,
@@ -532,6 +584,19 @@ export async function testProviderConnection(
         mode: 'json',
         status: response.status,
         error: `接口报告错误${detail ? `：${detail}` : ''}`,
+      },
+    }
+  }
+  if (!isRecognizedInferenceResponse(api, firstEntry)) {
+    return {
+      ok: true,
+      value: {
+        ok: false,
+        latencyMs,
+        endpoint: safeEndpoint,
+        mode: 'json',
+        status: response.status,
+        error: '接口返回了 JSON，但未包含可识别的推理响应字段。请检查 API 地址和协议类型。',
       },
     }
   }

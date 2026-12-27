@@ -5,6 +5,7 @@
  * normalizes line endings to LF, enforces the 2 MB UTF-8 manuscript limit,
  * and derives collision-free destinations.
  */
+import { t } from '../i18n/index.ts'
 
 /** Aligns with manuscript save limit (`MAX_TEXT_BYTES` in dsh-manuscript / workbench). */
 export const TXT_IMPORT_MAX_BYTES = 2_000_000
@@ -67,13 +68,13 @@ export function decodeImportedTxt(bytes: Uint8Array): string {
         try {
           text = decode('gb18030')
         } catch {
-          throw new Error('无法识别 TXT 文件编码。请将文件另存为 UTF-8、GBK 或 UTF-16 后重试。')
+          throw new Error(t('note.txtImportUnknownEncoding'))
         }
       }
     }
   }
   if (text.includes('\0') || text.includes('\uFFFD')) {
-    throw new Error('文件包含无法识别的二进制或损坏内容，不能作为 TXT 正文导入。')
+    throw new Error(t('note.txtImportCorrupted'))
   }
   return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
 }
@@ -125,15 +126,94 @@ export type TxtImportPreflightResult =
  */
 export function preflightImportedTxtFile(input: { name: string; size: number }): TxtImportPreflightResult {
   if (!/\.txt$/i.test(input.name)) {
-    return { ok: false, kind: 'skipped', reason: '非 .txt 文件' }
+    return { ok: false, kind: 'skipped', reason: t('note.txtImportNotTxt') }
   }
   if (input.size === 0) {
-    return { ok: false, kind: 'skipped', reason: '文件为空' }
+    return { ok: false, kind: 'skipped', reason: t('note.txtImportEmpty') }
   }
   if (input.size > TXT_IMPORT_READ_LIMIT) {
-    return { ok: false, kind: 'failed', reason: '超过单个正文文件 2 MB 上限' }
+    return { ok: false, kind: 'failed', reason: t('note.txtImportRawTooLarge') }
   }
   return { ok: true }
+}
+
+export type TxtImportRpcError = {
+  code?: string
+  message?: string
+  details?: unknown
+}
+
+export type TxtImportRpcResult<T = unknown> =
+  | { ok: true; value: T }
+  | { ok: false; error: TxtImportRpcError }
+
+function rpcErrorReason(details: unknown): string {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return ''
+  const reason = (details as Record<string, unknown>)['reason']
+  return typeof reason === 'string' ? reason : ''
+}
+
+/**
+ * True only when a `tree.list` failure specifically indicates that the target
+ * directory does not exist yet (as opposed to permission, session, IO, or
+ * non-directory errors, which must abort instead of attempting creation).
+ */
+export function isMissingDirectoryRpcError(result: TxtImportRpcResult<unknown>): boolean {
+  if (result.ok) return false
+  const code = result.error.code ?? ''
+  const message = result.error.message ?? ''
+  const reason = rpcErrorReason(result.error.details)
+  if (code === 'session-not-found' || code === 'workspace-not-found' || code === 'workspace-attach-failed' || code === 'cancelled') {
+    return false
+  }
+  if (reason === 'DENIED' || reason === 'NOT_DIRECTORY' || reason === 'EXISTS') return false
+  if (reason === 'NOT_FOUND' || reason === 'PARENT_MISSING') return true
+  if (/^(?:not[-_]found|enoent)$/i.test(code)) return true
+  return /\b(?:enoent|directory not found|path not found|no such file|does not exist)\b|目录不存在|路径不存在/i.test(message)
+}
+
+/**
+ * Resolve existing file names in the TXT import target directory (`正文`),
+ * creating it only on an explicit missing-directory error and re-listing once
+ * if concurrent creation reports `exists` (never silently assuming empty).
+ */
+export async function prepareTxtImportTargetDirectory(deps: {
+  listDirectory: () => Promise<TxtImportRpcResult<{ entries?: { name: string; type: 'file' | 'directory' | 'other' }[] }>>
+  createDirectory: () => Promise<TxtImportRpcResult<{ path: string }>>
+}): Promise<
+  | { ok: true; existingNames: Set<string> }
+  | { ok: false; error: TxtImportRpcResult<unknown> }
+> {
+  const toExisting = (entries?: { name: string; type: 'file' | 'directory' | 'other' }[]) => new Set(
+    (entries ?? [])
+      .filter((entry) => entry.type === 'file')
+      .map((entry) => entry.name.toLowerCase()),
+  )
+  const initial = await deps.listDirectory()
+  if (initial.ok) {
+    return { ok: true, existingNames: toExisting(initial.value.entries) }
+  }
+  if (!isMissingDirectoryRpcError(initial)) {
+    return { ok: false, error: initial }
+  }
+  const created = await deps.createDirectory()
+  if (created.ok) {
+    return { ok: true, existingNames: new Set() }
+  }
+  const createdCode = created.error.code ?? ''
+  const createdMessage = created.error.message ?? ''
+  const createdReason = rpcErrorReason(created.error.details)
+  const alreadyExists = createdCode === 'directory-exists'
+    || createdReason === 'EXISTS'
+    || /exist|already|已存在/i.test(createdMessage)
+  if (!alreadyExists) {
+    return { ok: false, error: created }
+  }
+  const relisted = await deps.listDirectory()
+  if (!relisted.ok) {
+    return { ok: false, error: relisted }
+  }
+  return { ok: true, existingNames: toExisting(relisted.value.entries) }
 }
 
 export type DecodedTxtValidation =
@@ -152,8 +232,8 @@ export function validateAndDecodeImportedTxt(input: { name: string; bytes: Uint8
   }
   const utf8Bytes = new TextEncoder().encode(text).byteLength
   if (utf8Bytes > TXT_IMPORT_MAX_BYTES) {
-    const megabytes = Math.ceil((utf8Bytes / 1024 / 1024) * 10) / 10
-    return { ok: false, kind: 'failed', reason: `UTF-8 体积约 ${megabytes} MB，超过 2 MB 上限` }
+    const mb = Math.ceil((utf8Bytes / 1024 / 1024) * 10) / 10
+    return { ok: false, kind: 'failed', reason: t('note.txtImportUtf8TooLarge', { mb }) }
   }
   return { ok: true, text, utf8Bytes }
 }

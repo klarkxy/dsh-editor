@@ -114,10 +114,19 @@ function parseSchemelessAuthority(url: string): { host: string; authorityWithRes
  * - For `google-generative-ai`, appends `/v1beta` for bare
  *   `generativelanguage.googleapis.com` (unless `#` is used).
  */
-export function normalizeBaseURL(raw: string, protocol?: string): string {
+export type BaseUrlNormalizeOptions = {
+  /**
+   * When true, keep an already-saved base URL verbatim without appending `/v1`,
+   * stripping Anthropic `/v1`, appending Gemini `/v1beta`, or stripping trailing
+   * endpoint segments (same semantics as a trailing `#`, without requiring `#`).
+   */
+  preserveBaseURL?: boolean
+}
+
+export function normalizeBaseURL(raw: string, protocol?: string, options?: BaseUrlNormalizeOptions): string {
   let url = raw.trim()
   if (url === '') return ''
-  let forceOriginal = false
+  let forceOriginal = options?.preserveBaseURL === true
   if (url.endsWith('#')) {
     forceOriginal = true
     url = url.slice(0, -1).trim()
@@ -160,8 +169,8 @@ export function normalizeBaseURL(raw: string, protocol?: string): string {
  * Synchronous endpoint URL validity shared between Connect, Test, and Save so
  * manual model mode cannot submit empty, non-HTTP(S), or hostless URLs.
  */
-export function isValidEndpointBaseURL(raw: string, protocol?: string): boolean {
-  const normalized = normalizeBaseURL(raw, protocol)
+export function isValidEndpointBaseURL(raw: string, protocol?: string, options?: BaseUrlNormalizeOptions): boolean {
+  const normalized = normalizeBaseURL(raw, protocol, options)
   if (normalized === '') return false
   try {
     const parsed = new URL(normalized)
@@ -175,10 +184,10 @@ export function isValidEndpointBaseURL(raw: string, protocol?: string): boolean 
  * Effective wire inference endpoint URL preview for a base URL + protocol.
  * Returns `''` when the input is empty, invalid, or the protocol is unknown.
  */
-export function effectiveEndpointPreview(raw: string, protocol?: string, model?: string): string {
+export function effectiveEndpointPreview(raw: string, protocol?: string, model?: string, options?: BaseUrlNormalizeOptions): string {
   if (!protocol || !CONNECTION_TEST_PROTOCOLS.has(protocol)) return ''
-  if (!isValidEndpointBaseURL(raw, protocol)) return ''
-  const normalized = normalizeBaseURL(raw, protocol)
+  if (!isValidEndpointBaseURL(raw, protocol, options)) return ''
+  const normalized = normalizeBaseURL(raw, protocol, options)
   let parsed: URL
   try {
     parsed = new URL(normalized)

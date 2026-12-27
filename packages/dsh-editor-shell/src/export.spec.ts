@@ -119,6 +119,21 @@ describe('document export', () => {
     expect(flat.content).toContain('第二章 远行\n\n走出山谷。')
     expect(flat.content).not.toContain('第二章 远行\n\n第二章 远行')
   })
+
+  it('anchors chapter heading deduplication strictly to the first non-empty line in TXT export', () => {
+    const prepared = prepareExport([
+      { path: '正文/001_雨夜.md', text: '引言\n\n# 旁白\n\n窗外有风。' },
+      { path: '正文/002_清晨.md', text: '\n\n\n\n# 清晨\n\n天亮了。' },
+      { path: '正文/003_黄昏.md', text: '# \n\n落日余晖。' },
+    ], '首行锚定测试', 'text')
+    // 001_雨夜 starts with plain intro text; later `# 旁白` must NOT suppress the chapter title.
+    expect(prepared.content).toContain('雨夜\n\n引言\n\n旁白\n\n窗外有风。')
+    // 002_清晨 has leading blank lines before real `# 清晨` heading -> must NOT duplicate.
+    expect(prepared.content).toContain('清晨\n\n天亮了。')
+    expect(prepared.content).not.toContain('清晨\n\n清晨')
+    // 003_黄昏 starts with bare `# ` with no title text -> prepends chapter title.
+    expect(prepared.content).toContain('黄昏\n\n落日余晖。')
+  })
 })
 
 describe('collectDocuments', () => {

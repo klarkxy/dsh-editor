@@ -271,4 +271,96 @@ describe('models.test.connection host probe', () => {
       value: { ok: false, error: expect.stringContaining('取消') },
     })
   })
+
+  it('honors preserveBaseURL for saved unversioned URLs without appending /v1', async () => {
+    let seenUrl = ''
+    const { baseURL } = await startServer((req, res) => {
+      seenUrl = req.url ?? ''
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }))
+    })
+
+    const result = await testProviderConnection(mockCtx(), {
+      provider: 'saved-custom',
+      model: 'gpt-5',
+      api: 'openai-completions',
+      baseURL: `${baseURL}/custom-saved`,
+      preserveBaseURL: true,
+    })
+    expect(seenUrl).toBe('/custom-saved/chat/completions')
+    expect(result).toMatchObject({
+      ok: true,
+      value: { ok: true, mode: 'json', endpoint: `${baseURL}/custom-saved/chat/completions`, reply: 'OK' },
+    })
+  })
+
+  it('rejects empty {} or non-inference HTTP 200 JSON responses instead of false-passing', async () => {
+    const { baseURL } = await startServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(req.url?.includes('health') ? JSON.stringify({ status: 'ok' }) : '{}')
+    })
+
+    const emptyObj = await testProviderConnection(mockCtx(), {
+      provider: 'custom',
+      model: 'gpt-5',
+      api: 'openai-completions',
+      baseURL,
+    })
+    expect(emptyObj).toMatchObject({
+      ok: true,
+      value: { ok: false, mode: 'json', status: 200, error: expect.stringContaining('可识别的推理响应') },
+    })
+
+    const healthObj = await testProviderConnection(mockCtx(), {
+      provider: 'custom',
+      model: 'claude-sonnet-4-5',
+      api: 'anthropic-messages',
+      baseURL: `${baseURL}/health#`,
+    })
+    expect(healthObj).toMatchObject({
+      ok: true,
+      value: { ok: false, mode: 'json', status: 200, error: expect.stringContaining('可识别的推理响应') },
+    })
+  })
+
+  it('distinguishes >64 KB non-streaming bodies from empty responses with a clear limit error', async () => {
+    const { baseURL } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ choices: [{ message: { content: 'A'.repeat(70_000) } }] }))
+    })
+
+    const result = await testProviderConnection(mockCtx(), {
+      provider: 'oversized',
+      model: 'gpt-5',
+      api: 'openai-completions',
+      baseURL,
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      value: { ok: false, mode: 'json', status: 200, error: expect.stringContaining('64 KB') },
+    })
+    expect((result as { ok: true; value: { error?: string } }).value.error).not.toContain('空响应')
+  })
+
+  it('flushes multi-byte UTF-8 SSE bytes cleanly when stream ends without trailing blank line', async () => {
+    const payload = Buffer.from('data: {"id":"cmpl-zh","choices":[{"delta":{"content":"你好"}}]}', 'utf8')
+    // Split directly inside a 3-byte UTF-8 sequence ("你" = E4 BD A0).
+    const splitAt = payload.indexOf(0xE4) + 1
+    const { baseURL } = await startServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+      res.write(payload.subarray(0, splitAt))
+      res.end(payload.subarray(splitAt))
+    })
+
+    const result = await testProviderConnection(mockCtx(), {
+      provider: 'utf8-sse',
+      model: 'gpt-5',
+      api: 'openai-completions',
+      baseURL,
+    })
+    expect(result).toMatchObject({
+      ok: true,
+      value: { ok: true, mode: 'stream', status: 200, reply: '你好' },
+    })
+  })
 })

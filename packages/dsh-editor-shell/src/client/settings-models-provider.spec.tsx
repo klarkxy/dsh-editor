@@ -880,7 +880,7 @@ describe('ProviderEditor nativeAuth, Gemini, and connection probe', () => {
     }
     const profile = {
       api: 'openai-completions',
-      baseURL: 'https://api.example.com',
+      baseURL: 'https://api.example.com/v1',
       apiKeyEnv: 'ACME_API_KEY',
       models: [{ id: 'gpt-5' }, { id: 'grok-4.6' }],
     }
@@ -909,9 +909,70 @@ describe('ProviderEditor nativeAuth, Gemini, and connection probe', () => {
       provider: 'acme',
       model: 'grok-4.6',
       api: 'openai-completions',
-      baseURL: 'https://api.example.com',
+      baseURL: 'https://api.example.com/v1',
+      preserveBaseURL: true,
       credentialRef: 'ACME_API_KEY',
     })
     expect(textContent(render())).toContain('42 ms')
+  })
+
+  it('preserves saved unversioned verbatim baseURL until edited, then resumes /v1 normalization', async () => {
+    const provider: ConfigurableProviderView = {
+      provider: 'custom-gw',
+      id: 'custom-gw',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'custom-gw'],
+      declared: true,
+    }
+    // Previously saved from `https://api.example.com/custom#` (the `#` was stripped on save).
+    const profile = {
+      api: 'openai-completions',
+      baseURL: 'https://api.example.com/custom',
+      apiKeyEnv: 'CUSTOM_GW_API_KEY',
+      models: [{ id: 'gpt-5' }],
+    }
+    const env = makeProviderEditorEnv({
+      user: { providers: { 'custom-gw': profile } },
+      value: { providers: { 'custom-gw': profile } },
+      providers: [provider],
+      credentials: { CUSTOM_GW_API_KEY: { configured: true, writable: true, masked: 'sk-…12' } },
+    })
+    await env.store.load()
+    const row = env.store.getSnapshot().rows[0]!
+    const render = () => {
+      env.resetCursor()
+      return ProviderEditor({ ctx: env.ctx, store: env.store, namespace: env.store.getSnapshot().namespaces.get('llm-pi-ai')!, row, hideTitle: false, setup: false, readOnly: false, onClose: env.onClose })
+    }
+
+    // Reopened untouched: preview and connection probe stay verbatim without injecting /v1.
+    const untouched = render()
+    expect(textContent(untouched)).toContain('https://api.example.com/custom/chat/completions')
+    expect(textContent(untouched)).not.toContain('https://api.example.com/custom/v1/chat/completions')
+    const testBtn1 = nodes(untouched, (n) => n.type === Button && n.props['data-testid'] === 'dsh-models-test-connection')[0]!
+    ;(testBtn1.props['onClick'] as () => void)()
+    await settle()
+    expect(env.rpcCall).toHaveBeenLastCalledWith('/dsh-editor-shell', 'models.test.connection', {
+      provider: 'custom-gw',
+      model: 'gpt-5',
+      api: 'openai-completions',
+      baseURL: 'https://api.example.com/custom',
+      preserveBaseURL: true,
+      credentialRef: 'CUSTOM_GW_API_KEY',
+    })
+
+    // User edits baseURL without trailing #: preview and probe resume automatic /v1 completion.
+    type(render(), text().baseUrl, 'https://api.example.com/edited')
+    const edited = render()
+    expect(textContent(edited)).toContain('https://api.example.com/edited/v1/chat/completions')
+    const testBtn2 = nodes(edited, (n) => n.type === Button && n.props['data-testid'] === 'dsh-models-test-connection')[0]!
+    ;(testBtn2.props['onClick'] as () => void)()
+    await settle()
+    expect(env.rpcCall).toHaveBeenLastCalledWith('/dsh-editor-shell', 'models.test.connection', {
+      provider: 'custom-gw',
+      model: 'gpt-5',
+      api: 'openai-completions',
+      baseURL: 'https://api.example.com/edited',
+      credentialRef: 'CUSTOM_GW_API_KEY',
+    })
   })
 })

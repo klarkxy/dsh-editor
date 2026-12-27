@@ -140,13 +140,19 @@ export function ProviderEditor(props: {
     : undefined
   const rawBaseUrl = typeof draft['baseURL'] === 'string' ? draft['baseURL'] : ''
   const originalDraftBaseUrl = stringAt(committedOriginal, 'baseURL') ?? ''
-  const baseUrlInvalid = rawBaseUrl.trim().length > 0 && !isValidEndpointBaseURL(rawBaseUrl, effectiveApi)
+  const savedFallbackBaseUrl = stringAt(fallbackRecord, 'baseURL') ?? row.entry.defaultBaseURL ?? ''
+  const baseUrlUntouched = rawBaseUrl.trim().length > 0
+    ? (originalDraftBaseUrl !== '' && rawBaseUrl.trim() === originalDraftBaseUrl.trim() && !rawBaseUrl.trim().endsWith('#'))
+    : savedFallbackBaseUrl !== ''
+  const baseUrlInvalid = rawBaseUrl.trim().length > 0 && !isValidEndpointBaseURL(rawBaseUrl, effectiveApi, { preserveBaseURL: baseUrlUntouched })
   const normalizedDraftBaseUrl = rawBaseUrl.trim().length > 0 && !baseUrlInvalid
-    ? (rawBaseUrl === originalDraftBaseUrl ? rawBaseUrl.trim() : normalizeBaseURL(rawBaseUrl, effectiveApi))
+    ? (baseUrlUntouched ? rawBaseUrl.trim() : normalizeBaseURL(rawBaseUrl, effectiveApi))
     : undefined
   const effectiveBaseUrl = normalizedDraftBaseUrl ?? stringAt(fallbackRecord, 'baseURL') ?? row.entry.defaultBaseURL
   const previewInputBaseUrl = rawBaseUrl.trim().length > 0 ? rawBaseUrl : (effectiveBaseUrl ?? '')
-  const endpointPreview = isPiAi && !baseUrlInvalid ? effectiveEndpointPreview(previewInputBaseUrl, effectiveApi) : ''
+  const endpointPreview = isPiAi && !baseUrlInvalid
+    ? effectiveEndpointPreview(previewInputBaseUrl, effectiveApi, undefined, { preserveBaseURL: baseUrlUntouched })
+    : ''
 
   const modelsValue = schema.getPath(draft, ['models'])
   const models = modelDrafts(modelsValue)
@@ -221,6 +227,7 @@ export function ProviderEditor(props: {
             model: selectedTestModel,
             api: effectiveApi,
             baseURL: previewInputBaseUrl,
+            ...(baseUrlUntouched ? { preserveBaseURL: true } : {}),
             ...(keyValue.length > 0 ? { apiKey: keyValue } : {}),
             ...(keyValue.length === 0 && hasSavedKey ? { credentialRef: keyRef } : {}),
           }))
@@ -769,8 +776,9 @@ export function CustomProviderCard(props: {
 
   const connect = async (): Promise<void> => {
     if (readOnly || busy || !connectionValid) return
+    const keepVerbatim = baseURL.trim().endsWith('#')
     const normalized = normalizeBaseURL(baseURL, protocol)
-    setBaseURL(normalized)
+    setBaseURL(keepVerbatim ? `${normalized}#` : normalized)
     setConnecting(true)
     setFailure(undefined)
     try {

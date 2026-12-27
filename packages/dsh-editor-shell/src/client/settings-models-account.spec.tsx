@@ -576,4 +576,56 @@ describe('useDeepseekAccount + account row controls', () => {
     const statusTexts = nodes(tree, (node) => node.props.className === 'models-account-status')
     expect(statusTexts.map((node) => node.props.children)).toContain('作者甲')
   })
+
+  it('recovers subscription and profile fetch on the same ctx when remote.account transitions from undefined to available', async () => {
+    const stream = makeStream()
+    const readyRemote = makeRemote(stream, {
+      getState: vi.fn(async () => ({ ok: true, value: view('credential-stored') })),
+    })
+    let currentRemote: ReturnType<typeof makeRemote> | undefined = undefined
+    const listeners = new Map<string, Array<() => void>>()
+    const ctx = {
+      remote: {
+        get account() {
+          return currentRemote === undefined ? undefined : { ...currentRemote }
+        },
+      },
+      on: (event: string, listener: () => void) => {
+        const group = listeners.get(event) ?? []
+        group.push(listener)
+        listeners.set(event, group)
+        return () => { listeners.set(event, group.filter((entry) => entry !== listener)) }
+      },
+      emit(event: string) { for (const listener of listeners.get(event) ?? []) listener() },
+    } as unknown as ShellContext & { emit(event: string): void }
+
+    // Initial mount without account controller: degraded unavailable state, no calls.
+    const unavailableTree = render(() => Harness({ ctx }))
+    await tick()
+    expect(byTestId(unavailableTree, 'dsh-models-account-signout')).toBeUndefined()
+    expect(readyRemote.getState).not.toHaveBeenCalled()
+    expect(readyRemote.watch).not.toHaveBeenCalled()
+    expect(readyRemote.getProfile).not.toHaveBeenCalled()
+
+    // Account controller becomes available on the same ctx -> subscribes and fetches profile.
+    currentRemote = readyRemote
+    render(() => Harness({ ctx }))
+    await tick()
+    expect(readyRemote.getState).toHaveBeenCalledTimes(1)
+    expect(readyRemote.watch).toHaveBeenCalledTimes(1)
+
+    render(() => Harness({ ctx }))
+    await tick()
+    await tick()
+    const recoveredTree = render(() => Harness({ ctx }))
+    // Further re-renders with fresh proxies do not re-poll.
+    render(() => Harness({ ctx }))
+    await tick()
+    expect(readyRemote.getState).toHaveBeenCalledTimes(1)
+    expect(readyRemote.watch).toHaveBeenCalledTimes(1)
+    expect(readyRemote.getProfile).toHaveBeenCalledTimes(1)
+    expect(byTestId(recoveredTree, 'dsh-models-account-signout')).toBeTruthy()
+    const statusTexts = nodes(recoveredTree, (node) => node.props.className === 'models-account-status')
+    expect(statusTexts.map((node) => node.props.children)).toContain('作者甲')
+  })
 })

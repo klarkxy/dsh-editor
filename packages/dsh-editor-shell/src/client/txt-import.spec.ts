@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   TXT_IMPORT_MAX_BYTES,
   TXT_IMPORT_READ_LIMIT,
   decodeImportedTxt,
+  isMissingDirectoryRpcError,
   nextTxtImportDestination,
   preflightImportedTxtFile,
+  prepareTxtImportTargetDirectory,
   validateAndDecodeImportedTxt,
 } from './txt-import.ts'
 
@@ -118,8 +120,88 @@ describe('validateAndDecodeImportedTxt', () => {
   it('preflights extension, emptiness, and read-limit ceiling before buffering file bytes', () => {
     expect(preflightImportedTxtFile({ name: 'cover.png', size: 128 })).toMatchObject({ ok: false, kind: 'skipped' })
     expect(preflightImportedTxtFile({ name: 'empty.txt', size: 0 })).toMatchObject({ ok: false, kind: 'skipped' })
-    expect(preflightImportedTxtFile({ name: 'huge.txt', size: TXT_IMPORT_READ_LIMIT + 1 })).toMatchObject({ ok: false, kind: 'failed' })
+    const rawOverLimit = preflightImportedTxtFile({ name: 'huge.txt', size: TXT_IMPORT_READ_LIMIT + 1 })
+    expect(rawOverLimit).toMatchObject({ ok: false, kind: 'failed' })
+    if (!rawOverLimit.ok) {
+      expect(rawOverLimit.reason).toContain('4 MB')
+      expect(rawOverLimit.reason).toContain('2 MB')
+    }
     expect(preflightImportedTxtFile({ name: 'exact-limit.txt', size: TXT_IMPORT_READ_LIMIT })).toEqual({ ok: true })
     expect(preflightImportedTxtFile({ name: 'CHAPTER.TXT', size: 1024 })).toEqual({ ok: true })
+  })
+
+  it('distinguishes 4 MB raw read limit from 2 MB decoded UTF-8 text limit', () => {
+    const overUtf8 = new Uint8Array(TXT_IMPORT_MAX_BYTES + 1)
+    overUtf8.fill(0x61)
+    const utf8Rejected = validateAndDecodeImportedTxt({ name: 'over-utf8.txt', bytes: overUtf8 })
+    expect(utf8Rejected).toMatchObject({ ok: false, kind: 'failed' })
+    if (!utf8Rejected.ok) {
+      expect(utf8Rejected.reason).toContain('UTF-8')
+      expect(utf8Rejected.reason).toContain('2 MB')
+      expect(utf8Rejected.reason).not.toContain('4 MB')
+    }
+  })
+})
+
+describe('prepareTxtImportTargetDirectory', () => {
+  it('classifies missing-directory RPC errors without misclassifying permission, session, or IO errors', () => {
+    expect(isMissingDirectoryRpcError({ ok: false, error: { code: 'directory-unreadable', message: 'directory not found', details: { path: '' } } })).toBe(true)
+    expect(isMissingDirectoryRpcError({ ok: false, error: { code: 'not-found', message: 'ENOENT' } })).toBe(true)
+    expect(isMissingDirectoryRpcError({ ok: false, error: { code: 'directory-unreadable', message: 'file access denied', details: { reason: 'DENIED' } } })).toBe(false)
+    expect(isMissingDirectoryRpcError({ ok: false, error: { code: 'directory-unreadable', message: 'not a directory', details: { reason: 'NOT_DIRECTORY' } } })).toBe(false)
+    expect(isMissingDirectoryRpcError({ ok: false, error: { code: 'session-not-found', message: 'session not found' } })).toBe(false)
+    expect(isMissingDirectoryRpcError({ ok: false, error: { code: 'internal', message: 'disk I/O error' } })).toBe(false)
+  })
+
+  it('aborts on non-missing tree.list failures without calling directory.create or assuming empty', async () => {
+    const createDirectory = vi.fn(async () => ({ ok: true as const, value: { path: '正文' } }))
+    const permissionErr = { ok: false as const, error: { code: 'directory-unreadable', message: 'file access denied', details: { reason: 'DENIED' } } }
+    const result = await prepareTxtImportTargetDirectory({
+      listDirectory: async () => permissionErr,
+      createDirectory,
+    })
+    expect(result).toEqual({ ok: false, error: permissionErr })
+    expect(createDirectory).not.toHaveBeenCalled()
+  })
+
+  it('creates 正文 when tree.list explicitly reports missing directory', async () => {
+    const createDirectory = vi.fn(async () => ({ ok: true as const, value: { path: '正文' } }))
+    const result = await prepareTxtImportTargetDirectory({
+      listDirectory: async () => ({ ok: false, error: { code: 'directory-unreadable', message: 'directory not found', details: { path: '' } } }),
+      createDirectory,
+    })
+    expect(createDirectory).toHaveBeenCalledTimes(1)
+    expect(result).toEqual({ ok: true, existingNames: new Set() })
+  })
+
+  it('re-lists once on concurrent directory.create already-exists race and aborts if second list fails', async () => {
+    let listCalls = 0
+    const racedOk = await prepareTxtImportTargetDirectory({
+      listDirectory: async () => {
+        listCalls += 1
+        if (listCalls === 1) {
+          return { ok: false, error: { code: 'directory-unreadable', message: 'directory not found', details: { path: '' } } }
+        }
+        return { ok: true, value: { entries: [{ name: '第一章.txt', type: 'file' }, { name: '卷一', type: 'directory' }] } }
+      },
+      createDirectory: async () => ({ ok: false, error: { code: 'directory-exists', message: 'already exists', details: { reason: 'EXISTS' } } }),
+    })
+    expect(listCalls).toBe(2)
+    expect(racedOk).toEqual({ ok: true, existingNames: new Set(['第一章.txt']) })
+
+    let failCalls = 0
+    const secondErr = { ok: false as const, error: { code: 'internal', message: 'I/O failure' } }
+    const racedFail = await prepareTxtImportTargetDirectory({
+      listDirectory: async () => {
+        failCalls += 1
+        if (failCalls === 1) {
+          return { ok: false, error: { code: 'not-found', message: 'ENOENT' } }
+        }
+        return secondErr
+      },
+      createDirectory: async () => ({ ok: false, error: { code: 'directory-exists', message: 'already exists' } }),
+    })
+    expect(failCalls).toBe(2)
+    expect(racedFail).toEqual({ ok: false, error: secondErr })
   })
 })

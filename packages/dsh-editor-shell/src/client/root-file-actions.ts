@@ -10,7 +10,7 @@ import { reconcileReferencePreviewPath } from '../model/reference-preview.ts'
 import { type SearchHit } from '../model/search-panel.ts'
 import { t } from '../i18n/index.ts'
 import type { Dispatch, SetStateAction } from 'react'
-import { nextTxtImportDestination, preflightImportedTxtFile, validateAndDecodeImportedTxt } from './txt-import.ts'
+import { nextTxtImportDestination, preflightImportedTxtFile, prepareTxtImportTargetDirectory, validateAndDecodeImportedTxt } from './txt-import.ts'
 
 type TreeCreateRequest = { kind: 'file' | 'folder'; directory: string }
 type FileMenuState = { kind: FileMenuKind; path: string; x: number; y: number } | null
@@ -340,28 +340,23 @@ export function useRootFileActions({ ctx, fileSession, workspaceOpen, path, setP
     if (!(await saveEditorBeforeAction())) return
     setTxtImportBusy(true)
     try {
-      let listing = await safeRpcCall<{ entries?: { name: string; type: 'file' | 'directory' | 'other' }[] }>(() =>
-        ctx.connection.rpc.call('/manuscript', 'tree.list', {
-          sessionId: fileSession.sessionId,
-          path: '正文',
-        }))
-      if (!listing.ok) {
-        const createdDir = await safeRpcCall<{ path: string }>(() =>
+      const preparedDir = await prepareTxtImportTargetDirectory({
+        listDirectory: () => safeRpcCall<{ entries?: { name: string; type: 'file' | 'directory' | 'other' }[] }>(() =>
+          ctx.connection.rpc.call('/manuscript', 'tree.list', {
+            sessionId: fileSession.sessionId,
+            path: '正文',
+          })),
+        createDirectory: () => safeRpcCall<{ path: string }>(() =>
           ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'directory.create', {
             sessionId: fileSession.sessionId,
             path: '正文',
-          }))
-        if (!createdDir.ok && !/exist|already|已存在/i.test(errorMessage(createdDir))) {
-          setWorkbenchNote(t('note.txtImportAllFailed', { details: errorMessage(createdDir) }))
-          return
-        }
-        listing = { ok: true, value: { entries: [] } }
+          })),
+      })
+      if (!preparedDir.ok) {
+        setWorkbenchNote(t('note.txtImportAllFailed', { details: errorMessage(preparedDir.error as Parameters<typeof errorMessage>[0]) }))
+        return
       }
-      const existing = new Set(
-        (listing.value.entries ?? [])
-          .filter((entry) => entry.type === 'file')
-          .map((entry) => entry.name.toLowerCase()),
-      )
+      const existing = preparedDir.existingNames
       const imported: Array<{ sourceName: string; path: string }> = []
       const skipped: Array<{ sourceName: string; reason: string }> = []
       const failed: Array<{ sourceName: string; reason: string }> = []
