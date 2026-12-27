@@ -2,9 +2,16 @@
 
 本文件按版本记录变化，尚未发布的进展集中在「未发布」段；安装、升级和回滚步骤以 [使用者指南](docs/user-guide.md) 为准。
 
-## 未发布
+## 0.6.0 - 2026-12-28
 
-### 搭档修改
+### 宿主升级
+
+- 捆绑运行时由 `0.2.2-rc.1` 演进并最终升级至 DSH `0.4.0-rc.1`（详见 [DSH 0.4.0 升级审计](docs/dsh-0.4.0-upgrade.md)）；锁文件内 382 个 `@deepseek-ai/dsh*` 包统一为 `0.4.0-rc.1`，同步锁定 `@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`、`zod@4.6.6` 与 `@klarkxy/dsh-plugin-kit@0.8.13`，零旧版本快照残留。
+- 适配 `0.4.0-rc.1` 关键上游变更：宿主自定义 RPC 迁移至 `auth: 'required'` + `peer` / `ctx.connection.admit(req)` 严格 Fail-Closed 503 准入链；适配 `WorkspaceEntity` 移除 `workspace.path`（经 `workspaceRegistry.environments.mainDirectory` 与 `workspace.accounts` 解析）；`dsh-manuscript` 浏览器打包外置 `react/jsx-runtime` 以兼容上游 React 19；补齐 `uiSession:sessionStatus` 子服务注入与 `session.retain()` 的 `facets: { conversation: true }`；刷新 467 个官方设计变量清单与映射。
+- 重评并重建 3 张上游补丁至 `0.4.0-rc.1`：`@deepseek-ai__dsh-client-ui-primitives@0.4.0-rc.1.patch`（11px/17px -> 12px/18px Tag 规则随上游回迁至 primitives）、`@deepseek-ai__dsh-experimental-client-ui-voice-input@0.4.0-rc.1.patch`（`wanted` 门控与测试麦克风开关）、`@deepseek-ai__dsh-client-ui-settings-account@0.4.0-rc.1.patch`（适配 `Portal` 包装，启动加载期间无 onboarding 可展示时不再渲染全工作台遮罩）。
+- 桌面 profile（`cordis.patch.yml`）显式关闭 `0.2.2-rc.5` 至 `0.4.0-rc.1` 新增的非写作、重复 UI、子代理/团队与遥测条目（含 `agent-team`、`auxiliary-model*`、`session-search-sqlite`、`desktop-product-telemetry`、`product-analytics`、`open-in-app`、`ui-sidebar-files`、`ui-session-panel`、`device-hub`、`workspace-changes`、`action-cards`、推荐卡片等），保留 `mcp-manager`、`office-kit`、`ui-code-viewer` 与 `deepseek-chat-import`。
+
+### 搭档与工作台
 
 - 搭档改正文与大纲不再出提案卡：`writing_change` 直接写入，对话里留一条记录，可「定位」「撤销」「查看改动」。同一文件的多处修改一次写入，不再因版本互相作废，也不再出现「N 个待处理提案」和「全部应用」。
 - 修改以原文片段定位，不再绑定整份文件的版本；原文找不到或不唯一时拒绝写入，目标文件有未保存的修改时等待后拒绝。
@@ -12,14 +19,14 @@
 - 撤销按写入记录核对当前内容：已被作者改动的部分不覆盖，并说明有几处未撤销。撤销定位改后范围与前后文，不再在全文里唯一搜索改后文字或单侧前后文，避免改坏作者后来保存的句子。
 - 历史对话里的旧提案只读显示；有当时审批回执时区分「当时已写入 / 当时已撤销」，没有回执才显示「未写入」，不能再应用。
 - 选段改写授权搭档用 `writing_change` 只改该选段；对话整理后仍显示可撤销的写入回执；长稿只记补丁与校验哈希；作品规则文件（含根 `AGENTS.md`）拒绝直接写入。
+- 写作预设根据上下文主动推断作者意图，同时尊重已确认的取舍决定。
 - 搭档请求失败时按上游错误码给出具体原因与下一步（密钥缺失或无效、需要登录、额度用尽、限频、连不上服务、服务端出错、找不到模型、超出上下文、内容被拒、后台服务退出），不再一律显示「请重试」；未归类的失败附 sanitized 细节（截断至 300 字符）。
+- 对话支持消息引用、轮次大纲与统计浮层、已识别凭据自动脱敏，以及 DeepSeek 历史对话归档导入对话框；资料栏支持 Office 与 PDF 只读预览；设置页集成 DSH MCP 服务器管理界面。
 
-### 宿主升级
+### 文件导入与导出
 
-- 捆绑运行时升级为 DSH `0.2.2-rc.5`；`zod` 钉住同步上游 `dsh-llm` 至 `4.6.6`，web 前端与语音输入补丁按 rc.5 制品重生成。
-- rc.5 新增上游行处置：`agent-team`、`tool-agent-team`、`ui-agent-team`、`ui-account-notifications`、`skill-office` 在桌面 profile 中关闭；`mcp-manager`、`office-kit`、`workspace-dependencies` 及各项默认值跟随上游。
-- 新增钉住补丁 `@deepseek-ai__dsh-client-ui-settings-account@0.2.2-rc.5.patch`：桌面启动时 onboarding 控制器还在加载、且最终没有 onboarding 可展示时不再渲染全工作台的「正在加载设置…」遮罩，启动后工作区立即可交互。`scripts/desktop-onboarding-patch.spec.mjs` 校验安装制品。
-- 模型设置的 DeepSeek 退出登录：单元测试改为真实点击「退出登录」并确认，再消费 `credentials-changed`；新增 Playwright 夹具 `e2e/account-logout.mjs` 覆盖同一路径。Electron 窗口验收见升级审计清单。
+- 文件栏「＋」菜单新增「导入 TXT 章节」，支持批量导入本地 `.txt` 到 `正文/`：自动识别 UTF-8（含/不含 BOM）、UTF-16LE/BE 与 GB18030/GBK 编码，拦截二进制/损坏文件，具备 4 MB 原始文件前置守卫与 2 MB UTF-8 正文上限、防重名自动递增与单文件失败隔离。
+- 增强全书合并导出 TXT：复用既有导出管线，为分卷子目录首章自动输出卷标题分隔，章节正文首行缺少标题时按文件名自动补齐；在文件栏「⋯」菜单新增「导出全书 TXT」快捷入口。
 
 ### 插件策展
 
@@ -27,13 +34,19 @@
 - 「已安装」的 DSH 官方插件区列 Editor 能用上的官方组合包（目前只有语音输入）与官方功能配置卡（网页搜索与获取、Agent 循环）；作者已启用、或已安装且可卸载的其他官方包也显示，便于关闭或卸载。
 - 「发现」页空搜索词时先列发行策展的推荐插件（网络搜索管理器、知乎），再列可重新添加的随附插件；关键词命中推荐或本机包时直接返回，不发 GitHub 请求；GitHub 结果过滤成员已被策展的 monorepo。
 
-### 模型设置
+### 模型设置与账号
 
-- 添加模型接口改为「添加接口」三步流程：填 API 地址、密钥（可留空）与协议后点「连接」，自动列出端点返回的模型供勾选，保存时每个模型的参数按端点应答与 models.dev 公开目录自动补齐；地址缺协议时仅本机回环地址默认补 `http://`，局域网与公网地址默认补 `https://`，并剥掉末尾的调用路径（如 `/chat/completions`）；路由 id 按域名推导，显示名称公网取站名、本机显示「本机服务（端口 N）」。留空密钥会写入占位密钥，免密钥服务（如本机网关）因此可直接对话。连接失败或端点不返回模型列表时可手动填写模型名称；内置供应商入口更名为「从内置列表添加」。
-- 模型参数支持自动补全：采纳「获取可用模型」的候选、手动输入模型 ID 后失焦，或点行内「从目录补全」，会按候选自带字段、再按 models.dev 公开目录补齐仍空着的上下文窗口、最大输出、输入类型与思考强度（按需单次 GET、本机缓存 24 小时、断网回退旧缓存）；只填空字段、不覆盖已填值，改动仍在草稿里，保存后生效。失焦前把 ID 改回原值会保留已补全参数；保存门禁按进行中的查询计数；并行查询补全写入同一份最新草稿，后完成的结果不会盖掉先补上的行；缓存刷新失败后跳过剩余批次并在超时窗口内不再重拉。
-- 清除提供方密钥时只解除当前引用：共用凭据保留；自定义 Gemini 在没有环境认证可回退时不能清空后保存。OpenAI Codex 可填写或更换显式密钥。连接测试走实时探测：内置 Gemini 不再把本地目录当成成功，自定义 Gemini 会带上已保存密钥。容量字段按键保留 `8.5k` 这类未完成输入。
-- 模型高级区新增「输入类型」复选框（文本 / 图片，至少保留一项）；内置供应商的空参数显示「跟随内置目录」占位，不触发查询。
-- 「对话模型」等写作模型下拉在保存期间立即显示刚选中的模型，不再等设置快照回写才更新（快照带新 revision 返回或保存失败时恢复）。
+- 添加模型接口改为「添加接口」三步流程：填 API 地址、密钥（可留空）与协议后点「连接」，自动列出端点返回的模型供勾选，保存时每个模型的参数按端点应答与 models.dev 公开目录自动补齐；地址缺协议时仅本机回环地址默认补 `http://`，局域网与公网地址默认补 `https://`，并剥掉末尾的调用路径（如 `/chat/completions`）；支持 IPv6 地址规范化；路由 id 按域名推导，显示名称公网取站名、本机显示「本机服务（端口 N）」。留空密钥会写入占位密钥，免密钥服务（如本机网关）因此可直接对话。连接失败或端点不返回模型列表时可手动填写模型名称；内置供应商入口更名为「从内置列表添加」。
+- 扩展协议感知 API Base URL 规范化：OpenAI 兼容协议对无版本尾段自动补齐 `/v1`，支持末尾 `#` 强制原样直连并保留既有保存态原样地址，设置面板同步展示实际请求地址预览。
+- 新增宿主 RPC `models.test.connection`，对 `openai-completions`、`openai-responses`、`anthropic-messages` 与 `google-generative-ai`（Gemini 使用 `x-goog-api-key` 请求头）发起真实最小流式推理探测（SSE 首包即返、JSON 结构化校验兜底、180s 超时、拒绝重定向与密钥脱敏）；服务商配置页在已有模型时提供测试模型选择器，无模型时平滑回退 `discoverModels`。
+- 模型参数支持自动补全，并在 `catalogFill` 兜底链中补充主流模型家族（Grok 4.6/4.7、Gemini 4、DeepSeek V4/R、GPT-6/5/o、Claude 4/5/5.5、Kimi K3、MiniMax M4/M3.1）的推理档位文档规则，严格按「显式配置 > discovery > models.dev > 文档规则」生效，绝不覆盖已填值。
+- 清除提供方密钥时只解除当前引用：共用凭据保留；自定义 Gemini 在没有环境认证可回退时不能清空后保存；OpenAI Codex 可填写或更换显式密钥；容量字段按键保留 `8.5k` 这类未完成输入。
+- 模型高级区新增「输入类型」复选框（文本 / 图片，至少保留一项）；内置供应商的空参数显示「跟随内置目录」占位，不触发查询；「对话模型」等写作模型下拉在保存期间立即显示刚选中的模型。
+- 修复 `useDeepseekAccount` 与 `useDeepseekAccountControls` 在父组件重渲染传入新代理引用时重复触发 `getState` / `watch` / `getProfile` 的轮询风暴，并在代理恢复可用时自动重建订阅与资料；模型设置退出登录补齐真实点击与 `e2e/account-logout.mjs` 回归覆盖。
+
+### 文档与工程
+
+- 精简 `README.md` 与 `AGENTS.md`，新增 `scripts/check-docs.mjs` 校验入口文档相对路径、锚点与纯 LF 行尾。
 
 ## 0.5.2 - 2026-11-14
 
