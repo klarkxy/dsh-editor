@@ -30,9 +30,10 @@ export function accountPresence(account: DeepseekAccountStatus): AccountPresence
  */
 export function useDeepseekAccount(ctx: ShellContext): DeepseekAccountStatus {
   const account = ctx.remote.account
+  const hasAccount = account !== undefined
   const [view, setView] = useState<AccountView | undefined>(undefined)
   useEffect(() => {
-    if (!account) return
+    if (!hasAccount || !ctx.remote.account) return
     let live = true
     let generation = 0
     let retryPending = false
@@ -44,13 +45,18 @@ export function useDeepseekAccount(ctx: ShellContext): DeepseekAccountStatus {
     }
     const open = () => {
       if (!live) return
+      const current = ctx.remote.account
+      if (!current) {
+        retryPending = true
+        return
+      }
       const ticket = ++generation
       disposeStream()
-      void account.getState().then((result) => {
+      void current.getState().then((result) => {
         if (live && ticket === generation && result.ok) setView(result.value)
       }).catch(() => { /* the stream still owns the fresh answer */ })
       try {
-        const handle = account.watch()
+        const handle = current.watch()
         stream = handle
         void (async () => {
           try {
@@ -86,8 +92,8 @@ export function useDeepseekAccount(ctx: ShellContext): DeepseekAccountStatus {
         if (typeof handle === 'function') try { (handle as () => void)() } catch { /* ignore */ }
       }
     }
-  }, [ctx, account])
-  return { available: account !== undefined, view }
+  }, [ctx, hasAccount])
+  return { available: hasAccount, view }
 }
 
 const PENDING_PHASES: ReadonlySet<AccountSignInAttempt['phase']> = new Set(['initializing', 'waiting-browser', 'exchanging', 'committing'])
@@ -140,6 +146,7 @@ type AccountAction = 'signin' | 'signout' | 'cancel'
 export function useDeepseekAccountControls(ctx: ShellContext, account: DeepseekAccountStatus, enabled: boolean): DeepseekAccountControls {
   const locale = useLocale()
   const remote = ctx.remote.account
+  const hasAccount = remote !== undefined
   const view = account.view
   const attempt = view?.attempt ?? null
   const pending = pendingAttempt(view)
@@ -194,14 +201,15 @@ export function useDeepseekAccountControls(ctx: ShellContext, account: DeepseekA
   /* Fetch the profile label whenever presence becomes signed-in; failure just
      falls back to the plain "signed in" text. */
   useEffect(() => {
-    if (!enabled || presence !== 'signed-in' || !remote) return
+    const current = ctx.remote.account
+    if (!enabled || presence !== 'signed-in' || !hasAccount || !current) return
     let live = true
     void metadata()
-      .then((client) => remote.getProfile(client))
+      .then((client) => current.getProfile(client))
       .then((result) => { if (live) setProfileLabel(result.ok ? profileLabelOf(result.value) : null) })
       .catch(() => { if (live) setProfileLabel(null) })
     return () => { live = false }
-  }, [enabled, presence, remote])
+  }, [ctx, enabled, presence, hasAccount])
 
   const signIn = async () => {
     if (!remote || busy !== null) return

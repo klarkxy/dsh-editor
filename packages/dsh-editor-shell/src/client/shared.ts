@@ -397,7 +397,7 @@ export function relocationFailureMessage(cleanupFailed: boolean): string {
 export const TRANSIENT_STATUS_NOTE_MS = 3200
 
 export function isSuccessWorkbenchNote(note: string): boolean {
-  return /^(?:已(?:创建|重命名为|删除|复制到|复制|剪切|移动到|归档|恢复|保存版本|保存。|回滚到|重新载入|生成)|草稿已另存为|已清理未完成导入|已从最近移除|(?:Created|Renamed to|Deleted|Copied to|Copied|Cut|Moved to|Archived|Restored|Saved version|Saved\.|Rolled back to|Reloaded the disk version|Draft saved as|Generated))/.test(note)
+  return /^(?:已(?:创建|重命名为|删除|复制到|复制|剪切|移动到|归档|恢复|保存版本|保存。|回滚到|重新载入|生成|导入|导出)|草稿已另存为|已清理未完成导入|已从最近移除|(?:Created|Renamed to|Deleted|Copied to|Copied|Cut|Moved to|Archived|Restored|Saved version|Saved\.|Rolled back to|Reloaded the disk version|Draft saved as|Generated|Imported|Exported))/.test(note)
 }
 
 export function proposalAppliedNavigation(appliedPath: string, currentPath: string, editorDirty: boolean): {

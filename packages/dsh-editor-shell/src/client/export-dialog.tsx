@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, type RefObject } from 'react';
+import { Fragment, useEffect, useRef, useState, type RefObject } from 'react';
 import { Card, Flex, Heading, Notice, ScrollArea, Text } from '../ui/index.ts'
 import { ActivityDots, ActivityRing, ActivitySkeleton, ActivityText, Button, Dialog, DialogTitle } from './ui/index.ts'
 import { Checkbox } from '../ui/checkbox.tsx'
@@ -64,6 +64,7 @@ function ExportPreviewDialog(props: {
   title: string
   busy: boolean
   note?: string
+  defaultFormat?: ExportFormat
   onCancel(): void
   onExport(format: ExportFormat, paths: readonly string[]): void
   returnFocusRef?: RefObject<HTMLElement | null>
@@ -74,7 +75,10 @@ function ExportPreviewDialog(props: {
   if (open) shown.current = { chapters: props.chapters, title: props.title }
   const [packing, setPacking] = useState<PackFormat | null>(null)
   const [packNote, setPackNote] = useState<string>()
-  const [format, setFormat] = useState<PrecheckFormat>('markdown')
+  const [format, setFormat] = useState<PrecheckFormat>(props.defaultFormat ?? 'markdown')
+  useEffect(() => {
+    if (open) setFormat(props.defaultFormat ?? 'markdown')
+  }, [open, props.defaultFormat])
   /* §8 预检：文档按目录分组,目录行是三态复选(部分选中 → indeterminate),
      默认只勾「正文」组、没有正文组时全勾。 */
   const groups = groupExportDocuments(shown.current.chapters.map((chapter) => chapter.path))

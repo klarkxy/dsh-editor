@@ -49,6 +49,52 @@ function chapterExportText(path: string, text: string): string {
   return /\.md$/i.test(path) ? stripChapterFrontmatter(text) : text
 }
 
+function normalizedSlashPath(filePath: string): string {
+  return filePath.replace(/\\/g, '/').replace(/^\/+/, '')
+}
+
+function deriveVolumeHeading(filePath: string): { key: string; heading: string } | undefined {
+  const normalized = normalizedSlashPath(filePath)
+  const lastSlash = normalized.lastIndexOf('/')
+  if (lastSlash < 0) return undefined
+  const directory = normalized.slice(0, lastSlash)
+  const segments = directory.split('/')
+  if (segments[0] !== '正文' || segments.length <= 1) return undefined
+  const volumeParts = segments
+    .slice(1)
+    .map((part) => part.replace(/^\d+[_\-\s.、]+/, '').trim() || part.trim())
+    .filter(Boolean)
+  if (volumeParts.length === 0) return undefined
+  return { key: directory, heading: volumeParts.join(' · ') }
+}
+
+function deriveChapterHeading(filePath: string): { raw: string; display: string } {
+  const normalized = normalizedSlashPath(filePath)
+  const leaf = normalized.split('/').at(-1) ?? normalized
+  const raw = leaf.replace(/\.(?:md|txt)$/i, '').trim()
+  const stripped = raw.replace(/^\d+[_\-\s.、]+/, '').trim()
+  return { raw, display: stripped || raw }
+}
+
+function firstNonEmptyLine(text: string): string {
+  for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed.length > 0) return trimmed
+  }
+  return ''
+}
+
+function hasChapterHeadingAtStart(rawText: string, cleanedBody: string, title: { raw: string; display: string }): boolean {
+  const firstRawLine = firstNonEmptyLine(rawText)
+  if (/^#{1,6}[ \t]+\S/.test(firstRawLine)) return true
+  const firstLine = firstNonEmptyLine(cleanedBody)
+  if (!firstLine) return false
+  if (firstLine === title.display || firstLine === title.raw) return true
+  /* 纯数字文件名（如 010.txt）若正文首行已是独立短标题行后跟空行（如「第十章\n\n…」），不再补数字文件名。 */
+  if (/^\d+$/.test(title.raw) && /^[^\r\n]{1,40}\r?\n[ \t]*\r?\n/.test(cleanedBody)) return true
+  return false
+}
+
 export function prepareExport(chapters: readonly ChapterExport[], title: string, format: ExportFormat): PreparedExport {
   const sorted = orderedExportChapters(chapters).map((item) => ({ ...item, text: chapterExportText(item.path, item.text) }))
   const name = sanitizeExportTitle(title)
@@ -57,11 +103,27 @@ export function prepareExport(chapters: readonly ChapterExport[], title: string,
   if (format === 'markdown') {
     return { filename: t('export.filenameMarkdown', { name }), content: `# ${name}\n\n${sorted.map((item) => item.text.trim()).join('\n\n---\n\n')}\n`, format, chapters: preview, totalChars }
   }
-  const content = sorted.map((item) => item.text
-    .replace(/^#{1,6}[ \t]+/gm, '')
-    .replace(/^[ \t]*-{3,}[ \t]*$/gm, '')
-    .trim())
-    .join('\n\n')
+  const writtenVolumes = new Set<string>()
+  const blocks: string[] = []
+  for (const item of sorted) {
+    const cleaned = item.text
+      .replace(/^\uFEFF/, '')
+      .replace(/^#{1,6}[ \t]+/gm, '')
+      .replace(/^[ \t]*-{3,}[ \t]*$/gm, '')
+      .trim()
+    const chapterHeading = deriveChapterHeading(item.path)
+    let block = cleaned
+    if (chapterHeading.display && !hasChapterHeadingAtStart(item.text, cleaned, chapterHeading)) {
+      block = block ? `${chapterHeading.display}\n\n${block}` : chapterHeading.display
+    }
+    const volume = deriveVolumeHeading(item.path)
+    if (volume && !writtenVolumes.has(volume.key)) {
+      writtenVolumes.add(volume.key)
+      block = block ? `=== ${volume.heading} ===\n\n${block}` : `=== ${volume.heading} ===`
+    }
+    blocks.push(block)
+  }
+  const content = blocks.join('\n\n')
   return { filename: t('export.filenameText', { name }), content: `${content}\n`, format, chapters: preview, totalChars }
 }
 

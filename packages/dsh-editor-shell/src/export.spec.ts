@@ -90,6 +90,50 @@ describe('document export', () => {
     expect(exportChapterChars('正文/001.md', raw)).toBe(expected)
     expect(prepared.totalChars).toBe(expected + countWords('笔记 正文。\n'))
   })
+
+  it('emits volume headings once per 正文 volume subfolder and keeps flat chapters clean in TXT export', () => {
+    const nested = prepareExport([
+      { path: '正文/第一卷/001_雨夜.txt', text: '窗外下着大雨。' },
+      { path: '正文/第一卷/002_出发.txt', text: '出发\n\n天亮了。' },
+      { path: '正文/第二卷/上册/001_重逢.md', text: '# 重逢\n\n久别重逢。' },
+    ], '分卷测试', 'text')
+    expect(nested.content).toContain('=== 第一卷 ===')
+    expect(nested.content.split('=== 第一卷 ===')).toHaveLength(2)
+    expect(nested.content).toContain('=== 第二卷 · 上册 ===')
+    // 001_雨夜 lacks heading -> auto-prepends 「雨夜」
+    expect(nested.content).toContain('=== 第一卷 ===\n\n雨夜\n\n窗外下着大雨。')
+    // 002_出发 already begins with 「出发」 -> no duplicate heading
+    expect(nested.content).toContain('出发\n\n天亮了。')
+    expect(nested.content).not.toContain('出发\n\n出发')
+    // 001_重逢 begins with `# 重逢` -> no duplicate heading
+    expect(nested.content).toContain('=== 第二卷 · 上册 ===\n\n重逢\n\n久别重逢。')
+    expect(nested.content).not.toContain('重逢\n\n重逢')
+
+    // Flat chapters under 正文/ have no volume separator
+    const flat = prepareExport([
+      { path: '正文/第一章 启程.txt', text: '清晨的风吹过河岸。' },
+      { path: '正文/第二章 远行.txt', text: '第二章 远行\n\n走出山谷。' },
+    ], '平铺测试', 'text')
+    expect(flat.content).not.toContain('===')
+    expect(flat.content).toContain('第一章 启程\n\n清晨的风吹过河岸。')
+    expect(flat.content).toContain('第二章 远行\n\n走出山谷。')
+    expect(flat.content).not.toContain('第二章 远行\n\n第二章 远行')
+  })
+
+  it('anchors chapter heading deduplication strictly to the first non-empty line in TXT export', () => {
+    const prepared = prepareExport([
+      { path: '正文/001_雨夜.md', text: '引言\n\n# 旁白\n\n窗外有风。' },
+      { path: '正文/002_清晨.md', text: '\n\n\n\n# 清晨\n\n天亮了。' },
+      { path: '正文/003_黄昏.md', text: '# \n\n落日余晖。' },
+    ], '首行锚定测试', 'text')
+    // 001_雨夜 starts with plain intro text; later `# 旁白` must NOT suppress the chapter title.
+    expect(prepared.content).toContain('雨夜\n\n引言\n\n旁白\n\n窗外有风。')
+    // 002_清晨 has leading blank lines before real `# 清晨` heading -> must NOT duplicate.
+    expect(prepared.content).toContain('清晨\n\n天亮了。')
+    expect(prepared.content).not.toContain('清晨\n\n清晨')
+    // 003_黄昏 starts with bare `# ` with no title text -> prepends chapter title.
+    expect(prepared.content).toContain('黄昏\n\n落日余晖。')
+  })
 })
 
 describe('collectDocuments', () => {

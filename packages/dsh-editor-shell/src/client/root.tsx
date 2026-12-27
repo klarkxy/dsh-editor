@@ -227,6 +227,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   const {
     createNote, fileMenu, openImagePreview, openFileMenu, beginChapterSplit,
     moveTreeEntry, onTreeCreateFile, onTreeCreateFolder, onEditorCreate,
+    txtImportBusy, importTxtFiles,
   } = fileActions
   const workspaceActions = useRootWorkspaces({ ctx, workspaces, selectedWorkspace, currentWorkspace, session, fileSession,
     workspaceOpen, setWorkspaceOpen, setPath, setWorkbenchNote,
@@ -300,6 +301,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   const [highlightPath, setHighlightPath] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
   const [exportNote, setExportNote] = useState('')
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('markdown')
   const [exportChapters, setExportChapters] = useState<ChapterExport[] | null>(null)
   const { startupUpdate, setStartupUpdate } = useRootDesktop(editorHandleRef)
   useEffect(() => () => leaveConfirm?.resolve(false), [leaveConfirm])
@@ -653,10 +655,11 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     () => writingTypography(writing),
     [writing.fontSize, writing.lineHeight, writing.fontFamily, writing.paragraphSpacing, writing.paperWidth, writing.firstLineIndent, writing.centerSectionMarks],
   )
-  const exportDocuments = async (directory?: string) => {
+  const exportDocuments = async (directory?: string, preferredFormat: ExportFormat = 'markdown') => {
     closeWorkspaceChrome()
     setPaletteOpen(false)
     if (!fileSession) return
+    setExportFormat(preferredFormat)
     if (!(await saveEditorBeforeAction())) { setExportChapters([]); return }
     const requestSessionId = fileSession.sessionId
     const target = directory === undefined ? exportDirectoryOf(path) : normalizeProjectDirectory(directory)
@@ -804,6 +807,10 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
       onFileMenu={openFileMenu}
       onCreateFile={onTreeCreateFile}
       onCreateFolder={onTreeCreateFolder}
+      onImportTxtFiles={importTxtFiles}
+      txtImportBusy={txtImportBusy}
+      onExportBookTxt={() => { void exportDocuments('', 'text') }}
+      bookExportBusy={exporting}
       onMove={moveTreeEntry} />
 
   /* 面包屑的「切换章节」列同目录兄弟文档；无打开文档时面包屑隐藏。 */
@@ -1011,6 +1018,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
           title={currentWorkspace?.title || t('workspace.untitled')}
           busy={exporting}
           note={exportNote}
+          defaultFormat={exportFormat}
           returnFocusRef={workspaceMenuTrigger}
           onCancel={() => { setExportChapters(null); setExportNote('') }}
           onExport={confirmExport} />
