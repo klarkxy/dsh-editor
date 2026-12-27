@@ -127,8 +127,9 @@ describe('native manager host integration', () => {
     const disposers: Array<() => void> = []
     const profile = { name: 'dsh-editor', dir: paths.profileDir }
     const root = {}
+    const { Context } = await import('@deepseek-ai/cordis')
     const host = {
-      root,
+      [Context.root]: root,
       connection: {},
       webServer: { register: vi.fn(() => () => {}) },
       logger: { warn: vi.fn() },

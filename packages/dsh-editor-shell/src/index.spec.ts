@@ -116,25 +116,30 @@ describe('model migration Loader lifecycle', () => {
     const f = fixture()
     await apply(f.ctx as never)
     f.loaderReady.resolve()
-    let handler!: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+    let registeredRoute!: { auth?: string; handler: (req: IncomingMessage, res: ServerResponse, peer?: { principal: { kind: string }; signal: AbortSignal }) => void | Promise<void> }
     const call = vi.fn((endpoint: string) => f.call(endpoint))
     registerHostRpc({
-      connection: { requestRejection: () => undefined },
-      webServer: { register: route => { handler = route.handler; return () => {} } },
+      connection: {},
+      webServer: { register: route => { registeredRoute = route; return () => {} } },
     }, '/dsh-editor-shell', call)
-    const request = async (endpoint: string) => {
+    expect(registeredRoute.auth).toBe('required')
+    const ownerPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+    const request = async (endpoint: string, peer?: { principal: { kind: string }; signal: AbortSignal }) => {
       const body = JSON.stringify({ type: 'client-request', rpcId: 'fixture-request', method: endpoint, payload: {} })
       const req = Object.assign(Readable.from([body]), { method: 'POST', url: '/dsh-editor-shell/' + endpoint, headers: { 'content-type': 'application/json' } })
       const res = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false, writeHead: vi.fn(), end: vi.fn() })
-      await handler(req as unknown as IncomingMessage, res as unknown as ServerResponse)
+      await registeredRoute.handler(req as unknown as IncomingMessage, res as unknown as ServerResponse, peer)
       return res
     }
-    const response = await request('models.migration.status')
+    const response = await request('models.migration.status', ownerPeer)
     expect(response.writeHead).toHaveBeenCalledWith(200, expect.any(Object))
     expect(JSON.parse(response.end.mock.calls[0]![0])).toEqual({ type: 'server-response', rpcId: 'fixture-request', result: { ok: true, value: {} } })
     expect(call).toHaveBeenCalledOnce()
-    const invalid = await request('models.migration-status')
+    const invalid = await request('models.migration-status', ownerPeer)
     expect(invalid.writeHead).toHaveBeenCalledWith(404)
+    expect(call).toHaveBeenCalledOnce()
+    const missingPeer = await request('models.migration.status')
+    expect(missingPeer.writeHead).toHaveBeenCalledWith(503, { 'cache-control': 'no-store' })
     expect(call).toHaveBeenCalledOnce()
     f.dispose()
   })

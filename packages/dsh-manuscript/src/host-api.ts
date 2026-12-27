@@ -3,6 +3,7 @@ export {
   WorkspaceAuthorityError,
   asHost,
   resolveWorkspaceAccess,
+  workspaceDirectory,
   type FileSystemLike,
   type FsDirEntryLike,
   type FsInfoLike,
@@ -11,10 +12,12 @@ export {
   type FsVersionLike,
   type FsWriteIntentLike,
   type ManuscriptHost,
+  type ResolvedWorkspaceLike,
   type SandboxExecutionPolicyLike,
   type SessionLike,
   type WorkspaceAccess,
   type WorkspaceLike,
+  type WorkspaceRegistryLike,
 } from './host.ts'
 
 export {
@@ -59,8 +62,10 @@ export {
 export {
   registerHostRpc,
   endpointFromRpcPath,
+  type HostRpcAdmission,
   type HostRpcContext,
   type HostRpcHandler,
+  type HostRpcPeer,
 } from './rpc/channel.ts'
 
 export {

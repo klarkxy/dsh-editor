@@ -79,7 +79,11 @@ class MainSessionSelection implements ObservableSource<SessionFace | undefined> 
     this.cancelPending()
     const token = ++this.token
     const controller = new AbortController()
-    const reference = this.sessions.retain(sessionId, { source: this.source, signal: controller.signal })
+    const reference = this.sessions.retain(sessionId, {
+      source: this.source,
+      signal: controller.signal,
+      ...(this.source === 'mainView' ? { facets: { conversation: true } } : {}),
+    })
     const pending = { token, controller, reference }
     this.pending = pending
     try {

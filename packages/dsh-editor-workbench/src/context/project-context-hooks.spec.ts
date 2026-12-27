@@ -1,6 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { SESSION_FORMAT_VERSION, Session, SessionId } from '@deepseek-ai/dsh-session'
+import { checkSessionLog, SESSION_FORMAT_VERSION, SessionId, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import { Session } from '@deepseek-ai/dsh-session-store'
 import { renderPrompt, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { describe, expect, it, vi } from 'vitest'
 import { emptyBotState, type BotState } from '../bot/state.ts'
@@ -16,8 +18,18 @@ vi.mock('../bot/state.ts', async (importActual) => {
   return { ...actual, loadBotState: vi.fn(async () => mockBotState) }
 })
 
+function createSession(
+  id: ReturnType<typeof SessionId>,
+  events: readonly SessionEvent[],
+  header: SessionHeader,
+  mode: 'create' | 'restore' = 'create',
+) {
+  const checked = checkSessionLog(id, header, events, undefined, mode === 'restore' ? 'restore' : 'snapshot')
+  return Session.fromData(new ArraySessionData(checked, {} as never), { mode })
+}
+
 function session(agentPreset: string = 'dsh-editor-writing') {
-  return Session.create(SessionId('rules-test'), [], {
+  return createSession(SessionId('rules-test'), [], {
     id: SessionId('rules-test'),
     version: SESSION_FORMAT_VERSION,
     createdAt: 1,
@@ -26,7 +38,7 @@ function session(agentPreset: string = 'dsh-editor-writing') {
     isSeeded: false,
   })
 }
-const emptyAssembly = (): PromptAssembly => ({ sections: [{ name: 'mode', text: 'generic mode' }], contexts: [], tools: [], variables: {} })
+const emptyAssembly = (): PromptAssembly => ({ sections: [{ name: 'mode', text: 'generic mode', order: 0 }], contexts: [], tools: [], variables: {} })
 
 describe('rules and history on the actual host contracts', () => {
   it('replaces old packets in the replayable surface, preserving original transcript records', async () => {
@@ -40,7 +52,7 @@ describe('rules and history on the actual host contracts', () => {
     expect(s.snapshotEvents().filter(e => e.type === 'user/message' && e.surfaceOp === 'append')).toHaveLength(3)
     expect(JSON.stringify(s.snapshotEvents())).toContain('STALE_SECRET')
     expect(JSON.stringify(s.deriveMessages())).not.toContain('STALE_SECRET')
-    const resumed = Session.create(s.id, s.snapshotEvents(), s.header)
+    const resumed = createSession(s.id, s.snapshotEvents(), s.header, 'restore')
     expect(retireLegacyContext(resumed)).toBe(0)
     expect(resumed.deriveMessages()).toEqual(s.deriveMessages())
   })
@@ -106,7 +118,7 @@ describe('bot prompt freeze and handoff section', () => {
     const handlers: Record<string, (...args: any[]) => any> = {}
     const prefs: Record<string, unknown> = { authorPreferences: '第一版偏好' }
     const files = createMemoryContext({ 'AGENTS.md': '规则A' })
-    const s = Session.create(SessionId('freeze-test'), [], { id: SessionId('freeze-test'), version: SESSION_FORMAT_VERSION, createdAt: 1, cwd: '/workspace', agentPreset: 'dsh-editor-writing', isSeeded: false })
+    const s = createSession(SessionId('freeze-test'), [], { id: SessionId('freeze-test'), version: SESSION_FORMAT_VERSION, createdAt: 1, cwd: '/workspace', agentPreset: 'dsh-editor-writing', isSeeded: false })
     const ctx = {
       on: (name: string, fn: (...args: any[]) => any) => { handlers[name] = fn }, effect: () => {},
       fs: files.fs, sessions: { get: () => s },
@@ -129,7 +141,7 @@ describe('bot prompt freeze and handoff section', () => {
 describe('bot handoff section', () => {
   it('adds dsh-editor:handoff only when the segment records handoffText', async () => {
     const files = createMemoryContext({ 'AGENTS.md': '规则' })
-    const make = (id: string) => Session.create(SessionId(id), [], { id: SessionId(id), version: SESSION_FORMAT_VERSION, createdAt: 1, cwd: '/workspace', agentPreset: 'dsh-editor-writing', isSeeded: false })
+    const make = (id: string) => createSession(SessionId(id), [], { id: SessionId(id), version: SESSION_FORMAT_VERSION, createdAt: 1, cwd: '/workspace', agentPreset: 'dsh-editor-writing', isSeeded: false })
     const s = make('with-handoff')
     const ctx = {
       fs: files.fs, sessions: { get: () => s },

@@ -57,7 +57,7 @@ export default defineConfig([
     hash: false,
     loader: { '.css': 'text' },
     plugins: [cssAsTextPlugin],
-    deps: { neverBundle: ['react'], alwaysBundle: browserAlwaysBundle },
+    deps: { neverBundle: ['react', 'react-dom', 'react/jsx-runtime'], alwaysBundle: browserAlwaysBundle },
     outExtensions: () => ({ dts: '.d.ts', js: '.cjs' }),
   },
   {
@@ -75,7 +75,7 @@ export default defineConfig([
     hash: false,
     loader: { '.css': 'text' },
     plugins: [cssAsTextPlugin],
-    deps: { neverBundle: ['react'], alwaysBundle: browserAlwaysBundle },
+    deps: { neverBundle: ['react', 'react-dom', 'react/jsx-runtime'], alwaysBundle: browserAlwaysBundle },
     outExtensions: () => ({ dts: '.d.ts', js: '.cjs' }),
   },
 ])

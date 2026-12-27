@@ -95,7 +95,10 @@ describe('provideEditorUiWorkspace', () => {
     const beforeOpen = vi.fn()
     await uiWorkspace.openWorkspace('ws-1', beforeOpen)
     expect(beforeOpen).toHaveBeenCalledWith('blank-1')
-    expect(retain).toHaveBeenCalledWith('blank-1', expect.objectContaining({ source: 'mainView' }))
+    expect(retain).toHaveBeenCalledWith('blank-1', expect.objectContaining({
+      source: 'mainView',
+      facets: { conversation: true },
+    }))
   })
 
   it('unwraps the host directory picker remote', async () => {
@@ -131,7 +134,11 @@ describe('provideEditorUiWorkspace', () => {
     await uiWorkspace.openWorkspaceSession('blank-1')
     await uiWorkspace.openSession('conversation-2')
     expect(retain).toHaveBeenCalledWith('blank-1', expect.objectContaining({ source: 'workspaceOperation' }))
-    expect(retain).toHaveBeenCalledWith('conversation-2', expect.objectContaining({ source: 'mainView' }))
+    expect(retain.mock.calls[0]?.[1]).not.toHaveProperty('facets')
+    expect(retain).toHaveBeenCalledWith('conversation-2', expect.objectContaining({
+      source: 'mainView',
+      facets: { conversation: true },
+    }))
     expect(uiWorkspace.workspace.getSnapshot()?.sessionId).toBe('blank-1')
     expect(uiWorkspace.current.getSnapshot()?.sessionId).toBe('conversation-2')
     expect(releases.get('blank-1')).not.toHaveBeenCalled()

@@ -1,4 +1,4 @@
-import { readProjectRules, ensureProjectRules, WorkspaceAuthorityError } from 'dsh-manuscript/host-api'
+import { readProjectRules, ensureProjectRules, workspaceDirectory, WorkspaceAuthorityError } from 'dsh-manuscript/host-api'
 import {
   createDirectory,
   createManuscriptGroup,
@@ -23,7 +23,9 @@ export const projectHandlers = {
         throw new WorkspaceAuthorityError('workspace is unavailable', 'WORKSPACE_UNAVAILABLE', { workspacePath }, { cause: error })
       }
       if (!workspace) throw new WorkspaceAuthorityError('workspace is not registered', 'WORKSPACE_NOT_FOUND', { workspacePath })
-      return await inspectProjectRoot(workspace.path, signal)
+      const canonicalPath = workspaceDirectory(host.workspaceRegistry, workspace)
+      if (!canonicalPath) throw new WorkspaceAuthorityError('workspace has no canonical directory', 'WORKSPACE_UNAVAILABLE', { workspacePath })
+      return await inspectProjectRoot(canonicalPath, signal)
     },
   },
   'project.homeDirectory': {

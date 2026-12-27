@@ -36,9 +36,9 @@ for (const target of [projectsRoot, home, output, targetWorkspace]) {
   }
 }
 
-resolveDshInstallation('0.2.2-rc.5')
+resolveDshInstallation('0.4.0-rc.1')
 const template = resolve(devRoot, 'desktop-profile-template')
-const runtime = resolve(devRoot, 'desktop-dsh-runtime-0.2.2-rc.5')
+const runtime = resolve(devRoot, 'desktop-dsh-runtime-0.4.0-rc.1')
 const cli = resolve(runtime, 'lib', 'bin.js')
 
 const failures = []

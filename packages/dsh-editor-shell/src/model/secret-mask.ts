@@ -1,7 +1,7 @@
 /**
  * Credential scanning and masking for sent user chat messages.
  *
- * Adapted from @deepseek-ai/dsh-client-ui-secret-mask (0.2.2-rc.5, MIT license
+ * Adapted from @deepseek-ai/dsh-client-ui-secret-mask (0.4.0-rc.1, MIT license
  * in resources/third-party/deepseek-harness-MIT.txt): prefix-pruned, linear
  * credential scanner with zero backtracking. Masking is display-only and never
  * mutates stored or transmitted message text.

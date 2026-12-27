@@ -1,5 +1,5 @@
 /**
- * Editor-facing 0.2.2-rc.5 shapes.
+ * Editor-facing 0.4.0-rc.1 shapes.
  *
  * Official client types now live across session-controller / ui-conversation /
  * ui-chat / remotes, and those packages pull the Host graph. The shell only
@@ -271,7 +271,7 @@ export type RenderedDocumentBytes = WorkspaceFileBytes & {
   readonly generation: OfficeKitGeneration
 }
 
-/* @deepseek-ai/dsh-mcp-manager (0.2.2-rc.5) remote `mcpManager` namespace. */
+/* @deepseek-ai/dsh-mcp-manager (0.4.0-rc.1) remote `mcpManager` namespace. */
 export type McpCloseResult = {
   closeConfirmed: boolean
   cleanupError?: string
@@ -407,7 +407,7 @@ export type EditorRemote = {
     /** Streams `{type, state}` events: the full state once, then every change; ends/errors on carrier loss. */
     watch(signal?: AbortSignal): AsyncIterable<AccountUpdate> & { dispose(): void }
   }
-  /* Optional DSH 0.2.2-rc.5 workspaceFiles byte-read namespace for binary reference previews (e.g. PDF). */
+  /* Optional DSH 0.4.0-rc.1 workspaceFiles byte-read namespace for binary reference previews (e.g. PDF). */
   workspaceFiles?: {
     readBytes(
       workspaceFileScopeId: SessionId,
@@ -416,7 +416,7 @@ export type EditorRemote = {
       signal?: AbortSignal,
     ): Promise<RpcResult<WorkspaceFileBytes>>
   }
-  /* Optional DSH 0.2.2-rc.5 LibreOffice Kit conversion namespace for Office reference previews. */
+  /* Optional DSH 0.4.0-rc.1 LibreOffice Kit conversion namespace for Office reference previews. */
   officeKit?: {
     generation(signal?: AbortSignal): Promise<RpcResult<OfficeKitGeneration>>
     render(
@@ -481,7 +481,10 @@ export type DeepseekChatImportLine =
 export type EditorSessions = {
   list: ObservableSource<SessionListState>
   create(opts?: { workspaceId?: WorkspaceId; cwd?: string }): Promise<SessionId>
-  retain(id: SessionId, options: { source: 'workspaceOperation' | 'mainView'; signal?: AbortSignal }): EditorSessionReference
+  retain(
+    id: SessionId,
+    options: { source: 'workspaceOperation' | 'mainView'; signal?: AbortSignal; facets?: { conversation?: boolean } },
+  ): EditorSessionReference
   binding(id: SessionId): { session: SessionFace } | undefined
   refresh?(): Promise<void>
 }

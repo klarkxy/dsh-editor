@@ -56,6 +56,8 @@ describe('ChatImportDialog and plugin integration', () => {
       }
       rpc = { register: () => () => {} }
     }
+    class AgentsService extends Service { constructor(ctx: Context) { super(ctx, 'agents') } }
+    class SessionDataService extends Service { constructor(ctx: Context) { super(ctx, 'sessionData') } }
     class SessionPersistenceService extends Service { constructor(ctx: Context) { super(ctx, 'sessionPersistence') } }
     class WorkspaceRegistryService extends Service {
       constructor(ctx: Context) { super(ctx, 'workspaceRegistry') }
@@ -76,6 +78,8 @@ describe('ChatImportDialog and plugin integration', () => {
 
     hostRoot.plugin(TypertService)
     hostRoot.plugin(ConnectionService)
+    hostRoot.plugin(AgentsService)
+    hostRoot.plugin(SessionDataService)
     hostRoot.plugin(SessionPersistenceService)
     hostRoot.plugin(WorkspaceRegistryService)
     hostRoot.plugin(WritingPrefsService)
