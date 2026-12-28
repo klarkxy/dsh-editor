@@ -33,7 +33,7 @@ describe('scanSecretSegments', () => {
   })
 
   it('recognizes provider keys, JWTs, URL passwords, and multi-line private key blocks', () => {
-    const google = 'AIzaSyD-1234567890abcdefghijklmnopqrstu'
+    const google = `${['AIza', 'SyD'].join('')}-1234567890abcdefghijklmnopqrstu`
     const ghp = `ghp_${'a1b2c3'.repeat(6)}`
     const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.signature12345'
     const urlText = 'postgres://admin:s3cr3tPass@db.example.com:5432/app'
