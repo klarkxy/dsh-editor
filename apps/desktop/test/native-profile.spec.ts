@@ -237,6 +237,65 @@ describe('native profile merge', () => {
     expect(merged).not.toMatch(/disabled:\s*true/)
   })
 
+  it('preserves user disabled: true on auxiliary-model entries when cleanupLegacyAuxiliaryDisabled is false while still dropping dead UI ids', () => {
+    const previous = [
+      '- id: ui-settings-plugin-inventory',
+      '  disabled: true',
+      '- id: ui-workflow-run',
+      '  disabled: true',
+      '- id: ui-settings-plugins',
+      '  disabled: true',
+      '- id: auxiliary-model',
+      '  disabled: true',
+      '- id: auxiliary-model-session-title',
+      '  disabled: true',
+      '  config:',
+      '    maxTitleLength: 32',
+      '',
+    ].join('\n')
+    const merged = mergeProfilePatch('[]\n', previous, { cleanupLegacyAuxiliaryDisabled: false })
+    expect(merged).not.toContain('ui-settings-plugin-inventory')
+    expect(merged).not.toContain('ui-workflow-run')
+    expect(merged).not.toContain('ui-settings-plugins')
+    expect(merged).toMatch(/- id: auxiliary-model\r?\n\s+disabled: true/)
+    expect(merged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true\r?\n\s+config:\r?\n\s+maxTitleLength: 32/)
+  })
+
+  it('re-homes YAML anchors referenced by surviving nodes when legacy rows are dropped', async () => {
+    const { parseDocument } = await import('yaml')
+    const previous = [
+      '- id: ui-settings-plugins',
+      '  disabled: true',
+      '  config: &sharedConfig',
+      '    nested: &innerVal',
+      '      mode: custom',
+      '- id: auxiliary-model',
+      '  disabled: &legacyDisabled true',
+      '- id: ui-workflow-run',
+      '  disabled: true',
+      '  config: &wrapperConfig',
+      '    ref: *innerVal',
+      '- id: author-a',
+      '  disabled: *legacyDisabled',
+      '  config: *wrapperConfig',
+      '- id: author-b',
+      '  disabled: *legacyDisabled',
+      '  config: *sharedConfig',
+      '',
+    ].join('\n')
+    const merged = mergeProfilePatch('[]\n', previous, { cleanupLegacyAuxiliaryDisabled: true })
+    expect(merged).not.toContain('ui-settings-plugins')
+    expect(merged).not.toContain('ui-workflow-run')
+    expect(merged).not.toContain('id: auxiliary-model')
+    const doc = parseDocument(merged)
+    expect(doc.errors).toEqual([])
+    const parsed = doc.toJS() as Array<{ id: string; disabled?: unknown; config?: unknown }>
+    expect(parsed).toEqual([
+      { id: 'author-a', disabled: true, config: { ref: { mode: 'custom' } } },
+      { id: 'author-b', disabled: true, config: { nested: { mode: 'custom' } } },
+    ])
+  })
+
   it('keeps executable tags, anchors and author comments from the previous patch', () => {
     const previous = '# author config and shared anchor\n- id: fixture\n  config: &shared\n    evaluator: !!js |\n      ({ fixture: true })\n- id: reference\n  config: *shared\n'
     const merged = mergeProfilePatch('[]\n', previous)

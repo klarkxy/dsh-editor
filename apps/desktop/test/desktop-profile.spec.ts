@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PROFILE_DEPLOY_ALGORITHM, PROFILE_MARKER, ProfileCollisionError, deployOwnedProfile, deployProfile, resolveDshHome, type ProfileDeployIdentity } from '../src/profile.js';
+import { AUXILIARY_MODEL_REENABLE_MIGRATION, PROFILE_DEPLOY_ALGORITHM, PROFILE_MARKER, ProfileCollisionError, deployOwnedProfile, deployProfile, resolveDshHome, type ProfileDeployIdentity } from '../src/profile.js';
 import { sanitizeHostLockedPluginOverrides } from '../src/user-plugins.js';
 import { syncPresetDeclarations as syncDesktopPresetDeclarations } from '../src/preset-config.js';
 
@@ -154,6 +154,59 @@ describe('profile deployment', () => {
       expect(merged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+config:\r?\n\s+maxTitleLength: 42/)
       expect(merged).not.toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
       expect(merged).toMatch(/- id: custom-author-entry\r?\n\s+config:\r?\n\s+keep: true/)
+      const upgradedMarker = JSON.parse(await readFile(join(installed, PROFILE_MARKER), 'utf8')) as { appliedMigrations?: string[] }
+      expect(upgradedMarker.appliedMigrations).toContain(AUXILIARY_MODEL_REENABLE_MIGRATION)
+
+      // Subsequent redeploy after the one-shot migration must preserve manual disabled: true.
+      await writeFile(join(installed, 'cordis.patch.yml'), [
+        '- id: ui-settings-plugins',
+        '  disabled: true',
+        '- id: auxiliary-model-session-title',
+        '  disabled: true',
+        '  config:',
+        '    maxTitleLength: 42',
+        '- id: custom-author-entry',
+        '  config:',
+        '    keep: true',
+        '',
+      ].join('\n'))
+      const redeployed = await deployOwnedProfile(root, template, undefined, deployIdentity({ profileSha256: 'v2' }))
+      const redeployedMerged = await readFile(join(redeployed.path, 'cordis.patch.yml'), 'utf8')
+      expect(redeployedMerged).not.toContain('ui-settings-plugins')
+      expect(redeployedMerged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true\r?\n\s+config:\r?\n\s+maxTitleLength: 42/)
+      const redeployedMarker = JSON.parse(await readFile(join(redeployed.path, PROFILE_MARKER), 'utf8')) as { appliedMigrations?: string[] }
+      expect(redeployedMarker.appliedMigrations).toContain(AUXILIARY_MODEL_REENABLE_MIGRATION)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('records the auxiliary-model migration on fresh deploy and preserves later manual disabled: true', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-desktop-fresh-aux-'))
+    try {
+      const template = join(root, 'template')
+      await mkdir(template, { recursive: true })
+      const shippedPatch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
+      await writeFile(join(template, 'package.json'), JSON.stringify({ name: 'dsh-editor-profile', dsh: { profile: { bundles: [] } } }))
+      await writeFile(join(template, 'cordis.patch.yml'), shippedPatch)
+
+      const first = await deployOwnedProfile(root, template, undefined, deployIdentity({ profileSha256: 'fresh-v1' }))
+      const firstMarker = JSON.parse(await readFile(join(first.path, PROFILE_MARKER), 'utf8')) as { appliedMigrations?: string[] }
+      expect(firstMarker.appliedMigrations).toContain(AUXILIARY_MODEL_REENABLE_MIGRATION)
+
+      await writeFile(join(first.path, 'cordis.patch.yml'), [
+        '- id: auxiliary-model-session-title',
+        '  disabled: true',
+        '- id: ui-bot',
+        '  config:',
+        '    idleRecapMinutes: 15.5',
+        '    cacheTtlMinutes: 3',
+        '',
+      ].join('\n'))
+      const second = await deployOwnedProfile(root, template, undefined, deployIdentity({ profileSha256: 'fresh-v2' }))
+      const secondPatch = await readFile(join(second.path, 'cordis.patch.yml'), 'utf8')
+      expect(secondPatch).toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
+      expect(secondPatch).toMatch(/idleRecapMinutes:\s*15\r?\n/)
+      expect(secondPatch).toMatch(/cacheTtlMinutes:\s*60\r?\n/)
     } finally {
       await rm(root, { recursive: true, force: true })
     }
