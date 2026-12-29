@@ -166,18 +166,60 @@ export async function settleConversationStop(input: {
   }
 }
 
+export function snapshotQueueKeys(input: {
+  durableQueued: readonly { id?: string; rpcId?: string }[]
+  durableSteering: readonly { id?: string; rpcId?: string }[]
+  queuedSubmissions: readonly { requestId?: string }[]
+  pendingSubmissions?: readonly { requestId?: string }[]
+}): Set<string> {
+  const keys = new Set<string>()
+  for (const item of input.durableQueued) {
+    if (item.id) keys.add(`id:${item.id}`)
+    if (item.rpcId) keys.add(`rpc:${item.rpcId}`)
+  }
+  for (const item of input.durableSteering) {
+    if (item.id) keys.add(`id:${item.id}`)
+    if (item.rpcId) keys.add(`rpc:${item.rpcId}`)
+  }
+  for (const item of input.queuedSubmissions) {
+    if (item.requestId) keys.add(`rpc:${item.requestId}`)
+  }
+  for (const item of input.pendingSubmissions ?? []) {
+    if (item.requestId) keys.add(`rpc:${item.requestId}`)
+  }
+  return keys
+}
+
+function isExistingDurableItem(
+  item: { id?: string; rpcId?: string },
+  existing: ReadonlySet<string> | undefined,
+): boolean {
+  if (!existing || existing.size === 0) return false
+  return (item.id !== undefined && existing.has(`id:${item.id}`))
+    || (item.rpcId !== undefined && existing.has(`rpc:${item.rpcId}`))
+}
+
+function isExistingPendingItem(
+  item: { requestId?: string },
+  existing: ReadonlySet<string> | undefined,
+): boolean {
+  if (!existing || existing.size === 0) return false
+  return item.requestId !== undefined && existing.has(`rpc:${item.requestId}`)
+}
+
 export function isOutgoingRepresentedInQueue(
   outgoing: ChatOutgoing | null,
   input: {
-    durableQueued: readonly { text: string }[]
-    durableSteering: readonly { text: string }[]
-    queuedSubmissions: readonly { text: string }[]
+    durableQueued: readonly { id?: string; rpcId?: string; text: string }[]
+    durableSteering: readonly { id?: string; rpcId?: string; text: string }[]
+    queuedSubmissions: readonly { requestId?: string; text: string }[]
   },
 ): boolean {
   if (!outgoing || outgoing.state !== 'accepted') return false
-  return input.durableQueued.some((item) => item.text.trim() === outgoing.text)
-    || input.durableSteering.some((item) => item.text.trim() === outgoing.text)
-    || input.queuedSubmissions.some((item) => item.text.trim() === outgoing.text)
+  const existing = outgoing.existingQueueKeys
+  return input.durableQueued.some((item) => !isExistingDurableItem(item, existing) && item.text.trim() === outgoing.text)
+    || input.durableSteering.some((item) => !isExistingDurableItem(item, existing) && item.text.trim() === outgoing.text)
+    || input.queuedSubmissions.some((item) => !isExistingPendingItem(item, existing) && item.text.trim() === outgoing.text)
 }
 
 export async function submitConversationMessage(input: {
@@ -186,10 +228,10 @@ export async function submitConversationMessage(input: {
   wasRunning: boolean
   busyEnter: BusyEnterBehavior
   gesture: ComposerSubmitGesture
-  onBotSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId }>
+  onBotSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }>
   retainSession(sessionId: SessionId): { ready: Promise<{ session: SessionFace }>; release(): void }
   sendMessage(face: SessionFace, text: string, mode: SubmitMode): Promise<{ ok: boolean } | undefined>
-}): Promise<{ ok: boolean; targetRunning: boolean; rolled: boolean }> {
+}): Promise<{ ok: boolean; targetRunning: boolean; rolled: boolean; blocked?: boolean }> {
   const readLiveRunning = (face: SessionFace): boolean => {
     try {
       return face.getSnapshot?.().running === true
@@ -198,7 +240,10 @@ export async function submitConversationMessage(input: {
     }
   }
   if (!input.wasRunning) {
-    const { rolled, sessionId: rolledId } = await input.onBotSubmit()
+    const { rolled, sessionId: rolledId, blocked } = await input.onBotSubmit()
+    if (blocked) {
+      return { ok: false, targetRunning: false, rolled: false, blocked: true }
+    }
     if (rolled && rolledId) {
       const ref = input.retainSession(rolledId)
       try {
@@ -568,8 +613,14 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     if (!composerCanSubmit || voiceActive || !nativeInputReady) return
     const wasRunning = snapshot.running
     const value = draft.trim()
+    const existingQueueKeys = snapshotQueueKeys({
+      durableQueued,
+      durableSteering,
+      queuedSubmissions,
+      pendingSubmissions: snapshot.pendingSubmissions,
+    })
     bottomPinnedRef.current = true
-    setOutgoing({ text: value, state: 'sending', afterRows: rows.length })
+    setOutgoing({ text: value, state: 'sending', afterRows: rows.length, existingQueueKeys })
     setDraft('')
     setNote('')
     bot.markActivity()
@@ -584,6 +635,12 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       sendMessage: (face, text, mode) => send(face, text, mode),
     }).then((result) => {
       if (!result || !result.ok) {
+        if (result?.blocked) {
+          setOutgoing((current) => current?.text === value ? null : current)
+          setDraft((current) => current || value)
+          setNote(t('chat.botRolloverFailed'))
+          return
+        }
         setOutgoing((current) => current?.text === value ? { ...current, state: 'failed' } : current)
         /* 失败时把草稿还给输入框,避免瞬时故障丢掉整段文字。 */
         setDraft((current) => current || value)

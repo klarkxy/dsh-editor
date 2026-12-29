@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { parseAuthorProposal } from '../adapter.ts'
-import { buildExpectedVersions, inboxProjectionSource, isOutgoingRepresentedInQueue, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, submitConversationMessage, unwrapWorkbenchPrepared } from './chat.tsx'
+import { buildExpectedVersions, inboxProjectionSource, isOutgoingRepresentedInQueue, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, snapshotQueueKeys, submitConversationMessage, unwrapWorkbenchPrepared } from './chat.tsx'
 
 describe('chat proposal V2 compatibility', () => {
   it('builds expected versions for V2 kinds the same way as V1 file ops', () => {
@@ -282,5 +282,69 @@ describe('submitConversationMessage and outgoing queue coordination (#10)', () =
       durableSteering: [],
       queuedSubmissions: [],
     })).toBe(false)
+  })
+
+  it('aborts send without touching the old session when onBotSubmit returns blocked (#6)', async () => {
+    const oldSession = { sessionId: 's-1', getSnapshot: () => ({ running: false }) } as never
+    const retainSession = vi.fn()
+    const sendMessage = vi.fn()
+
+    const outcome = await submitConversationMessage({
+      session: oldSession,
+      value: '作者草稿',
+      wasRunning: false,
+      busyEnter: 'queue',
+      gesture: 'enter',
+      onBotSubmit: async () => ({ rolled: false, blocked: true }),
+      retainSession: retainSession as never,
+      sendMessage,
+    })
+    expect(outcome).toEqual({ ok: false, targetRunning: false, rolled: false, blocked: true })
+    expect(retainSession).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('ignores pre-existing duplicate queue items snapshotted at submit time until a new key appears (#9)', () => {
+    const existingQueueKeys = snapshotQueueKeys({
+      durableQueued: [{ id: 'item-1', rpcId: 'rpc-1' }],
+      durableSteering: [{ id: 'steer-1', rpcId: 'rpc-steer-1' }],
+      queuedSubmissions: [{ requestId: 'req-echo-1' }],
+    })
+    const accepted = {
+      text: '继续写',
+      state: 'accepted' as const,
+      afterRows: 1,
+      existingQueueKeys,
+    }
+
+    /* Duplicate text already in durableQueued, durableSteering, or queuedSubmissions must NOT clear outgoing. */
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [{ id: 'item-1', rpcId: 'rpc-1', text: '继续写' }],
+      durableSteering: [{ id: 'steer-1', rpcId: 'rpc-steer-1', text: '继续写' }],
+      queuedSubmissions: [{ requestId: 'req-echo-1', text: '继续写' }],
+    })).toBe(false)
+
+    /* A pre-existing pending echo promoted into durableQueued with its original rpcId must still be ignored. */
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [{ id: 'item-promoted', rpcId: 'req-echo-1', text: '继续写' }],
+      durableSteering: [],
+      queuedSubmissions: [],
+    })).toBe(false)
+
+    /* A genuinely new durable item or pending echo clears outgoing cleanly. */
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [
+        { id: 'item-1', rpcId: 'rpc-1', text: '继续写' },
+        { id: 'item-2', rpcId: 'rpc-2', text: '继续写' },
+      ],
+      durableSteering: [],
+      queuedSubmissions: [],
+    })).toBe(true)
+
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [],
+      durableSteering: [],
+      queuedSubmissions: [{ requestId: 'req-echo-2', text: '继续写' }],
+    })).toBe(true)
   })
 })

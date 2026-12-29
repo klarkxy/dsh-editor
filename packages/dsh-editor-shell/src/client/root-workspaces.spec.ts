@@ -141,18 +141,38 @@ describe('initializeBotSegment two-step confirmation', () => {
     expect(call.mock.calls.some(([, endpoint, body]) => endpoint === 'bot.initialize' && (body as { confirm?: boolean }).confirm === true)).toBe(false)
   })
 
-  it('passes claimToken on confirm and releases claim on prompt failure or rejection', async () => {
+  it('renews claimToken before prompt, passes it on confirm, and releases claim on prompt failure or rejection (#10)', async () => {
+    const order: string[] = []
     const call = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
       if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
-      if (endpoint === 'bot.initialize' && body.confirm === true) return { ok: true, value: { empty: false, confirmed: true } }
-      if (endpoint === 'bot.initialize' && body.release === true) return { ok: true, value: { released: true } }
-      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-1' } }
+      if (endpoint === 'bot.initialize' && body.renew === true) {
+        order.push('renew')
+        return { ok: true, value: { empty: false, renewed: true } }
+      }
+      if (endpoint === 'bot.initialize' && body.confirm === true) {
+        order.push('confirm')
+        return { ok: true, value: { empty: false, confirmed: true } }
+      }
+      if (endpoint === 'bot.initialize' && body.release === true) {
+        order.push('release')
+        return { ok: true, value: { released: true } }
+      }
+      if (endpoint === 'bot.initialize') {
+        order.push('claim')
+        return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-1' } }
+      }
       return { ok: true, value: {} }
     })
-    const prompt = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+    const prompt = vi.fn(async () => {
+      order.push('prompt')
+      return { ok: true as const, value: { accepted: true as const } }
+    })
     const release = vi.fn()
     const retain = vi.fn(() => ({
-      ready: Promise.resolve({ session: { prompt } }),
+      ready: Promise.resolve({ session: { prompt } }).then((val) => {
+        order.push('ready')
+        return val
+      }),
       release,
     }))
     const ctx = {
@@ -161,6 +181,12 @@ describe('initializeBotSegment two-step confirmation', () => {
     } as unknown as ShellContext
 
     await expect(initializeBotSegment(ctx, 's-1')).resolves.toBe(true)
+    expect(order).toEqual(['claim', 'ready', 'renew', 'prompt', 'confirm'])
+    expect(call).toHaveBeenCalledWith('/dsh-editor-workbench', 'bot.initialize', {
+      sessionId: 's-1',
+      renew: true,
+      claimToken: 'tok-1',
+    })
     expect(call).toHaveBeenCalledWith('/dsh-editor-workbench', 'bot.initialize', {
       sessionId: 's-1',
       confirm: true,
@@ -181,6 +207,7 @@ describe('initializeBotSegment two-step confirmation', () => {
     /* When face.prompt throws (even if release itself rejects), release is attempted best-effort and original error propagates. */
     call.mockImplementation(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
       if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize' && body.renew === true) return { ok: true, value: { empty: false, renewed: true } }
       if (endpoint === 'bot.initialize' && body.release === true) throw new Error('release offline')
       if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-2' } }
       return { ok: true, value: {} }
@@ -192,6 +219,54 @@ describe('initializeBotSegment two-step confirmation', () => {
       release: true,
       claimToken: 'tok-2',
     })
+  })
+
+  it('skips face.prompt cleanly when claim renew is rejected or fails, and returns false when confirm reports conflict (#10, #16)', async () => {
+    const prompt = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+    const release = vi.fn()
+    const retain = vi.fn(() => ({
+      ready: Promise.resolve({ session: { prompt } }),
+      release,
+    }))
+
+    /* Renew rejected (expired / superseded / already initialized -> { empty: true }): skip prompt and confirm cleanly. */
+    const callRenewExpired = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize' && body.renew === true) return { ok: true, value: { empty: true } }
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-expired' } }
+      return { ok: true, value: {} }
+    })
+    await expect(initializeBotSegment({ connection: { rpc: { call: callRenewExpired } }, sessions: { retain } } as unknown as ShellContext, 's-1')).resolves.toBe(false)
+    expect(prompt).not.toHaveBeenCalled()
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(callRenewExpired.mock.calls.some(([, endpoint, body]) => endpoint === 'bot.initialize' && (body as { confirm?: boolean }).confirm === true)).toBe(false)
+
+    /* Renew RPC failure ({ ok: false }): skip prompt and attempt best-effort release. */
+    const callRenewError = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize' && body.renew === true) return { ok: false, error: { code: 'internal', message: 'offline' } }
+      if (endpoint === 'bot.initialize' && body.release === true) return { ok: true, value: { empty: false, released: true } }
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-err' } }
+      return { ok: true, value: {} }
+    })
+    await expect(initializeBotSegment({ connection: { rpc: { call: callRenewError } }, sessions: { retain } } as unknown as ShellContext, 's-1')).resolves.toBe(false)
+    expect(prompt).not.toHaveBeenCalled()
+    expect(callRenewError).toHaveBeenCalledWith('/dsh-editor-workbench', 'bot.initialize', {
+      sessionId: 's-1',
+      release: true,
+      claimToken: 'tok-err',
+    })
+
+    /* Confirm returns conflict ({ empty: true }, without confirmed: true): must return false (#16). */
+    const callConfirmConflict = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize' && body.renew === true) return { ok: true, value: { empty: false, renewed: true } }
+      if (endpoint === 'bot.initialize' && body.confirm === true) return { ok: true, value: { empty: true } }
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-conflict' } }
+      return { ok: true, value: {} }
+    })
+    await expect(initializeBotSegment({ connection: { rpc: { call: callConfirmConflict } }, sessions: { retain } } as unknown as ShellContext, 's-1')).resolves.toBe(false)
+    expect(prompt).toHaveBeenCalledTimes(1)
   })
 
   it('skips initialization when the segment already has rows or the work is empty', async () => {

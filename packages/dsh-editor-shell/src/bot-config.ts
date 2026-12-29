@@ -8,8 +8,8 @@ import Schema from '@deepseek-ai/schemastery'
 export const name = 'dsh-editor-bot-settings'
 
 export const Config = Schema.object({
-  idleRecapMinutes: Schema.natural().min(1).max(240).default(15).volatile(),
-  cacheTtlMinutes: Schema.union([Schema.const(0), Schema.natural().min(5).max(1440)]).default(60).volatile(),
+  idleRecapMinutes: Schema.natural().min(1).max(240).default(15).loose().volatile(),
+  cacheTtlMinutes: Schema.union([Schema.const(0), Schema.natural().min(5).max(1440)]).default(60).loose().volatile(),
 })
 
 export function apply(_ctx: Context, _config: unknown): void {

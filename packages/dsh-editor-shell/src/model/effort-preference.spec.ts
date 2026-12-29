@@ -91,4 +91,44 @@ describe('EffortPreference', () => {
     await slowPromise
     expect(pref.effortFor(route)).toBeUndefined()
   })
+
+  it('commits an earlier succeeding selection or default-clear when a newer overlapping request fails (#11)', async () => {
+    const pref = new EffortPreference()
+    const route = { provider: 'openai', model: 'gpt-5' }
+
+    /* Newer overlapping request seq2 fails (never commits): earlier seq1 still commits cleanly. */
+    const seq1 = pref.begin(route)
+    const seq2 = pref.begin(route)
+    expect(seq2).toBeGreaterThan(seq1)
+    expect(pref.commit(route, seq1, 'high')).toBe(true)
+    expect(pref.effortFor(route)).toBe('high')
+
+    /* Newer overlapping request fails while an earlier default-clear succeeds: default-clear commits and advances committedSeq. */
+    const clearSeq = pref.begin(route)
+    const failedNewerSeq = pref.begin(route)
+    expect(failedNewerSeq).toBeGreaterThan(clearSeq)
+    expect(pref.commit(route, clearSeq, undefined)).toBe(true)
+    expect(pref.effortFor(route)).toBeUndefined()
+    /* Replaying an older token is still rejected after default-clear committed. */
+    expect(pref.commit(route, seq1, 'low')).toBe(false)
+    expect(pref.effortFor(route)).toBeUndefined()
+
+    /* Async submit(): earlier submit succeeds after newer submit fails -> earlier submit commits. */
+    let resolveEarlier!: (result: { ok: boolean }) => void
+    const earlierPromise = pref.submit(
+      { ...route, reasoningEffort: 'medium' },
+      { efforts: ['low', 'medium', 'high'] },
+      () => new Promise<{ ok: boolean }>((resolve) => { resolveEarlier = resolve }),
+    )
+    const newerFailed = await pref.submit(
+      { ...route, reasoningEffort: 'high' },
+      { efforts: ['low', 'medium', 'high'] },
+      async () => ({ ok: false, error: 'rejected' }),
+    )
+    expect(newerFailed).toEqual({ ok: false, error: 'rejected' })
+
+    resolveEarlier({ ok: true })
+    await earlierPromise
+    expect(pref.effortFor(route)).toBe('medium')
+  })
 })

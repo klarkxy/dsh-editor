@@ -129,9 +129,25 @@ export async function initializeBotSegment(ctx: ShellContext, sessionId: Session
   let prompted: RpcResult<{ accepted: true }> | undefined
   let promptError: unknown
   let threw = false
+  let renewRejected = false
+  let renewFailed = false
   try {
     const { session: face } = await ref.ready
-    prompted = await face.prompt([{ type: 'text', text: init.value.prompt }], 'queue')
+    if (claimToken) {
+      const renewed = await safeRpcCall<{ empty?: boolean; renewed?: boolean }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', {
+        sessionId,
+        renew: true,
+        claimToken,
+      }))
+      if (!renewed.ok) {
+        renewFailed = true
+      } else if (renewed.value.renewed !== true) {
+        renewRejected = true
+      }
+    }
+    if (!renewFailed && !renewRejected) {
+      prompted = await face.prompt([{ type: 'text', text: init.value.prompt }], 'queue')
+    }
   } catch (error) {
     threw = true
     promptError = error
@@ -142,7 +158,10 @@ export async function initializeBotSegment(ctx: ShellContext, sessionId: Session
     await releaseClaim()
     throw promptError
   }
-  if (!prompted?.ok) {
+  if (renewRejected) {
+    return false
+  }
+  if (renewFailed || !prompted?.ok) {
     await releaseClaim()
     return false
   }
@@ -151,7 +170,7 @@ export async function initializeBotSegment(ctx: ShellContext, sessionId: Session
     confirm: true,
     ...(claimToken ? { claimToken } : {}),
   }))
-  return confirmed.ok
+  return confirmed.ok && confirmed.value.confirmed === true
 }
 
 // Workspace registration, intent and import recovery share one request lifetime.

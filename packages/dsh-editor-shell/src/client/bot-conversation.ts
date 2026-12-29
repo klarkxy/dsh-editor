@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { WORKBENCH_RPC_CHANNEL, type BotCheckResult, type BotHistoryRow, type BotRolloverReason, type BotStateView } from 'dsh-editor-workbench/contracts'
+import { WORKBENCH_RPC_CHANNEL, type BotCheckResult, type BotHistoryRow, type BotRecap, type BotRolloverReason, type BotStateView } from 'dsh-editor-workbench/contracts'
 import { safeRpcCall } from './shared.ts'
 import { readModels, selectModel, send } from '../adapter.ts'
 import type { SessionFace, SessionId } from '../dsh-compat.ts'
@@ -44,6 +44,29 @@ export type SegmentTimeline = {
   recapText?: string
 }
 
+/**
+ * Monotonic merge of two `BotRecap` values comparing `(sessionId, afterSeq, createdAt)`.
+ * Never regresses a known recap back to `undefined` or an older entry.
+ */
+export function mergeRecap(
+  prev: BotRecap | undefined,
+  next: BotRecap | undefined,
+): BotRecap | undefined {
+  if (!prev) return next
+  if (!next) return prev
+  if (prev.sessionId === next.sessionId) {
+    if (next.afterSeq !== prev.afterSeq) return next.afterSeq > prev.afterSeq ? next : prev
+    if (next.createdAt !== prev.createdAt) return next.createdAt > prev.createdAt ? next : prev
+    return prev.text === next.text ? prev : next
+  }
+  if (next.createdAt !== prev.createdAt) return next.createdAt > prev.createdAt ? next : prev
+  if (next.afterSeq !== prev.afterSeq) return next.afterSeq > prev.afterSeq ? next : prev
+  return next
+}
+
+type TargetModelSelection = { provider: string; model: string; reasoningEffort?: string }
+type PendingOpenSegment = { sessionId: SessionId; targetModel?: TargetModelSelection }
+
 export type BotConversationState = {
   state?: BotStateView
   history: SegmentTimeline[]
@@ -53,8 +76,8 @@ export type BotConversationState = {
   hiddenSegments: number
   showEarlier(count: number): void
   refresh(targetSessionId?: SessionId): Promise<void>
-  rollover(reason: BotRolloverReason, targetModel?: { provider: string; model: string; reasoningEffort?: string }): Promise<boolean>
-  onSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId }>
+  rollover(reason: BotRolloverReason, targetModel?: TargetModelSelection): Promise<boolean>
+  onSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }>
   onTurnEnded(): void
   markActivity(): void
 }
@@ -89,7 +112,7 @@ export function useBotConversation({
   const [rollingFailed, setRollingFailed] = useState(false)
   const rollingRef = useRef(false)
   const rolledTo = useRef<SessionId | undefined>()
-  const pendingOpenRef = useRef<SessionId | undefined>()
+  const pendingOpenRef = useRef<PendingOpenSegment | undefined>()
   const deferredReason = useRef<BotRolloverReason | undefined>()
   const wasRunning = useRef(false)
   const wasHiddenRef = useRef(hidden)
@@ -111,7 +134,29 @@ export function useBotConversation({
     if (!id) return
     const ticket = ++refreshTicket.current
     const result = await botRpc<BotStateView>(ctx, 'bot.state', { sessionId: id })
-    if (result.ok && ticket === refreshTicket.current) setState(result.value)
+    if (result.ok && ticket === refreshTicket.current) {
+      setState((prev) => {
+        const next = result.value
+        const prevLatest = prev?.latestRecap
+        const targetSegment = next.current ?? id
+        const mergedLatest = prevLatest && prevLatest.sessionId === targetSegment
+          ? mergeRecap(prevLatest, next.latestRecap)
+          : next.latestRecap
+        if (!mergedLatest) return next
+        const sameAsNext = mergedLatest === next.latestRecap
+        const hasRecap = next.recaps.some(
+          (item) => item.sessionId === mergedLatest.sessionId
+            && item.afterSeq === mergedLatest.afterSeq
+            && item.createdAt === mergedLatest.createdAt,
+        )
+        if (sameAsNext && hasRecap) return next
+        return {
+          ...next,
+          latestRecap: mergedLatest,
+          recaps: hasRecap ? next.recaps : [...next.recaps, mergedLatest],
+        }
+      })
+    }
   }, [ctx, sessionId])
 
   const syncRecapFromCheck = useCallback((check: BotCheckResult | undefined) => {
@@ -119,25 +164,24 @@ export function useBotConversation({
     if (!latestRecap) return
     setState((current) => {
       if (!current) return current
+      const merged = mergeRecap(current.latestRecap, latestRecap)
+      if (!merged) return current
       const prev = current.latestRecap
-      if (
-        prev
-        && prev.sessionId === latestRecap.sessionId
-        && prev.afterSeq === latestRecap.afterSeq
-        && prev.createdAt === latestRecap.createdAt
-        && prev.text === latestRecap.text
-      ) {
-        return current
-      }
+      const latestUnchanged = prev !== undefined
+        && prev.sessionId === merged.sessionId
+        && prev.afterSeq === merged.afterSeq
+        && prev.createdAt === merged.createdAt
+        && prev.text === merged.text
       const exists = current.recaps.some(
-        (item) => item.sessionId === latestRecap.sessionId
-          && item.afterSeq === latestRecap.afterSeq
-          && item.createdAt === latestRecap.createdAt,
+        (item) => item.sessionId === merged.sessionId
+          && item.afterSeq === merged.afterSeq
+          && item.createdAt === merged.createdAt,
       )
+      if (latestUnchanged && exists) return current
       return {
         ...current,
-        latestRecap,
-        recaps: exists ? current.recaps : [...current.recaps, latestRecap],
+        latestRecap: merged,
+        recaps: exists ? current.recaps : [...current.recaps, merged],
       }
     })
   }, [])
@@ -204,10 +248,16 @@ export function useBotConversation({
   }, [sessionId, refresh])
 
   /* Previous segments stitched newest-last, capped by the load-earlier chunk.
-     Always exclude both state.current and the currently displayed sessionId so
-     an un-switched session is never duplicated into past history. */
+     Compute each segment's next-segment start time from the full segments list
+     before filtering out state.current and the currently displayed sessionId,
+     so an unopened new segment never skews the prior segment's marker time. */
   useEffect(() => {
-    const segments = (state?.segments ?? []).filter(
+    const allSegments = state?.segments ?? []
+    const nextStartedAtBySessionId = new Map<string, number>()
+    for (let index = 0; index < allSegments.length - 1; index++) {
+      nextStartedAtBySessionId.set(allSegments[index]!.sessionId, allSegments[index + 1]!.startedAt)
+    }
+    const segments = allSegments.filter(
       (segment) => segment.sessionId !== state?.current && segment.sessionId !== sessionId,
     )
     if (!segments.length) { setHistory((current) => current.length ? [] : current); return }
@@ -215,8 +265,7 @@ export function useBotConversation({
     setHistory((current) => {
       const next = wanted.map((segment) => {
         const recap = [...(state?.recaps ?? [])].reverse().find((item) => item.sessionId === segment.sessionId)
-        const index = segments.indexOf(segment)
-        const markerAt = segments[index + 1]?.startedAt ?? (state?.current ? state.segments.find((item) => item.sessionId === state.current)?.startedAt : undefined)
+        const markerAt = nextStartedAtBySessionId.get(segment.sessionId)
         const existing = current.find((item) => item.sessionId === segment.sessionId)
         return existing
           ? { ...existing, recapText: recap?.text, markerAt }
@@ -253,30 +302,62 @@ export function useBotConversation({
     return result.ok ? result.value : undefined
   }, [ctx, sessionId])
 
-  const rollover = useCallback(async (reason: BotRolloverReason, targetModel?: { provider: string; model: string; reasoningEffort?: string }): Promise<boolean> => {
+  const rollover = useCallback(async (reason: BotRolloverReason, targetModel?: TargetModelSelection): Promise<boolean> => {
     if (!sessionId || !workspaceId || rollingRef.current) return false
     rollingRef.current = true
     rolledTo.current = undefined
     setRolling(true)
     setRollingFailed(false)
-    let newId: SessionId | undefined = pendingOpenRef.current
+    let newId: SessionId | undefined = pendingOpenRef.current?.sessionId
+    let attachedTargetModel: TargetModelSelection | undefined = pendingOpenRef.current?.targetModel
     let attached = Boolean(newId)
     try {
       if (newId) {
         if (targetModel) {
-          const result = await selectModel(ctx.remote.session, newId, targetModel.provider as string, targetModel.model as string, targetModel.reasoningEffort)
-          if (!result.ok) throw new Error('model selection failed')
+          const modelChanged = !attachedTargetModel
+            || attachedTargetModel.provider !== targetModel.provider
+            || attachedTargetModel.model !== targetModel.model
+          const effortChanged = attachedTargetModel?.reasoningEffort !== targetModel.reasoningEffort
+          if (modelChanged || effortChanged) {
+            const result = await selectModel(ctx.remote.session, newId, targetModel.provider as string, targetModel.model as string, targetModel.reasoningEffort)
+            if (!result.ok) throw new Error('model selection failed')
+            const confirmed = result.value?.selected
+            const resolvedProvider = confirmed?.provider ?? targetModel.provider
+            const resolvedModel = confirmed?.model ?? targetModel.model
+            const resolvedEffort = confirmed?.reasoningEffort ?? targetModel.reasoningEffort
+            const nextTargetModel: TargetModelSelection = {
+              provider: resolvedProvider,
+              model: resolvedModel,
+              ...(resolvedEffort !== undefined ? { reasoningEffort: resolvedEffort } : {}),
+            }
+            if (modelChanged) {
+              const attach = await botRpc<{ handoffMode?: string }>(ctx, 'bot.attach', {
+                sessionId: newId,
+                fromSessionId: sessionId,
+                reason,
+                targetModel: { provider: resolvedProvider, model: resolvedModel },
+              })
+              if (!attach.ok) throw new Error('attach failed')
+            }
+            attachedTargetModel = nextTargetModel
+          }
         }
       } else {
         newId = await ctx.uiWorkspace.createSession(workspaceId as never)
         let resolvedTargetModel: { provider: string; model: string } | undefined
+        let nextAttachedTargetModel: TargetModelSelection | undefined
         if (targetModel) {
           const result = await selectModel(ctx.remote.session, newId, targetModel.provider as string, targetModel.model as string, targetModel.reasoningEffort)
           if (!result.ok) throw new Error('model selection failed')
           const confirmed = result.value?.selected
-          resolvedTargetModel = {
-            provider: confirmed?.provider ?? targetModel.provider,
-            model: confirmed?.model ?? targetModel.model,
+          const resolvedProvider = confirmed?.provider ?? targetModel.provider
+          const resolvedModel = confirmed?.model ?? targetModel.model
+          const resolvedEffort = confirmed?.reasoningEffort ?? targetModel.reasoningEffort
+          resolvedTargetModel = { provider: resolvedProvider, model: resolvedModel }
+          nextAttachedTargetModel = {
+            provider: resolvedProvider,
+            model: resolvedModel,
+            ...(resolvedEffort !== undefined ? { reasoningEffort: resolvedEffort } : {}),
           }
         } else {
           /* Copy the current selection from the live session when available; keep defaults otherwise. */
@@ -288,9 +369,14 @@ export function useBotConversation({
               const selected = await selectModel(ctx.remote.session, newId, current.provider as string, current.model as string, current.reasoningEffort ?? undefined)
               if (!selected.ok) throw new Error('model selection failed')
               const confirmed = selected.value?.selected
-              resolvedTargetModel = {
-                provider: confirmed?.provider ?? current.provider,
-                model: confirmed?.model ?? current.model,
+              const resolvedProvider = confirmed?.provider ?? current.provider
+              const resolvedModel = confirmed?.model ?? current.model
+              const resolvedEffort = confirmed?.reasoningEffort ?? (current.reasoningEffort ?? undefined)
+              resolvedTargetModel = { provider: resolvedProvider, model: resolvedModel }
+              nextAttachedTargetModel = {
+                provider: resolvedProvider,
+                model: resolvedModel,
+                ...(resolvedEffort !== undefined ? { reasoningEffort: resolvedEffort } : {}),
               }
             }
           }
@@ -303,6 +389,7 @@ export function useBotConversation({
         })
         if (!attach.ok) throw new Error('attach failed')
         attached = true
+        attachedTargetModel = nextAttachedTargetModel
       }
       await ctx.uiWorkspace.openSession(newId)
       pendingOpenRef.current = undefined
@@ -313,7 +400,10 @@ export function useBotConversation({
       setRollingFailed(true)
       if (newId && attached) {
         /* Host current segment already moved to newId; keep it unarchived for retry/recovery. */
-        pendingOpenRef.current = newId
+        pendingOpenRef.current = {
+          sessionId: newId,
+          ...(attachedTargetModel ? { targetModel: attachedTargetModel } : {}),
+        }
       } else if (newId) {
         try { await ctx.workspaces.archiveSession(newId) } catch { /* best effort */ }
       }
@@ -324,17 +414,43 @@ export function useBotConversation({
     }
   }, [ctx, session, sessionId, workspaceId, refresh])
 
-  const onSubmit = useCallback(async (): Promise<{ rolled: boolean; sessionId?: SessionId }> => {
+  const onSubmit = useCallback(async (): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }> => {
+    if (pendingOpenRef.current) {
+      const pending = pendingOpenRef.current
+      if (rolloverGuardBlocked(guard())) return { rolled: false, blocked: true }
+      rollingRef.current = true
+      rolledTo.current = undefined
+      setRolling(true)
+      setRollingFailed(false)
+      try {
+        await ctx.uiWorkspace.openSession(pending.sessionId)
+        pendingOpenRef.current = undefined
+        rolledTo.current = pending.sessionId
+        await refresh(pending.sessionId)
+        return { rolled: true, sessionId: pending.sessionId }
+      } catch {
+        setRollingFailed(true)
+        return { rolled: false, blocked: true }
+      } finally {
+        rollingRef.current = false
+        setRolling(false)
+      }
+    }
     const check = await checkNow()
     syncRecapFromCheck(check)
     const reason = check ? rolloverReasonOnSubmit(check, botSettings.cacheTtlMinutes, Date.now()) : undefined
     /* The guard reads live inputs through the ref: the check above may have
        taken seconds, and pending items can appear while it is in flight. */
-    if (reason && !rolloverGuardBlocked(guard()) && await rollover(reason)) {
-      return { rolled: true, sessionId: rolledTo.current }
+    if (reason && !rolloverGuardBlocked(guard())) {
+      if (await rollover(reason)) {
+        return { rolled: true, sessionId: rolledTo.current }
+      }
+      if (pendingOpenRef.current) {
+        return { rolled: false, blocked: true }
+      }
     }
     return { rolled: false }
-  }, [checkNow, syncRecapFromCheck, botSettings.cacheTtlMinutes, rollover])
+  }, [ctx, refresh, checkNow, syncRecapFromCheck, botSettings.cacheTtlMinutes, rollover])
 
   const onTurnEnded = useCallback(() => {
     void (async () => {

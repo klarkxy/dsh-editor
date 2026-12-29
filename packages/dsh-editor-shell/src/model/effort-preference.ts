@@ -37,28 +37,32 @@ const routeCacheKey = (route: EffortRoute): string => JSON.stringify([route.prov
 
 export class EffortPreference {
   private readonly efforts = new Map<string, string>()
-  private readonly sequences = new Map<string, number>()
+  private readonly issuedSeq = new Map<string, number>()
+  private readonly committedSeq = new Map<string, number>()
 
   effortFor(route: EffortRoute): string | undefined {
     return this.efforts.get(routeCacheKey(route))
   }
 
-  /** Issue a monotonic request sequence token for `route`. */
+  /** Issue a monotonic request sequence token for `route` without advancing `committedSeq`. */
   begin(route: EffortRoute): number {
     const key = routeCacheKey(route)
-    const next = (this.sequences.get(key) ?? 0) + 1
-    this.sequences.set(key, next)
+    const next = (this.issuedSeq.get(key) ?? 0) + 1
+    this.issuedSeq.set(key, next)
     return next
   }
 
   /**
-   * Commit a confirmed effort only when `seq` is still the newest token issued
-   * for `route`, preventing late-resolving selections from older/unmounted
-   * sessions from overwriting a newer confirmed preference.
+   * Commit a confirmed effort (including clearing to default `undefined`)
+   * whenever `seq` is newer than the last committed token for `route`.
+   * Separating `issuedSeq` from `committedSeq` keeps stale requests from
+   * overwriting newer commits while still letting an earlier succeeding
+   * selection commit if a newer overlapping request fails.
    */
   commit(route: EffortRoute, seq: number, effort: string | undefined): boolean {
     const key = routeCacheKey(route)
-    if (this.sequences.get(key) !== seq) return false
+    if (seq <= (this.committedSeq.get(key) ?? 0)) return false
+    this.committedSeq.set(key, seq)
     if (effort === undefined) this.efforts.delete(key)
     else this.efforts.set(key, effort)
     return true

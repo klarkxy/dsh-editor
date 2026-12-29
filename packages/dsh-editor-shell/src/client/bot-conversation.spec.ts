@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotHistoryRow, BotStateView } from 'dsh-editor-workbench/contracts'
 import type { ModelCatalog, SessionFace, SessionId } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
-import { useBotConversation, type BotConversationState } from './bot-conversation.ts'
+import { mergeRecap, useBotConversation, type BotConversationState } from './bot-conversation.ts'
 
 vi.mock('react', async (importOriginal) => ({
   ...await importOriginal<typeof import('react')>(),
@@ -589,8 +589,10 @@ describe('useBotConversation', () => {
     await flush()
     bot = renderState()
 
-    /* Even though state.current is 's-2' while UI still displays 's-1', 's-1' must NEVER be stitched into history. */
+    /* Even though state.current is 's-2' while UI still displays 's-1', 's-1' must NEVER be stitched into history,
+       and s-0's markerAt must use s-1's startedAt (1000) from the full segments list rather than s-2's (2000). */
     expect(bot.history.map((segment) => segment.sessionId)).toEqual(['s-0'])
+    expect(bot.history[0]?.markerAt).toBe(1000)
     expect(bot.hiddenSegments).toBe(0)
 
     /* Rollover fails at openSession AFTER bot.attach succeeded: must NOT archive 's-2'. */
@@ -607,6 +609,220 @@ describe('useBotConversation', () => {
     expect(createSession).toHaveBeenCalledTimes(1)
     expect(rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.attach')).toHaveLength(1)
     expect(openSession).toHaveBeenCalledTimes(2)
+    expect(openSession).toHaveBeenLastCalledWith('s-2')
+  })
+
+  it('merges recaps monotonically so out-of-order bot.state and bot.check never regress latestRecap (#3)', async () => {
+    const r1 = { sessionId: 's-1', afterSeq: 5, text: '回顾 v1', createdAt: 1000 }
+    const r2 = { sessionId: 's-1', afterSeq: 10, text: '回顾 v2', createdAt: 2000 }
+    const r2Later = { sessionId: 's-1', afterSeq: 10, text: '回顾 v2b', createdAt: 2500 }
+    const seg2Recap = { sessionId: 's-2', afterSeq: 1, text: '新段回顾', createdAt: 3000 }
+
+    expect(mergeRecap(undefined, r1)).toBe(r1)
+    expect(mergeRecap(r1, undefined)).toBe(r1)
+    expect(mergeRecap(r2, r1)).toBe(r2)
+    expect(mergeRecap(r1, r2)).toBe(r2)
+    expect(mergeRecap(r2, r2Later)).toBe(r2Later)
+    expect(mergeRecap(r2Later, r2)).toBe(r2Later)
+    expect(mergeRecap(r2, seg2Recap)).toBe(seg2Recap)
+    expect(mergeRecap(seg2Recap, r2)).toBe(seg2Recap)
+
+    /* Out-of-order integration: bot.state starts first (with undefined latestRecap),
+       bot.check resolves mid-flight with r2, then stale bot.state resolves afterwards —
+       latestRecap must NOT regress back to undefined or older r1. */
+    let resolveStaleState!: (value: { ok: true; value: BotStateView }) => void
+    let stateCallCount = 0
+    let checkRecap = r2
+    const rpcCall = vi.fn((_channel: string, endpoint: string) => {
+      if (endpoint === 'bot.state') {
+        stateCallCount += 1
+        if (stateCallCount === 1) {
+          return Promise.resolve({ ok: true, value: baseState() })
+        }
+        return new Promise<{ ok: true; value: BotStateView }>((resolve) => {
+          resolveStaleState = resolve
+        })
+      }
+      if (endpoint === 'bot.check') {
+        return Promise.resolve({
+          ok: true,
+          value: { hasMessages: true, promptChanged: false, wrapUpRequested: false, latestRecap: checkRecap },
+        })
+      }
+      return Promise.resolve({ ok: true, value: {} })
+    })
+
+    const session = makeSession('s-1')
+    const ctx = {
+      connection: { rpc: { call: rpcCall } },
+      remote: { models: { catalog: vi.fn() }, session: { selectModel: vi.fn() } },
+      sessions: { binding: vi.fn(() => ({ session })) },
+      uiWorkspace: { createSession: vi.fn(), openSession: vi.fn() },
+      workspaces: { archiveSession: vi.fn() },
+    } as unknown as ShellContext
+
+    const renderState = () => runHook<BotConversationState>(() => useBotConversation({
+      ctx,
+      workspaceId: 'ws-1',
+      session,
+      workspaceIdFor: () => 'ws-1',
+      running: false,
+      pendingCount: 0,
+      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+    }))
+
+    let bot = renderState()
+    await flush()
+    bot = renderState()
+
+    /* Start a refresh that will resolve late with undefined latestRecap. */
+    const staleRefresh = bot.refresh()
+    /* Meanwhile onSubmit runs bot.check and populates r2. */
+    await bot.onSubmit()
+    bot = renderState()
+    expect(bot.state?.latestRecap).toEqual(r2)
+
+    /* Stale bot.state resolves with no latestRecap: r2 must be preserved! */
+    resolveStaleState({ ok: true, value: baseState() })
+    await staleRefresh
+    bot = renderState()
+    expect(bot.state?.latestRecap).toEqual(r2)
+    expect(bot.state?.recaps).toContainEqual(r2)
+
+    /* A subsequent stale bot.check carrying older r1 must NOT regress r2 either. */
+    checkRecap = r1
+    await bot.onSubmit()
+    bot = renderState()
+    expect(bot.state?.latestRecap).toEqual(r2)
+  })
+
+  it('re-attaches pendingOpenRef segment when retrying rollover with a different targetModel (#5)', async () => {
+    let openShouldFail = true
+    let attachShouldFail = false
+    const rpcCall = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.state') return { ok: true, value: baseState({ current: String(body.sessionId) }) }
+      if (endpoint === 'bot.attach') {
+        if (attachShouldFail) return { ok: false, error: { code: 'internal', message: 'attach busy' } }
+        return { ok: true, value: { handoffMode: 'summarized' } }
+      }
+      return { ok: true, value: {} }
+    })
+    const selectModel = vi.fn(async (req: { provider: string; model: string; reasoningEffort?: string }) => ({
+      ok: true as const,
+      value: { selected: { provider: req.provider, model: req.model, reasoningEffort: req.reasoningEffort } },
+    }))
+    const createSession = vi.fn(async () => 's-2' as SessionId)
+    const openSession = vi.fn(async () => {
+      if (openShouldFail) throw new Error('open failed')
+    })
+    const archiveSession = vi.fn(async () => {})
+
+    const liveSession = makeSession('s-1', { provider: 'deepseek', model: 'deepseek-chat' })
+    const ctx = {
+      connection: { rpc: { call: rpcCall } },
+      remote: { models: { catalog: vi.fn(async () => ({ ok: true as const, value: sampleCatalog })) }, session: { selectModel } },
+      sessions: { binding: vi.fn(() => ({ session: liveSession })) },
+      uiWorkspace: { createSession, openSession },
+      workspaces: { archiveSession },
+    } as unknown as ShellContext
+
+    const renderState = () => runHook<BotConversationState>(() => useBotConversation({
+      ctx,
+      workspaceId: 'ws-1',
+      session: liveSession,
+      workspaceIdFor: () => 'ws-1',
+      running: false,
+      pendingCount: 0,
+      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+    }))
+
+    let bot = renderState()
+    await flush()
+    bot = renderState()
+
+    /* First rollover attaches model A, then openSession fails -> pendingOpenRef keeps s-2 + model A. */
+    expect(await bot.rollover('model-switch', { provider: 'deepseek', model: 'deepseek-chat' })).toBe(false)
+    expect(archiveSession).not.toHaveBeenCalled()
+
+    /* Retry with DIFFERENT model B while bot.attach temporarily fails: must attempt attach and NOT record model B as attached yet. */
+    attachShouldFail = true
+    openShouldFail = false
+    expect(await bot.rollover('model-switch', { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' })).toBe(false)
+    expect(createSession).toHaveBeenCalledTimes(1)
+
+    /* Retry again with model B once bot.attach succeeds: must re-run selectModel AND bot.attach for model B before opening. */
+    attachShouldFail = false
+    expect(await bot.rollover('model-switch', { provider: 'deepseek', model: 'deepseek-reasoner', reasoningEffort: 'high' })).toBe(true)
+    expect(createSession).toHaveBeenCalledTimes(1)
+    const attachCalls = rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.attach')
+    expect(attachCalls).toHaveLength(3)
+    expect(attachCalls.at(-1)?.[2]).toEqual({
+      sessionId: 's-2',
+      fromSessionId: 's-1',
+      reason: 'model-switch',
+      targetModel: { provider: 'deepseek', model: 'deepseek-reasoner' },
+    })
+    expect(openSession).toHaveBeenLastCalledWith('s-2')
+  })
+
+  it('recovers or blocks onSubmit when pendingOpenRef is set so sends never leak into the old segment (#6)', async () => {
+    let openShouldFail = true
+    const rpcCall = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.state') return { ok: true, value: baseState({ current: String(body.sessionId) }) }
+      if (endpoint === 'bot.attach') return { ok: true, value: { handoffMode: 'verbatim' } }
+      if (endpoint === 'bot.check') {
+        return {
+          ok: true,
+          value: { hasMessages: true, promptChanged: true, wrapUpRequested: false },
+        }
+      }
+      return { ok: true, value: {} }
+    })
+    const selectModel = vi.fn(async (req: { provider: string; model: string }) => ({
+      ok: true as const,
+      value: { selected: { provider: req.provider, model: req.model } },
+    }))
+    const createSession = vi.fn(async () => 's-2' as SessionId)
+    const openSession = vi.fn(async () => {
+      if (openShouldFail) throw new Error('open failed')
+    })
+
+    const liveSession = makeSession('s-1', { provider: 'deepseek', model: 'deepseek-chat' })
+    const ctx = {
+      connection: { rpc: { call: rpcCall } },
+      remote: { models: { catalog: vi.fn(async () => ({ ok: true as const, value: sampleCatalog })) }, session: { selectModel } },
+      sessions: { binding: vi.fn(() => ({ session: liveSession })) },
+      uiWorkspace: { createSession, openSession },
+      workspaces: { archiveSession: vi.fn() },
+    } as unknown as ShellContext
+
+    const renderState = () => runHook<BotConversationState>(() => useBotConversation({
+      ctx,
+      workspaceId: 'ws-1',
+      session: liveSession,
+      workspaceIdFor: () => 'ws-1',
+      running: false,
+      pendingCount: 0,
+      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+    }))
+
+    let bot = renderState()
+    await flush()
+    bot = renderState()
+
+    /* Trigger rollover on submit: bot.attach commits s-2, openSession fails -> blocked immediately! */
+    await expect(bot.onSubmit()).resolves.toEqual({ rolled: false, blocked: true })
+    expect(createSession).toHaveBeenCalledTimes(1)
+
+    /* Next submit while openSession still fails: tries pending open first (no extra bot.check or createSession), still blocked! */
+    const checkCallsBefore = rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.check').length
+    await expect(bot.onSubmit()).resolves.toEqual({ rolled: false, blocked: true })
+    expect(rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.check')).toHaveLength(checkCallsBefore)
+    expect(createSession).toHaveBeenCalledTimes(1)
+
+    /* Once openSession recovers, onSubmit opens s-2 and returns { rolled: true, sessionId: 's-2' } so the message targets the new segment! */
+    openShouldFail = false
+    await expect(bot.onSubmit()).resolves.toEqual({ rolled: true, sessionId: 's-2' })
     expect(openSession).toHaveBeenLastCalledWith('s-2')
   })
 })

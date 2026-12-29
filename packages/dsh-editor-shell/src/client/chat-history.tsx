@@ -112,7 +112,6 @@ export function ChatQueueSection({
 
   const startEdit = (item: DurableQueueItem) => {
     if (hasDetectedSecret(item.text)) {
-      setEditing(null)
       setConfirmRevealId(item.id)
       return
     }

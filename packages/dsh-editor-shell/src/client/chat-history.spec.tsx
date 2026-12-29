@@ -251,6 +251,62 @@ describe('ChatQueueSection actions', () => {
     expect(textarea.props.value).toBe(`使用密钥 ${secret} 继续`)
   })
 
+  it('keeps an active editing draft for item A intact when opening and cancelling secret reveal confirmation for item B (#7)', () => {
+    const updateQueue = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+    const ctx = {
+      remote: { session: { updateQueue } } as unknown as EditorRemote,
+    } as ShellContext
+    const secret = 'sk-test-1234567890abcdefghij'
+    const durableQueued = [
+      { id: 'item-a', placement: 'queued' as const, text: '普通排队消息 A', editable: true },
+      { id: 'item-b', placement: 'queued' as const, text: `含密钥消息 ${secret}`, editable: true },
+    ]
+
+    const renderSection = () => runRender(() => ChatQueueSection({
+      ctx,
+      sessionId: 'session-1',
+      running: true,
+      durableQueued,
+      durableSteering: [],
+      isNewMessage: () => false,
+    }))
+
+    /* Start editing item A and type a draft. */
+    let tree = renderSection()
+    const editButtons = elements(tree).filter((el) => el.type === Button && el.props['data-testid'] === 'dsh-chat-queue-edit')
+    expect(editButtons).toHaveLength(2)
+    ;(editButtons[0]!.props.onClick as () => void)()
+    tree = renderSection()
+    const textareaA = elements(tree).find((el) => el.type === TextArea && el.props['data-testid'] === 'dsh-chat-queue-input')!
+    ;(textareaA.props.onChange as (val: string) => void)('正在修改的草稿 A')
+    tree = renderSection()
+
+    /* Click Edit on secret item B -> shows confirmation without clearing item A's draft. */
+    const editButtonB = elements(tree).find((el) => el.type === Button && el.props['data-testid'] === 'dsh-chat-queue-edit')!
+    ;(editButtonB.props.onClick as () => void)()
+    tree = renderSection()
+    const confirmNotice = elements(tree).find((el) => el.type === Notice && el.props['data-testid'] === 'dsh-chat-queue-secret-confirm')
+    expect(confirmNotice).toBeDefined()
+    expect(elements(tree).find((el) => el.type === TextArea && el.props['data-testid'] === 'dsh-chat-queue-input')?.props.value).toBe('正在修改的草稿 A')
+
+    /* Cancel item B's secret confirmation -> item A's editing draft remains untouched. */
+    const cancelBtn = elements(confirmNotice!.props.action as ReactNode).find((el) => el.type === Button && el.props['data-testid'] === 'dsh-chat-queue-secret-cancel')!
+    ;(cancelBtn.props.onClick as () => void)()
+    tree = renderSection()
+    expect(elements(tree).find((el) => el.type === Notice && el.props['data-testid'] === 'dsh-chat-queue-secret-confirm')).toBeUndefined()
+    expect(elements(tree).find((el) => el.type === TextArea && el.props['data-testid'] === 'dsh-chat-queue-input')?.props.value).toBe('正在修改的草稿 A')
+
+    /* Confirming reveal on item B finally switches editing over to item B. */
+    const editButtonB2 = elements(tree).find((el) => el.type === Button && el.props['data-testid'] === 'dsh-chat-queue-edit')!
+    ;(editButtonB2.props.onClick as () => void)()
+    tree = renderSection()
+    const confirmNotice2 = elements(tree).find((el) => el.type === Notice && el.props['data-testid'] === 'dsh-chat-queue-secret-confirm')!
+    const revealBtn = elements(confirmNotice2.props.action as ReactNode).find((el) => el.type === Button && el.props['data-testid'] === 'dsh-chat-queue-secret-reveal')!
+    ;(revealBtn.props.onClick as () => void)()
+    tree = renderSection()
+    expect(elements(tree).find((el) => el.type === TextArea && el.props['data-testid'] === 'dsh-chat-queue-input')?.props.value).toBe(`含密钥消息 ${secret}`)
+  })
+
   it('keeps failure notice alive when the last queued item leaves the projection during an in-flight action and resets on session change (#7)', async () => {
     let resolveRemove!: (result: { ok: false; error: { code: string; message: string } }) => void
     const updateQueue = vi.fn(() => new Promise<{ ok: false; error: { code: string; message: string } }>((resolve) => {

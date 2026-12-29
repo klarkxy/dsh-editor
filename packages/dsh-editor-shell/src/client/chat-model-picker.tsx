@@ -58,25 +58,37 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagno
   const providerStore = useMemo(() => new ModelsStore(ctx.remote, ctx.configForms.describe(), ctx.settingsSchema), [ctx])
   const providers = useSyncExternalStore(providerStore.subscribe, providerStore.getSnapshot, providerStore.getSnapshot)
   const [models, setModels] = useState<SessionModels | null>(null)
-  const [note, setNote] = useState('')
+  const [catalogNote, setCatalogNote] = useState('')
+  const [selectionNote, setSelectionNote] = useState('')
   const [busy, setBusy] = useState(false)
   const refreshGeneration = useRef(0)
+  const selectionGeneration = useRef(0)
   const refresh = async () => {
     const ticket = ++refreshGeneration.current
     void providerStore.load()
     try {
       const result = await readModels(ctx.remote, session)
       if (ticket !== refreshGeneration.current) return
-      if (!result.ok) { setNote(catalogErrorNote(result.error?.message)); return }
+      if (!result.ok) { setCatalogNote(catalogErrorNote(result.error?.message)); return }
       setModels(result.value)
-      setNote('')
+      setCatalogNote('')
     } catch (error) {
       if (ticket === refreshGeneration.current) {
-        setNote(catalogErrorNote(error instanceof Error ? error.message : undefined))
+        setCatalogNote(catalogErrorNote(error instanceof Error ? error.message : undefined))
       }
     }
   }
-  useEffect(() => { setModels(null); void refresh(); return () => { refreshGeneration.current++; providerStore.generation++ } }, [ctx, session.sessionId, providerStore])
+  useEffect(() => {
+    setModels(null)
+    setCatalogNote('')
+    setSelectionNote('')
+    void refresh()
+    return () => {
+      refreshGeneration.current++
+      selectionGeneration.current++
+      providerStore.generation++
+    }
+  }, [ctx, session.sessionId, providerStore])
   useEffect(() => {
     const onCatalog = () => { void refresh() }
     return subscribeModelCatalogInvalidations(
@@ -96,7 +108,8 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagno
 
   const chooseModel = async (provider: string, model: string) => {
     if (!models || busy) return
-    setBusy(true); setNote('')
+    const ticket = ++selectionGeneration.current
+    setBusy(true); setSelectionNote('')
     try {
       const targetModel = models.groups
         .find((group) => group.id === provider)?.models
@@ -108,30 +121,33 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagno
         targetReasoning,
         (intent) => submitSelection(intent.provider, intent.model, intent.reasoningEffort),
       )
-      if (result?.ok !== true) { setNote(t('chat.modelSwitchFailed')); return }
+      if (ticket !== selectionGeneration.current) return
+      if (result?.ok !== true) { setSelectionNote(t('chat.modelSwitchFailed')); return }
       await refresh()
     } catch {
-      setNote(t('chat.modelSwitchFailed'))
+      if (ticket === selectionGeneration.current) setSelectionNote(t('chat.modelSwitchFailed'))
     } finally {
-      setBusy(false)
+      if (ticket === selectionGeneration.current) setBusy(false)
     }
   }
 
   const chooseEffort = async (provider: string, model: string, nextEffort: string) => {
     if (!models || busy) return
-    setBusy(true); setNote('')
+    const ticket = ++selectionGeneration.current
+    setBusy(true); setSelectionNote('')
     try {
       const effort = nextEffort === '' ? undefined : nextEffort
       const route = { provider, model }
       const seq = effortPreference.begin(route)
       const result = await submitSelection(provider, model, effort)
-      if (result?.ok !== true) { setNote(t('chat.modelSwitchFailed')); return }
+      if (ticket !== selectionGeneration.current) return
+      if (result?.ok !== true) { setSelectionNote(t('chat.modelSwitchFailed')); return }
       effortPreference.commit(route, seq, effort)
       await refresh()
     } catch {
-      setNote(t('chat.modelSwitchFailed'))
+      if (ticket === selectionGeneration.current) setSelectionNote(t('chat.modelSwitchFailed'))
     } finally {
-      setBusy(false)
+      if (ticket === selectionGeneration.current) setBusy(false)
     }
   }
 
@@ -139,7 +155,7 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagno
   const failureSummary = failures.length > 0
     ? t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) })
     : ''
-  const diagnosticError = note || failureSummary || undefined
+  const diagnosticError = catalogNote || failureSummary || undefined
   const state: ModelPickerState = models && models.groups.length > 0
     ? 'ready'
     : diagnosticError ? 'unavailable' : models ? 'empty' : 'loading'
@@ -149,7 +165,7 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagno
   }, [state, diagnosticError, failures, onDiagnosticsChange])
   if (!inlineSetup && (state === 'empty' || state === 'unavailable')) return null
   if (!models || models.groups.length === 0) {
-    const emptyText = note
+    const emptyText = catalogNote
       || failureSummary
       || (models ? t('chat.noModels') : '')
     return (
@@ -193,6 +209,7 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagno
   const effortName = effortDisplay(displayEffortId, selectedEffort?.name) || t('chat.effortDefault')
   const effortLabel = t('chat.effortTrigger', { name: effortName })
   const effortSelectValue = explicitEffort || ''
+  const displayNote = selectionNote || catalogNote
   return (
     <Flex direction="column" gap="2" minWidth="0">
     <Flex className="model-picker" align="center" gap="1" wrap="nowrap" minWidth="0">
@@ -221,15 +238,15 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagno
           options={effortOptions}
           onChange={(next) => { void chooseEffort(models.current.provider, models.current.model, next) }} />
       </Flex> : null}
-      {note ? <Text size="1" className="warning" color="red" role="alert">
-        {note}
+      {displayNote ? <Text size="1" className="warning" color="red" role="alert">
+        {displayNote}
       </Text> : null}
     </Flex>
     {failures.length > 0 ? <Notice tone="warning"
       action={<Button type="button" size="sm" variant="secondary" onClick={() => void refresh()}>{t('common.retry')}</Button>}>
       {t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) })}
     </Notice> : null}
-    {!busy && !note && currentModelNeedsKey(models.current.provider, providers) ? <Flex align="center" gap="2" wrap="wrap" role="status">
+    {!busy && !displayNote && currentModelNeedsKey(models.current.provider, providers) ? <Flex align="center" gap="2" wrap="wrap" role="status">
       <Text size="2" color="gray">{t('chat.modelKeyMissing')}</Text>
       <Button type="button" size="sm" variant="secondary" onClick={onConfigure}>
         {t('chat.setApi')}
