@@ -61,7 +61,31 @@ export async function migrateWritingSettings(home: string, profileDir: string): 
   await writeFile(marker, 'DSH 0.1.7 editor settings imported\n')
 }
 
-/** Backfill cacheRetention: 'long' on existing llm-pi-ai providers that never set it. */
+// Matches @deepseek-ai/dsh-llm-pi-ai COMPAT_GATES entries offering supportsLongCacheRetention.
+const LONG_CACHE_RETENTION_PROTOCOLS = new Set([
+  'openai-completions',
+  'openai-responses',
+  'azure-openai-responses',
+  'openai-codex-responses',
+  'anthropic-messages',
+])
+
+// Built-in pi-ai providers whose catalog protocol offers supportsLongCacheRetention.
+const LONG_CACHE_RETENTION_BUILTIN_PROVIDERS = new Set([
+  'openai',
+  'openai-codex',
+  'azure-openai-responses',
+  'anthropic',
+])
+
+function supportsLongCacheRetention(providerId: string, api: unknown): boolean {
+  if (typeof api === 'string' && api.trim().length > 0) {
+    return LONG_CACHE_RETENTION_PROTOCOLS.has(api.trim())
+  }
+  return LONG_CACHE_RETENTION_BUILTIN_PROVIDERS.has(providerId)
+}
+
+/** Backfill cacheRetention: 'long' on supported llm-pi-ai providers that never set it. */
 export async function migratePiAiCacheRetention(profileDir: string): Promise<void> {
   const marker = join(profileDir, '.pi-ai-cache-retention-migrated')
   try { await readFile(marker); return } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -77,6 +101,8 @@ export async function migratePiAiCacheRetention(profileDir: string): Promise<voi
     for (const pair of providers.items) {
       if (!isMap(pair.value)) continue
       if (pair.value.has('cacheRetention')) continue
+      const providerId = String(pair.key)
+      if (!supportsLongCacheRetention(providerId, pair.value.get('api'))) continue
       pair.value.set('cacheRetention', 'long')
       changed = true
     }

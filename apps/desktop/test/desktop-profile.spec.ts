@@ -98,6 +98,23 @@ describe('profile deployment', () => {
     const patch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
     expect(patch).not.toMatch(/- id: ui-conversation\s+disabled: true/)
   })
+  it('enables core auxiliary-model and session-title slot while keeping unused rows and removed ids out', async () => {
+    const patch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
+    expect(patch).not.toMatch(/- id: auxiliary-model\r?\n\s+disabled: true/)
+    expect(patch).not.toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
+    for (const disabledId of [
+      'ui-settings-models',
+      'auxiliary-model-timeline-report',
+      'auxiliary-model-translation',
+      'auxiliary-model-auto-review',
+      'session-search-sqlite',
+    ]) {
+      expect(patch).toMatch(new RegExp(`- id: ${disabledId}\\r?\\n\\s+disabled: true`))
+    }
+    for (const removedId of ['ui-settings-plugin-inventory', 'ui-workflow-run', 'ui-settings-plugins']) {
+      expect(patch).not.toContain(`- id: ${removedId}`)
+    }
+  })
   it('honors DSH_HOME and otherwise isolates desktop state from the default DSH home', () => {
     expect(resolveDshHome({ DSH_HOME: 'D:/custom' }, 'D:/Users/example')).toBe('D:/custom')
     expect(resolveDshHome({ DSH_HOME: '   ' }, 'D:/Users/example')).toBe(join('D:/Users/example', '.dsh-editor'))

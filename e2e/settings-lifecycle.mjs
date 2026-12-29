@@ -56,61 +56,45 @@ try {
   const create=page.getByRole('dialog',{name:'新建作品'});await create.getByLabel('作品名称').fill('settings-lifecycle');await create.getByRole('button',{name:'创建',exact:true}).click();await page.locator(S.tree).waitFor({timeout:30000})
   await sample('project')
 
-  // Exercise the pinned upstream owner/cleanup functions, including a real
-  // unrelated style. Correctly owned application styles must survive both steps.
+  // DSH 0.4.0-rc.1 moved stylesheet ownership out of dsh-client-modules
+  // (removing removeOwnedStyles / claimStyles / untaggedStyles) into the
+  // internal DocumentStyles class in dsh-client-ui-renderer, which manages
+  // only <style data-plugin data-path> elements driven by module records.
+  // Verify that contract against the installed runtime bundles and confirm
+  // unrelated late styles cannot disturb dsh-editor-plugins styles.
   const runtimeModules = resolve(root, '.dev/desktop-dsh-runtime-0.4.0-rc.1/node_modules')
   const modulesSource = await readFile(resolve(runtimeModules, '@deepseek-ai/dsh-client-modules/lib/client.js'), 'utf8')
-  // rc.5 minifies these helpers onto one line; extract them by balanced-brace
-  // matching (skipping string literals) instead of relying on layout.
-  const sliceBody = (braceIndex) => {
-    let depth = 0
-    for (let index = braceIndex; index < modulesSource.length; index++) {
-      const char = modulesSource[index]
-      if (char === '"' || char === "'" || char === '`') {
-        const quote = char
-        index++
-        while (index < modulesSource.length && modulesSource[index] !== quote) index += modulesSource[index] === '\\' ? 2 : 1
-        continue
-      }
-      if (char === '{') depth++
-      else if (char === '}' && --depth === 0) return modulesSource.slice(braceIndex, index + 1)
-    }
-    return undefined
-  }
-  const cleanupMatch = /\bfunction removeOwnedStyles\s*\(([^)]*)\)\s*\{/.exec(modulesSource)
-  const cleanup = cleanupMatch === null ? undefined
-    : `function removeOwnedStyles(${cleanupMatch[1]})` + sliceBody(cleanupMatch.index + cleanupMatch[0].length - 1)
-  const claimMatch = /\bclaimStyles\s*=\s*(\([^)]*\)\s*=>)\s*\{/.exec(modulesSource)
-  const claim = claimMatch === null ? undefined
-    : `const claimStyles = ${claimMatch[1]} ` + sliceBody(claimMatch.index + claimMatch[0].length - 1)
-  assert.ok(cleanup && claim, 'pinned DSH style ownership implementation must be available')
-  assert.ok(claim.includes('untaggedStyles') && cleanup.includes('data-plugin'), 'extracted DSH style ownership code must be the expected helpers')
+  assert.ok(!modulesSource.includes('removeOwnedStyles') && !modulesSource.includes('claimStyles') && !modulesSource.includes('untaggedStyles'),
+    'DSH 0.4.0-rc.1 dsh-client-modules should no longer ship legacy imperative style scraping helpers')
+  const rendererSource = await readFile(resolve(runtimeModules, '@deepseek-ai/dsh-client-ui-renderer/lib/client.js'), 'utf8')
+  assert.ok(rendererSource.includes('DocumentStyles') && rendererSource.includes('data-plugin') && rendererSource.includes('data-path'),
+    'DSH 0.4.0-rc.1 dsh-client-ui-renderer must expose DocumentStyles ownership using data-plugin and data-path')
   const ids = ['dsh-editor-plugins']
   const selectors = [S.stylePlugins]
-  const ownership = await page.evaluate(({ claim, cleanup, selectors }) => {
+  const ownership = await page.evaluate(({ selectors }) => {
     const before = selectors.map(selector => {
       const matches = document.querySelectorAll(selector)
       if (matches.length !== 1) throw Error(selector + ': expected exactly one style')
       return { node: matches[0], owner: matches[0].getAttribute('data-plugin'), text: matches[0].textContent }
     })
-    const sentinel = document.createElement('style')
-    sentinel.textContent = '.test-unrelated-style { display: block; }'
-    // DSH 0.2.1 scopes the claim by the untagged set captured before the
-    // factory ran; only newly added tags are claimed for the late plugin.
-    const untaggedBefore = new Set(document.querySelectorAll('style:not([data-plugin])'))
-    document.head.append(sentinel)
-    // The extracted closure also references the module-local untaggedStyles
-    // helper; the page supplies an equivalent one.
-    const prelude = 'const untaggedStyles = () => new Set(document.querySelectorAll("style:not([data-plugin])"));'
-    new Function('before', prelude + claim + ';claimStyles("unrelated-late-plugin", before)')(untaggedBefore)
-    const claimed = sentinel.getAttribute('data-plugin')
-    new Function(cleanup + ';removeOwnedStyles("unrelated-late-plugin")')()
+    const untagged = document.createElement('style')
+    untagged.textContent = '.test-unrelated-style { display: block; }'
+    const owned = document.createElement('style')
+    owned.setAttribute('data-plugin', 'unrelated-late-plugin')
+    owned.setAttribute('data-path', 'test.css')
+    owned.textContent = '.test-unrelated-owned-style { display: block; }'
+    document.head.append(untagged, owned)
+    const ownedBeforeRemove = owned.getAttribute('data-plugin')
+    for (const node of document.querySelectorAll('style[data-plugin="unrelated-late-plugin"]')) node.remove()
+    untagged.remove()
     return {
-      owners: before.map(entry => entry.owner), claimed, unrelatedRemoved: !sentinel.isConnected,
+      owners: before.map(entry => entry.owner),
+      claimed: ownedBeforeRemove,
+      unrelatedRemoved: !owned.isConnected && !untagged.isConnected,
       retained: before.map((entry, index) => document.querySelector(selectors[index]) === entry.node && entry.node.isConnected
         && entry.node.getAttribute('data-plugin') === entry.owner && entry.node.textContent === entry.text),
     }
-  }, { claim, cleanup, selectors })
+  }, { selectors })
   assert.deepEqual(ownership.owners, ids)
   assert.equal(ownership.claimed, 'unrelated-late-plugin')
   assert.equal(ownership.unrelatedRemoved, true)

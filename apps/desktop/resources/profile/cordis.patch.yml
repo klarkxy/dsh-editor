@@ -2,10 +2,7 @@
 # upstream UI entries are not used on desktop.
 - id: ui-sidebar
   disabled: true
-# Official plugin manager owns install/inspect/progress/approval/cancel/remove.
 # Editor only hosts its public main page and adds search/discovery.
-- id: ui-settings-plugin-inventory
-  disabled: true
 - id: ui-brand-official
   disabled: true
 - id: ui-attachment
@@ -13,8 +10,6 @@
 - id: ui-tool
   disabled: true
 - id: ui-cordis
-  disabled: true
-- id: ui-workflow-run
   disabled: true
 - id: ui-deliverables
   disabled: true
@@ -53,8 +48,6 @@
 - id: ui-permission
   disabled: true
 - id: ui-agent-preset
-  disabled: true
-- id: ui-settings-plugins
   disabled: true
 # The settings dialog shell and the models section are replaced by the
 # editor's own paper/ink settings dialog (dsh-editor-shell). ui-settings itself
@@ -142,12 +135,10 @@
   disabled: true
 
 # DSH 0.3.0 / 0.4.0-rc.1 additions outside the writing editor boundary.
-# Auxiliary model slots: the editor owns its own writing/completion/rewrite
-# model routes and keeps ui-settings-models disabled.
-- id: auxiliary-model
-  disabled: true
-- id: auxiliary-model-session-title
-  disabled: true
+# Keep core auxiliary-model and auxiliary-model-session-title enabled so
+# session-title-llm and on-demand public plugins (e.g. dsh-current-title)
+# resolve native auxiliary slots without missing-preference warnings; the
+# official ui-settings-models page and unused built-in task rows stay off.
 - id: auxiliary-model-timeline-report
   disabled: true
 - id: auxiliary-model-translation
