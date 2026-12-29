@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { cp, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -89,22 +89,72 @@ async function isSafePackageDest(dest, treeRoot) {
   return info.isDirectory()
 }
 
+async function writeFileIfChanged(destPath, nextContent) {
+  const next = Buffer.isBuffer(nextContent) ? nextContent : Buffer.from(nextContent)
+  if (existsSync(destPath)) {
+    const info = await lstat(destPath)
+    if (info.isSymbolicLink() || info.isDirectory()) {
+      await rm(destPath, COPY_RM)
+    } else {
+      try {
+        const existing = await readFile(destPath)
+        if (existing.equals(next)) return
+      } catch {
+        // Fall through to write if reading failed.
+      }
+    }
+  }
+  await mkdir(dirname(destPath), { recursive: true })
+  await writeFile(destPath, next)
+}
+
+/**
+ * Update a shipped artifact directory in place without deleting continuing
+ * files first, so concurrent readers (e.g., Electron staging desktop-profile-template)
+ * never see a missing directory or ENOENT on unchanged/rebuilt files.
+ */
+async function syncDirectoryInPlace(sourceDir, destDir, filter) {
+  if (existsSync(destDir)) {
+    const info = await lstat(destDir)
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      await rm(destDir, COPY_RM)
+    }
+  }
+  await mkdir(destDir, { recursive: true })
+  const desired = new Set()
+  for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
+    const from = join(sourceDir, entry.name)
+    if (filter && !filter(from)) continue
+    desired.add(entry.name)
+    const to = join(destDir, entry.name)
+    const srcStat = await stat(from)
+    if (srcStat.isDirectory()) {
+      await syncDirectoryInPlace(from, to, filter)
+    } else {
+      await writeFileIfChanged(to, await readFile(from))
+    }
+  }
+  for (const entry of await readdir(destDir, { withFileTypes: true })) {
+    if (!desired.has(entry.name)) {
+      await rm(join(destDir, entry.name), COPY_RM)
+    }
+  }
+}
+
 async function copyShipped(source, dest) {
   const lib = join(source, 'lib')
   if (!existsSync(lib)) throw new Error(`Missing artifact: ${lib}`)
-  await rm(join(dest, 'lib'), COPY_RM)
   await mkdir(dest, { recursive: true })
-  await cp(lib, join(dest, 'lib'), { recursive: true, dereference: true, filter: packageCopyFilter(lib, { omitMaps: true }) })
+  await syncDirectoryInPlace(lib, join(dest, 'lib'), packageCopyFilter(lib, { omitMaps: true }))
   for (const extra of ['cordis.patch.yml', 'resources']) {
     const from = join(source, extra)
     if (!existsSync(from)) continue
     const to = join(dest, extra)
-    const info = await lstat(from)
+    const info = await stat(from)
     if (info.isDirectory()) {
-      await rm(to, COPY_RM)
-      await cp(from, to, { recursive: true, dereference: true, filter: packageCopyFilter(from, { omitMaps: true }) })
+      await syncDirectoryInPlace(from, to, packageCopyFilter(from, { omitMaps: true }))
     } else {
-      await cp(from, to, { dereference: true })
+      await writeFileIfChanged(to, await readFile(from))
     }
   }
 }
@@ -154,7 +204,7 @@ async function artifactMaps(treeRoot, composition, runtimeRoot) {
 async function writeProjected(name, source, dest, artifacts, runtimes) {
   const projected = await projectNativePackageManifest({ source, destination: dest, artifacts, runtimes })
   const faceted = applyDistributionManifestFacets(name, projected)
-  await writeFile(join(dest, 'package.json'), `${JSON.stringify(faceted, null, 2)}\n`)
+  await writeFileIfChanged(join(dest, 'package.json'), `${JSON.stringify(faceted, null, 2)}\n`)
 }
 
 async function syncPackageTree(name, source, treeRoot, runtimeRoot, composition, { createModules, honorNativeSpec }) {

@@ -1,12 +1,13 @@
 /** Build/watch the private profile and launch the Electron product window. */
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveDshInstallation } from './dsh-cli.mjs'
+import { ensureElectronBinary } from './ensure-electron-binary.mjs'
 import { externalPluginPins } from './external-plugins.mjs'
 import { workspacePackageDir, desktopComposition } from './desktop-compositions.mjs'
-import { firstCompilePattern, isLeftoverDevCommand } from './dev-process.mjs'
+import { createFirstCompileTracker, isLeftoverDevCommand, planWatcherWaves } from './dev-process.mjs'
 import { clientPackages, compositionInstallNames, loadPluginManifests } from './plugin-manifest.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -126,16 +127,13 @@ async function killLeftoverDevProcesses() {
 }
 
 function waitForFirstCompile(child, packageName, wrapClient) {
-  const pattern = firstCompilePattern(packageName, wrapClient, true)
+  const tracker = createFirstCompileTracker(packageName, wrapClient, true)
   return new Promise((resolvePromise, reject) => {
     let settled = false
-    let buffered = ''
     const inspect = (chunk) => {
       const text = String(chunk)
       process.stdout.write(text)
-      buffered += text
-      if (buffered.length > 8_000) buffered = buffered.slice(-4_000)
-      if (!settled && pattern.test(buffered)) {
+      if (!settled && tracker.push(text)) {
         settled = true
         resolvePromise()
       }
@@ -149,6 +147,19 @@ function waitForFirstCompile(child, packageName, wrapClient) {
       if (!settled && !stopping) reject(new Error(`${packageName} watcher exited ${code ?? 1} before the first compile`))
     })
   })
+}
+
+function readPackageDeps(name) {
+  try {
+    const manifest = JSON.parse(readFileSync(resolve(workspacePackageDir(name), 'package.json'), 'utf8'))
+    return [
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...Object.keys(manifest.devDependencies ?? {}),
+      ...Object.keys(manifest.peerDependencies ?? {}),
+    ]
+  } catch {
+    return []
+  }
 }
 
 for (const path of [prepareDesktopDev, electronCli, tsdownCli]) {
@@ -196,6 +207,8 @@ if (process.env.DSH_DESKTOP_PREPARE_ONLY === '1') {
   process.exit(0)
 }
 
+await ensureElectronBinary(root)
+
 let stopping = false
 const children = []
 let electron
@@ -231,8 +244,9 @@ console.log('dev: starting plugin watchers')
 const wrapClients = new Set(clientPackages(loadPluginManifests(root)))
 const externalPlugins = externalPluginPins(root)
 const watcherNames = compositionInstallNames(composition).filter(name => !(name in externalPlugins))
-for (let offset = 0; offset < watcherNames.length; offset += WATCHER_START_BATCH_SIZE) {
-  const batch = watcherNames.slice(offset, offset + WATCHER_START_BATCH_SIZE)
+const watcherDeps = new Map(watcherNames.map((name) => [name, readPackageDeps(name)]))
+const watcherWaves = planWatcherWaves(watcherNames, watcherDeps, WATCHER_START_BATCH_SIZE)
+for (const batch of watcherWaves) {
   const pending = new Set(batch)
   const watchers = batch.map((name) => {
     const wrapClient = wrapClients.has(name)

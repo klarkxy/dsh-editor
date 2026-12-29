@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -555,5 +555,61 @@ describe('desktop-dev package sync', () => {
     expect(await loadJs(join(owned, 'node_modules/app-pkg/lib/index.js'))).toBe('v2')
     expect(JSON.parse(await readFile(join(owned, 'package.json'), 'utf8')).dependencies['user-pkg']).toBe('npm:user-pkg@9.0.0')
     await expectReleasedLock(root, 'app-pkg')
+  }, 20_000)
+
+  it('syncs lib in place without removing continuing files during concurrent reads and prunes stale files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-dev-sync-inplace-'))
+    homes.push(root)
+    const source = join(root, 'source', 'app-pkg')
+    const template = join(root, 'template')
+    const owned = join(root, 'owned-profile')
+    const runtime = join(root, 'runtime')
+    const pkgJson = JSON.stringify({ name: 'app-pkg', version: '1.0.0', type: 'module', main: './lib/index.js' })
+    await writeTree(source, {
+      'package.json': pkgJson,
+      'lib/index.js': 'export default "v2"\n',
+      'lib/index.d.ts': 'export default value: string;\n',
+    })
+    const baseline = { 'app-pkg': 'link:./bundled-packages/node_modules/app-pkg' }
+    await writeTree(template, {
+      'package.json': JSON.stringify({ dependencies: baseline }),
+      'bundled-packages/node_modules/app-pkg/package.json': pkgJson,
+      'bundled-packages/node_modules/app-pkg/lib/index.js': 'export default "v1"\n',
+      'bundled-packages/node_modules/app-pkg/lib/index.d.ts': 'export default value: string;\n',
+      'bundled-packages/node_modules/app-pkg/lib/stale.js': 'export const old = 1\n',
+      'node_modules/app-pkg/package.json': pkgJson,
+      'node_modules/app-pkg/lib/index.js': 'export default "v1"\n',
+      'node_modules/app-pkg/lib/index.d.ts': 'export default value: string;\n',
+      'node_modules/app-pkg/lib/stale.js': 'export const old = 1\n',
+    })
+    await mkdir(runtime, { recursive: true })
+    const templateDts = join(template, 'node_modules/app-pkg/lib/index.d.ts')
+    const copyDest = join(root, 'copied-index.d.ts')
+    const options = {
+      root, source, composition: { packages: ['app-pkg'], libraries: [] }, wrapClient: false,
+      templateRoot: template, profileRoot: owned, runtimeRoot: runtime,
+    }
+    const originalLog = console.log
+    console.log = () => {}
+    let keepReading = true
+    const reader = (async () => {
+      while (keepReading) {
+        await copyFile(templateDts, copyDest)
+      }
+    })()
+    try {
+      for (let i = 0; i < 6; i += 1) {
+        await writeFile(join(source, 'lib/index.js'), `export default "v${i + 2}"\n`)
+        await syncDesktopDevPackage('app-pkg', options)
+      }
+    } finally {
+      keepReading = false
+      console.log = originalLog
+    }
+    await reader
+    expect(existsSync(join(template, 'node_modules/app-pkg/lib/stale.js'))).toBe(false)
+    expect(existsSync(join(template, 'bundled-packages/node_modules/app-pkg/lib/stale.js'))).toBe(false)
+    expect(await readFile(copyDest, 'utf8')).toBe('export default value: string;\n')
+    expect(await readFile(join(template, 'node_modules/app-pkg/lib/index.js'), 'utf8')).toBe('export default "v7"\n')
   }, 20_000)
 })

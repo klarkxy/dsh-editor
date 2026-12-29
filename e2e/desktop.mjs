@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { basename, dirname, resolve } from 'node:path'
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron as electron } from 'playwright'
 import { resolveDshInstallation } from '../scripts/dsh-cli.mjs'
+import { ensureElectronBinary } from '../scripts/ensure-electron-binary.mjs'
 import { assertDefaultPluginPage, closePluginsPage, openPluginsPage } from './helpers/plugin-page.mjs'
 import { S } from './helpers/selectors.mjs'
 
@@ -14,10 +14,6 @@ const output = resolve(root, '.pack', 'desktop-e2e')
 resolveDshInstallation('0.4.0-rc.1')
 const e2eHomeRoot = resolve(root, '.dev', 'desktop-e2e-home')
 const template = resolve(root, '.dev', 'desktop-profile-template')
-const electronDist = resolve(root, 'apps', 'desktop', 'node_modules', 'electron', 'dist')
-const electronExecutable = process.platform === 'darwin'
-  ? resolve(electronDist, 'Electron.app', 'Contents', 'MacOS', 'Electron')
-  : resolve(electronDist, 'electron.exe')
 const main = resolve(root, 'apps', 'desktop', 'dist', 'main.js')
 // Selectors passed into page.evaluate/waitForFunction callbacks (S is not
 // visible inside the page context).
@@ -36,46 +32,9 @@ function run(script, args, env) {
   })
 }
 
-// pnpm 在全新环境(如 CI runner)会跑 electron 的 postinstall,但其 install.js
-// 依赖的 extract-zip@2 解 Electron 这种大 zip 会静默挂死(promise 不 settle,
-// dist 里只留下部分文件)。这里改用 @electron/get 下载 + 系统解压器兜底。
-if (!existsSync(electronExecutable)) {
-  console.log(`[desktop-e2e] Electron dist missing, downloading: ${electronExecutable}`)
-  const electronPackageDir = await realpath(resolve(root, 'apps', 'desktop', 'node_modules', 'electron'))
-  const electronRequire = createRequire(resolve(electronPackageDir, 'install.js'))
-  const { downloadArtifact } = electronRequire('@electron/get')
-  const { version } = electronRequire('./package.json')
-  const zipPath = await downloadArtifact({ version, artifactName: 'electron' })
-  await rm(electronDist, { recursive: true, force: true })
-  await mkdir(electronDist, { recursive: true })
-  if (process.platform === 'win32') {
-    // Use Windows' built-in System32 bsdtar instead of `powershell.exe Expand-Archive`:
-    // when invoked from PowerShell 7 (`pwsh`), inherited PSModulePath causes
-    // Windows PowerShell 5.1 to load PowerShell 7's Archive module and fail on
-    // the 3-argument .NET Core ExtractToDirectory overload. Pinning System32
-    // avoids Git's GNU tar on PATH, and passing basename with cwd avoids
-    // drive-letter colon misparsing.
-    const systemTar = resolve(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
-    await new Promise((resolvePromise, reject) => {
-      const child = spawn(systemTar, ['-xf', basename(zipPath), '-C', electronDist], {
-        cwd: dirname(zipPath),
-        stdio: 'inherit',
-        windowsHide: true,
-      })
-      child.on('error', reject)
-      child.on('exit', (code) => code === 0 ? resolvePromise() : reject(new Error(`tar.exe exited ${code}`)))
-    })
-  } else {
-    await new Promise((resolvePromise, reject) => {
-      const child = spawn('unzip', ['-q', zipPath, '-d', electronDist], { stdio: 'inherit' })
-      child.on('error', reject)
-      child.on('exit', (code) => code === 0 ? resolvePromise() : reject(new Error(`unzip exited ${code}`)))
-    })
-  }
-  if (!existsSync(electronExecutable)) {
-    throw new Error(`Electron dist still missing after manual download: ${electronExecutable}`)
-  }
-}
+// pnpm 在全新环境(如 CI runner)或 electron@42 无 postinstall 的场景下,
+// dist/ 与 path.txt 尚未就绪;统一通过 @electron/get + 系统解压器兜底。
+const electronExecutable = await ensureElectronBinary(root, { logPrefix: '[desktop-e2e]' })
 
 function delay(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms))
