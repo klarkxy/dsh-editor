@@ -136,6 +136,33 @@ describe('bot prompt freeze and handoff section', () => {
     expect(second.variables).toBe(first.variables)
     expect(renderPrompt(second)).toContain('第一版偏好')
   })
+
+  it('updates author rules in-history instead of replaying the frozen assembly when the model supports systemPromptUpdate in-history', async () => {
+    const handlers: Record<string, (...args: any[]) => any> = {}
+    const prefs: Record<string, unknown> = { authorPreferences: '第一版偏好' }
+    const files = createMemoryContext({ 'AGENTS.md': '规则A' })
+    const s = createSession(SessionId('in-history-test'), [], { id: SessionId('in-history-test'), version: SESSION_FORMAT_VERSION, createdAt: 1, cwd: '/workspace', agentPreset: 'dsh-editor-writing', isSeeded: false })
+    const ctx = {
+      on: (name: string, fn: (...args: any[]) => any) => { handlers[name] = fn }, effect: () => {},
+      fs: files.fs, sessions: { get: () => s },
+      workspaceRegistry: { resolveByPath: async () => ({ path: '/workspace', sessionIds: ['in-history-test'] }) },
+      sandboxPolicy: { resolve: () => files.policy },
+      get: (name: string) => {
+        if (name === 'editorWritingPreferences') return { read: () => prefs }
+        if (name === 'llm') return { resolveModelInfo: async () => ({ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek', systemPromptUpdate: 'in-history' }) }
+        return undefined
+      },
+    } as unknown as Context
+    installProjectContextHooks(ctx)
+    const next = async () => emptyAssembly()
+    const selection = { provider: 'deepseek', model: 'deepseek-chat' }
+    const first = await handlers['system-prompt/assemble']!(emptyAssembly(), { agent: { session: s }, modelSelection: selection }, next)
+    expect(renderPrompt(first)).toContain('第一版偏好')
+    prefs.authorPreferences = '第二版偏好'
+    const second = await handlers['system-prompt/assemble']!(emptyAssembly(), { agent: { session: s }, modelSelection: selection }, next)
+    expect(renderPrompt(second)).toContain('第二版偏好')
+    expect(renderPrompt(second)).not.toContain('第一版偏好')
+  })
 })
 
 describe('bot handoff section', () => {

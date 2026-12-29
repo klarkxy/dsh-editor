@@ -1,15 +1,19 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { BotRpcDeps } from './rpc.ts'
+import type { BotRpcDeps, ContextPressureSnapshot } from './rpc.ts'
 import type { BotToolDeps } from './recall.ts'
 import type { SessionEventLike } from './transcript.ts'
 import { frozenPromptFor } from './freeze.ts'
-import { currentPromptFingerprint } from './prefs.ts'
+import { activeModelRoute, currentPromptFingerprint, optionalService, supportsInHistorySystemPromptUpdate } from './prefs.ts'
 import { resolveWorkspaceAccess, asHost } from 'dsh-manuscript/host-api'
 
 type AgentsHost = {
   agents?: {
-    get?(id: string): { readonly status?: 'idle' | 'running' } | undefined
+    get?(id: string): {
+      readonly status?: 'idle' | 'running'
+      readonly model?: { current?(): { provider?: string; model?: string } | undefined }
+    } | undefined
   }
   sessions?: {
     get?(sessionId: string): Session | undefined
@@ -19,7 +23,16 @@ type AgentsHost = {
     readSession(sessionId: string): Promise<{ events: SessionEventLike[] }>
   }
   llm?: {
-    resolveModelInfo(provider: string, model: string): Promise<{ context?: { contextWindow?: number }; maxOutputTokens?: number } | undefined>
+    resolveModelInfo(provider: string, model: string): Promise<LlmResolvedModelInfo & { maxOutputTokens?: number } | undefined>
+  }
+}
+
+type SessionProjectionsHost = {
+  getProjections?(session: Session, keys?: readonly string[]): {
+    values?: {
+      contextPressure?: ContextPressureSnapshot
+      userQuestions?: { active?: readonly unknown[] }
+    }
   }
 }
 
@@ -45,50 +58,102 @@ async function liveSession(ctx: Context, sessionId: string): Promise<HeldSession
   return { session, release: () => ref.release() }
 }
 
+/** Read an already-live session without retaining or activating a cold one. */
+function loadedSession(ctx: Context, sessionId: string): Session | undefined {
+  const host = ctx as Context & AgentsHost
+  return host.sessions?.get?.(sessionId)
+}
+
 /** Documented host lookup: ctx.agents.get(sessionId).status ('idle' | 'running'). */
 function sessionRunning(ctx: Context, sessionId: string): boolean {
   const host = ctx as Context & AgentsHost
   return host.agents?.get?.(sessionId)?.status === 'running'
 }
 
+function readContextPressure(ctx: Context, session: Session): ContextPressureSnapshot | undefined {
+  try {
+    const projections = optionalService<SessionProjectionsHost>(ctx, 'sessionProjections')
+    return projections?.getProjections?.(session, ['contextPressure'])?.values?.contextPressure
+  } catch {
+    return undefined
+  }
+}
+
+function hasPendingUserQuestions(ctx: Context, sessionId: string): boolean {
+  try {
+    const session = loadedSession(ctx, sessionId)
+    if (!session) return false
+    const projections = optionalService<SessionProjectionsHost>(ctx, 'sessionProjections')
+    const active = projections?.getProjections?.(session, ['userQuestions'])?.values?.userQuestions?.active
+    return Array.isArray(active) && active.length > 0
+  } catch {
+    return false
+  }
+}
+
+async function usableWindowForRoute(ctx: Context, provider: string, model: string, explicitOutputCap?: number): Promise<number | undefined> {
+  const llm = optionalService<AgentsHost['llm']>(ctx, 'llm')
+  if (!llm?.resolveModelInfo || !provider || !model) return undefined
+  const info = await llm.resolveModelInfo(provider, model).catch(() => undefined)
+  const window = info?.context?.contextWindow
+  if (!window || window <= 0) return undefined
+  const outputCap = explicitOutputCap ?? info?.maxOutputTokens ?? info?.defaultMaxTokens ?? 0
+  const usable = window - (outputCap > 0 && outputCap < window ? outputCap : 0)
+  return usable > 0 ? usable : undefined
+}
+
 async function usableWindow(ctx: Context, session: Session): Promise<number | undefined> {
-  const host = ctx as Context & AgentsHost
-  const header = session.requestHeader()
+  const header = session.requestHeader?.()
   const config = (header?.config ?? {}) as { provider?: string; model?: string; maxTokens?: number; maxOutputTokens?: number }
+  const route = activeModelRoute(ctx, session)
+  const explicitCap = config.maxOutputTokens ?? config.maxTokens
   const requestContext = session.requestContext?.() as { contextWindow?: number } | undefined
   let window = requestContext?.contextWindow
-  if ((!window || window <= 0) && host.llm?.resolveModelInfo && config.provider && config.model) {
-    const info = await host.llm.resolveModelInfo(config.provider, config.model).catch(() => undefined)
-    window = info?.context?.contextWindow
+  let defaultMaxTokens: number | undefined
+  if ((!window || window <= 0) && route) {
+    const llm = optionalService<AgentsHost['llm']>(ctx, 'llm')
+    if (llm?.resolveModelInfo) {
+      const info = await llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
+      window = info?.context?.contextWindow
+      defaultMaxTokens = info?.maxOutputTokens ?? info?.defaultMaxTokens
+    }
   }
   if (!window || window <= 0) return undefined
-  const outputCap = config.maxOutputTokens ?? config.maxTokens ?? 0
-  const usable = window - (outputCap > 0 ? outputCap : 0)
+  const outputCap = explicitCap ?? defaultMaxTokens ?? 0
+  const usable = window - (outputCap > 0 && outputCap < window ? outputCap : 0)
   return usable > 0 ? usable : undefined
+}
+
+async function workRootOf(ctx: Context, sessionId: string): Promise<string | undefined> {
+  try {
+    const host = asHost(ctx)
+    const access = await resolveWorkspaceAccess(host, sessionId)
+    return access.workspace.path
+  } catch {
+    return undefined
+  }
 }
 
 export function createBotRpcDeps(ctx: Context): BotRpcDeps {
   return {
     readEvents: (sessionId) => readEvents(ctx, sessionId),
     liveSession: (sessionId) => liveSession(ctx, sessionId),
+    loadedSession: (sessionId) => loadedSession(ctx, sessionId),
     sessionRunning: (sessionId) => sessionRunning(ctx, sessionId),
+    hasPendingInteractions: (sessionId) => hasPendingUserQuestions(ctx, sessionId),
+    workRoot: (sessionId) => workRootOf(ctx, sessionId),
     promptFingerprint: (sessionId) => ({ current: currentPromptFingerprint(ctx), stored: frozenPromptFor(sessionId)?.fingerprint }),
+    supportsInHistoryPromptUpdate: (session) => supportsInHistorySystemPromptUpdate(ctx, session),
     hasTurns: async (sessionId) => (await readEvents(ctx, sessionId)).some((event) => event.type === 'turn/start' || event.type === 'user/message'),
+    contextPressure: (session) => readContextPressure(ctx, session),
     usableWindow: (session) => usableWindow(ctx, session),
+    usableWindowForModel: (provider, model) => usableWindowForRoute(ctx, provider, model),
   }
 }
 
 export function createBotToolDeps(ctx: Context): BotToolDeps {
   return {
     readEvents: (sessionId) => readEvents(ctx, sessionId),
-    workRoot: async (sessionId) => {
-      try {
-        const host = asHost(ctx)
-        const access = await resolveWorkspaceAccess(host, sessionId)
-        return access.workspace.path
-      } catch {
-        return undefined
-      }
-    },
+    workRoot: (sessionId) => workRootOf(ctx, sessionId),
   }
 }

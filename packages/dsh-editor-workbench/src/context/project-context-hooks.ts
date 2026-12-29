@@ -7,7 +7,7 @@ import { normalizeAuthorMemory, normalizeAuthorPreferences, parseProjectContextE
 import { isWritingAgentPreset } from '../host-guard.ts'
 import { loadBotState, segmentOf } from '../bot/state.ts'
 import { discardFrozenPrompt, freezePrompt, frozenPromptFor } from '../bot/freeze.ts'
-import { currentPromptFingerprint } from '../bot/prefs.ts'
+import { currentPromptFingerprint, supportsInHistorySystemPromptUpdate } from '../bot/prefs.ts'
 
 type EditorAgent = { session: Session }
 
@@ -77,12 +77,13 @@ export async function assembleProjectRules(ctx: Context, assembly: PromptAssembl
 export function installProjectContextHooks(ctx: Context): void {
   // Keep optional host events structural: basic editing hosts need no Agent/LLM runtime.
   const on = ctx.on as unknown as (name: string, listener: (...args: any[]) => any) => unknown
-  on('system-prompt/assemble', async (_assembly: PromptAssembly, context: { agent?: EditorAgent; signal?: AbortSignal }, next: () => Promise<PromptAssembly>) => {
+  on('system-prompt/assemble', async (_assembly: PromptAssembly, context: { agent?: EditorAgent; modelSelection?: { provider?: string; model?: string }; signal?: AbortSignal }, next: () => Promise<PromptAssembly>) => {
     const assembly = await next()
     if (!isEditor(context.agent)) return assembly
     const sessionId = String(context.agent.session.id)
     const frozen = frozenPromptFor(sessionId)
-    if (frozen) return { ...assembly, sections: frozen.assembly.sections, variables: frozen.assembly.variables }
+    const inHistory = await supportsInHistorySystemPromptUpdate(ctx, context.agent.session, context.modelSelection, context.signal)
+    if (frozen && !inHistory) return { ...assembly, sections: frozen.assembly.sections, variables: frozen.assembly.variables }
     const result = await assembleProjectRules(ctx, assembly, context.agent, context.signal)
     freezePrompt(sessionId, result, currentPromptFingerprint(ctx))
     return result

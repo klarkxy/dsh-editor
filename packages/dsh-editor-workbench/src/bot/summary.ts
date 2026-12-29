@@ -1,5 +1,17 @@
 import type { Context } from '@deepseek-ai/cordis'
+import {
+  BlockAssembler,
+  type GenerateOptions,
+  type LlmResolvedModelInfo,
+  type Message,
+  type ReasoningEffortId,
+  type StreamChunk,
+  type ToolHistory,
+  type ToolSchema,
+} from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
+import { optionalService } from './prefs.ts'
+import { estimateTokens } from './transcript.ts'
 
 export const BOT_SUMMARY_INSTRUCTION = '请暂停当前工作，整理到目前为止的对话。不要调用任何工具，只输出下面两段：\n'
   + '<recap>\n给作者看的回顾，三到六行：做了什么、当前进度、等作者处理的事、建议的下一步。\n</recap>\n'
@@ -7,17 +19,21 @@ export const BOT_SUMMARY_INSTRUCTION = '请暂停当前工作，整理到目前�
 
 export type BotSummaryResult = { recap: string; handoff: string; provider: string; model: string }
 
+const MARGIN_TOKENS = 32768
+const MARGIN_ROOM_SHARE = 4
+const MIN_SUMMARY_OUTPUT_TOKENS = 256
+const INSTRUCTION_TOKENS = estimateTokens(BOT_SUMMARY_INSTRUCTION) + 8
+
 type LlmHost = {
-  llm: {
-    stream(options: {
-      provider: string
-      model: string
-      messages: unknown[]
-      tools?: unknown
-      toolHistory?: unknown
-      sessionId?: string
-      purpose?: 'compaction' | 'session-title'
-    }): AsyncIterable<unknown>
+  stream(options: GenerateOptions<string>): AsyncIterable<StreamChunk>
+  resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo | undefined>
+}
+
+type ProjectionRegistryHost = {
+  getProjections?(session: Session, keys?: readonly string[]): {
+    values?: {
+      contextPressure?: { projectedTokens?: number; contextWindow?: number }
+    }
   }
 }
 
@@ -31,45 +47,168 @@ export function parseSummaryBlocks(text: string): { recap: string; handoff: stri
 }
 
 /**
- * Same-prefix side request (dsh-compaction-basic pattern): replay the session's
- * exact derived prefix plus one user instruction. Nothing is appended to the log.
- * Any tool call, error, abort, or missing/empty <handoff> block means failure.
+ * Guard against appending a side-query user message while any prior assistant
+ * tool-call lacks a matching tool result message.
+ */
+export function hasUnansweredToolCall(messages: readonly Message[]): boolean {
+  const pending = new Set<string>()
+  for (const message of messages) {
+    if (message.role === 'assistant' && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block?.type === 'tool-call' && typeof block.id === 'string') pending.add(block.id)
+      }
+    } else if (message.role === 'tool' && typeof (message as { toolCallId?: unknown }).toolCallId === 'string') {
+      pending.delete((message as { toolCallId: string }).toolCallId)
+    }
+  }
+  return pending.size > 0
+}
+
+/**
+ * Fit the summary output cap inside the model's remaining context window
+ * (matching `dsh-compaction-basic`'s safety margin).
+ */
+export function fittedOutputCap(maxTokens: number, contextWindow: number, inputTokens: number): number {
+  const room = contextWindow - inputTokens
+  if (room <= 0) return 0
+  return Math.min(maxTokens, Math.floor(room - Math.min(MARGIN_TOKENS, room / MARGIN_ROOM_SHARE)))
+}
+
+function estimateDerivedInputTokens(messages: readonly Message[], tools?: readonly ToolSchema[]): number {
+  let tokens = 0
+  for (const message of messages) {
+    tokens += 4
+    if (!Array.isArray(message.content)) continue
+    for (const block of message.content) {
+      if (!block || typeof block !== 'object') continue
+      if (block.type === 'text' || block.type === 'reasoning') {
+        tokens += estimateTokens(block.text) + 4
+      } else if (block.type === 'tool-call') {
+        tokens += estimateTokens(block.name) + estimateTokens(block.arguments) + 4
+      } else {
+        tokens += Math.ceil(JSON.stringify(block).length / 4) + 4
+      }
+    }
+  }
+  if (tools && tools.length > 0) {
+    tokens += Math.ceil(JSON.stringify(tools).length / 4) + 4
+  }
+  return tokens
+}
+
+function estimatePrefixTokens(ctx: Context, session: Session, messages: readonly Message[], tools?: readonly ToolSchema[]): number {
+  try {
+    const projections = optionalService<ProjectionRegistryHost>(ctx, 'sessionProjections')
+    const projected = projections?.getProjections?.(session, ['contextPressure'])?.values?.contextPressure?.projectedTokens
+    if (typeof projected === 'number' && Number.isFinite(projected) && projected > 0) {
+      return projected
+    }
+  } catch { /* fall back to message estimate */ }
+  return estimateDerivedInputTokens(messages, tools)
+}
+
+/**
+ * Same-prefix side request (matching `dsh-compaction-basic` and `dsh-session-manager`):
+ * replay the session's exact `requestHeader().config`, `tools`, `deriveMessages()`,
+ * and `toolHistory()` plus one user instruction, without appending to the session log.
+ * Uses `BlockAssembler` so reasoning deltas never leak into parsed text, tool calls
+ * abort cleanly, and error/aborted finishes fail closed.
  */
 export async function summarizeSession(ctx: Context, session: Session, signal?: AbortSignal): Promise<BotSummaryResult | undefined> {
-  const host = ctx as Context & LlmHost
+  const llm = optionalService<LlmHost>(ctx, 'llm')
+  if (!llm || typeof llm.stream !== 'function' || signal?.aborted) return undefined
   const header = session.requestHeader()
-  const config = (header?.config ?? {}) as { provider?: string; model?: string }
-  const provider = config.provider ?? ''
-  const model = config.model ?? ''
+  const config = (header?.config ?? {}) as {
+    provider?: string
+    model?: string
+    reasoningEffort?: ReasoningEffortId
+    temperature?: number
+    maxTokens?: number
+    stop?: readonly string[]
+  }
+  const provider = typeof config.provider === 'string' ? config.provider.trim() : ''
+  const model = typeof config.model === 'string' ? config.model.trim() : ''
   if (!provider || !model || signal?.aborted) return undefined
-  let messages: unknown[]
+
+  let messages: Message[]
   try {
     messages = session.deriveMessages()
   } catch {
     return undefined
   }
-  if (!Array.isArray(messages) || !messages.length) return undefined
+  if (!Array.isArray(messages) || messages.length === 0) return undefined
+  if (hasUnansweredToolCall(messages)) return undefined
+
+  const info = typeof llm.resolveModelInfo === 'function'
+    ? await llm.resolveModelInfo(provider, model, signal).catch(() => undefined)
+    : undefined
+  if (signal?.aborted) return undefined
+
+  const routedEffort = config.reasoningEffort
+  const reasoningEffort = routedEffort !== undefined && (
+    info?.reasoning?.efforts === undefined
+    || info.reasoning.efforts.some((effort) => effort.id === routedEffort)
+  ) ? routedEffort : undefined
+
+  const tools: readonly ToolSchema[] | undefined = header?.tools
+  const contextWindow = session.requestContext?.()?.contextWindow ?? info?.context?.contextWindow
+  let maxTokens = typeof config.maxTokens === 'number' && config.maxTokens > 0 ? config.maxTokens : undefined
+  if (maxTokens !== undefined && typeof contextWindow === 'number' && contextWindow > 0) {
+    const inputTokens = estimatePrefixTokens(ctx, session, messages, tools) + INSTRUCTION_TOKENS
+    const fitted = fittedOutputCap(maxTokens, contextWindow, inputTokens)
+    if (fitted < MIN_SUMMARY_OUTPUT_TOKENS) return undefined
+    maxTokens = fitted
+  }
+
+  const toolHistory: ToolHistory | undefined = typeof session.toolHistory === 'function' ? session.toolHistory() : undefined
+  const options: GenerateOptions<string> = {
+    provider,
+    model,
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    ...(typeof config.temperature === 'number' ? { temperature: config.temperature } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    ...(Array.isArray(config.stop) && config.stop.length > 0 ? { stop: [...config.stop] } : {}),
+    messages: [...messages, { role: 'user', content: [{ type: 'text', text: BOT_SUMMARY_INSTRUCTION }] }],
+    ...(tools !== undefined ? { tools: [...tools] } : {}),
+    ...(toolHistory !== undefined ? { toolHistory } : {}),
+    sessionId: session.id,
+    purpose: 'compaction',
+    ...(signal !== undefined ? { signal } : {}),
+  }
+
   try {
-    const stream = host.llm.stream({
-      provider,
-      model,
-      messages: [...messages, { role: 'user', content: [{ type: 'text', text: BOT_SUMMARY_INSTRUCTION }] }],
-      tools: header?.tools,
-      toolHistory: typeof session.toolHistory === 'function' ? session.toolHistory() : undefined,
-      sessionId: session.id,
-      purpose: 'compaction',
-    })
-    let text = ''
+    const assembler = new BlockAssembler()
+    const stream = llm.stream(options)
+    const iterator = stream[Symbol.asyncIterator]()
     let sawToolCall = false
-    for await (const chunk of stream) {
-      if (signal?.aborted) return undefined
-      const block = chunk as { type?: string; delta?: string; text?: string; toolCall?: unknown }
-      if (block.type === 'tool-call' || block.toolCall) { sawToolCall = true; break }
-      if (block.type === 'error' || block.type === 'aborted') return undefined
-      if (typeof block.delta === 'string') text += block.delta
-      else if (typeof block.text === 'string') text += block.text
+    try {
+      while (!signal?.aborted) {
+        const next = await iterator.next()
+        if (next.done) break
+        const chunk = next.value
+        if (
+          chunk.type === 'tool-call-delta'
+          || (chunk.type === 'block-start' && chunk.blockType === 'tool-call')
+          || (chunk.type === 'block-end' && chunk.block.type === 'tool-call')
+        ) {
+          sawToolCall = true
+          break
+        }
+        assembler.push(chunk)
+      }
+    } finally {
+      await iterator.return?.()
     }
-    if (sawToolCall) return undefined
+    if (signal?.aborted || sawToolCall) return undefined
+    const finish = assembler.finish
+    if (finish.kind === 'error' || finish.kind === 'aborted' || finish.kind === 'tool-calls') return undefined
+    if (finish.kind !== 'stop' && finish.kind !== 'max-tokens') return undefined
+    const blocks = assembler.blocks()
+    if (blocks.some((block) => block.type === 'tool-call')) return undefined
+    const text = blocks
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+      .join('')
     const parsed = parseSummaryBlocks(text)
     if (!parsed) return undefined
     return { ...parsed, provider, model }

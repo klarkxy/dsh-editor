@@ -128,9 +128,9 @@ export type WorkbenchRequestMap = {
   'bot.state': { sessionId: string }
   'bot.check': { sessionId: string }
   'bot.prepareHandoff': { sessionId: string }
-  'bot.attach': { sessionId: string; fromSessionId?: string; reason?: string }
+  'bot.attach': { sessionId: string; fromSessionId?: string; reason?: string; targetModel?: { provider: string; model: string } }
   'bot.history': { sessionId: string; segmentSessionId: string }
-  'bot.initialize': { sessionId: string }
+  'bot.initialize': { sessionId: string; confirm?: boolean }
 }
 
 export type WorkbenchResponseMap = {
@@ -178,8 +178,8 @@ export type WorkbenchResponseMap = {
   'bot.check': BotCheckResult
   'bot.prepareHandoff': { recap: BotRecap } | { skipped: 'busy' | 'no-new-content' | 'failed' }
   'bot.attach': { handoffMode?: BotHandoffMode }
-  'bot.history': { rows: BotHistoryRow[] }
-  'bot.initialize': { empty: true } | { empty: false; prompt: string }
+  'bot.history': { rows: BotHistoryRow[]; missing?: boolean }
+  'bot.initialize': { empty: true } | { empty: false; prompt: string } | { empty: false; confirmed: true }
 }
 
 export const BOT_INIT_SENTINEL = '【DSH Editor 作品概况】'
@@ -196,6 +196,7 @@ export type BotStateView = {
   segments: BotSegmentView[]
   handoff?: BotHandoffView
   recaps: BotRecap[]
+  latestRecap?: BotRecap
   wrapUpRequested?: string
   projectEmpty: boolean
 }
@@ -206,6 +207,8 @@ export type BotCheckResult = {
   ratio?: number
   promptChanged: boolean
   wrapUpRequested: boolean
+  latestRecap?: BotRecap
+  handoffCoversThroughSeq?: number
 }
 export type BotHistoryRow = {
   seq: number

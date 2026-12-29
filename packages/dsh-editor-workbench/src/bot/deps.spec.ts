@@ -98,4 +98,39 @@ describe('bot runtime deps', () => {
     held?.release()
     expect(released).toBe(true)
   })
+
+  it('reads contextPressure, pending userQuestions, in-history support, and agent-selected usableWindow', async () => {
+    const fakeSession = {
+      id: 's-new',
+      requestHeader: () => undefined,
+      requestContext: () => undefined,
+    } as never
+    const ctx = {
+      sessions: { get: (id: string) => (id === 's-new' ? fakeSession : undefined) },
+      agents: { get: () => ({ status: 'idle', model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) } }) },
+      sessionProjections: {
+        getProjections: (_session: unknown, keys?: readonly string[]) => ({
+          values: keys?.includes('contextPressure')
+            ? { contextPressure: { projectedTokens: 40_000, contextWindow: 128_000 } }
+            : { userQuestions: { active: [{ callId: 'q1' }] } },
+        }),
+      },
+      llm: {
+        resolveModelInfo: async () => ({
+          provider: 'deepseek',
+          id: 'deepseek-chat',
+          name: 'DeepSeek',
+          context: { contextWindow: 64_000 },
+          defaultMaxTokens: 8_000,
+          systemPromptUpdate: 'in-history',
+        }),
+      },
+    } as unknown as Context
+    const deps = createBotRpcDeps(ctx)
+    expect(deps.contextPressure!(fakeSession)).toEqual({ projectedTokens: 40_000, contextWindow: 128_000 })
+    expect(deps.hasPendingInteractions!('s-new')).toBe(true)
+    expect(await deps.supportsInHistoryPromptUpdate!(fakeSession)).toBe(true)
+    expect(await deps.usableWindow!(fakeSession)).toBe(56_000)
+    expect(await deps.usableWindowForModel!('deepseek', 'deepseek-chat')).toBe(56_000)
+  })
 })
