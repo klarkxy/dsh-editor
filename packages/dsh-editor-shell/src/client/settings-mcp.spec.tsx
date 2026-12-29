@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '../ui/index.ts'
 import { resetLocaleForTests, setLocale, t } from '../i18n/index.ts'
-import type { McpProbeResult } from '../dsh-compat.ts'
+import type { McpManagedServerStatus, McpProbeResult } from '../dsh-compat.ts'
 import type { McpServerRow, McpSnapshot } from './settings-mcp-store.ts'
 import { emptyMcpFormDraft } from './settings-mcp-store.ts'
 import { McpServerFormDialog, McpServerRowView, McpSettingsContent, statusPresentation } from './settings-mcp.tsx'
@@ -74,6 +74,43 @@ describe('MCP settings UI', () => {
     expect(statusPresentation({ state: 'waiting-credentials', lastError: 'missing TOKEN' })).toMatchObject({
       tone: 'warning',
       detail: 'missing TOKEN',
+    })
+    expect(statusPresentation({
+      state: 'waiting-authorization',
+      reason: 'expired',
+      lastError: 'Token expired',
+    })).toEqual({
+      tone: 'warning',
+      label: t('mcp.statusWaitingAuthorization'),
+      detail: 'Token expired (expired)',
+    })
+    expect(statusPresentation({ state: 'waiting-authorization', reason: 'missing' })).toEqual({
+      tone: 'warning',
+      label: t('mcp.statusWaitingAuthorization'),
+      detail: `${t('mcp.statusWaitingAuthorizationHint')} (missing)`,
+    })
+    expect(statusPresentation({ state: 'waiting-authorization' })).toEqual({
+      tone: 'warning',
+      label: t('mcp.statusWaitingAuthorization'),
+      detail: t('mcp.statusWaitingAuthorizationHint'),
+    })
+    expect(statusPresentation(
+      { state: 'waiting-authorization', reason: 'rejected' },
+      { id: 'att-1', phase: 'failed', lastError: 'OAuth rejected' },
+    )).toEqual({
+      tone: 'warning',
+      label: t('mcp.statusWaitingAuthorization'),
+      detail: 'OAuth rejected (rejected)',
+    })
+    expect(statusPresentation({ state: 'future-state', lastError: 'boom' } as unknown as McpManagedServerStatus)).toEqual({
+      tone: 'neutral',
+      label: t('mcp.statusUnknown'),
+      detail: 'boom',
+    })
+    expect(statusPresentation({ state: 'paused' } as unknown as McpManagedServerStatus)).toEqual({
+      tone: 'neutral',
+      label: t('mcp.statusUnknown'),
+      detail: 'paused',
     })
     expect(statusPresentation({ state: 'disabled' })).toEqual({
       tone: 'neutral',
@@ -353,5 +390,85 @@ describe('MCP settings UI', () => {
       onSubmit: vi.fn(),
     }))
     expect(formHtml).toContain(secretUrl)
+  })
+
+  it('renders waiting-authorization with authorization view error and unknown status fallback without crashing', () => {
+    const oauthRow = makeRow({
+      name: 'oauth-srv',
+      config: { transport: 'streamable-http', url: 'https://oauth.example.com/mcp', enabled: true },
+      status: { state: 'waiting-authorization', reason: 'scope' },
+    })
+    const futureRow = makeRow({
+      name: 'future-srv',
+      status: { state: 'negotiating' } as unknown as McpManagedServerStatus,
+    })
+
+    const zhHtml = render(createElement(McpSettingsContent, {
+      snapshot: makeSnapshot({
+        rows: [oauthRow, futureRow],
+        views: [
+          {
+            name: 'oauth-srv',
+            configured: true,
+            status: oauthRow.status,
+            authorization: { id: 'att-1', phase: 'failed', lastError: 'browser closed' },
+          },
+          {
+            name: 'future-srv',
+            configured: true,
+            status: futureRow.status,
+          },
+        ],
+      }),
+      actionNote: null,
+      togglingName: null,
+      probingName: null,
+      restartingName: null,
+      probeOutcomes: new Map(),
+      onRetry() {},
+      onAdd() {},
+      onEdit() {},
+      onDelete() {},
+      onToggle() {},
+      onProbe() {},
+      onRestart() {},
+      onDismissProbe() {},
+      onDismissNote() {},
+    }))
+    expect(zhHtml).toContain('dsh-mcp-row-oauth-srv')
+    expect(zhHtml).toContain(t('mcp.statusWaitingAuthorization'))
+    expect(zhHtml).toContain('browser closed (scope)')
+    expect(zhHtml).toContain('data-tone="warning"')
+    expect(zhHtml).toContain('dsh-mcp-row-future-srv')
+    expect(zhHtml).toContain(t('mcp.statusUnknown'))
+    expect(zhHtml).toContain('negotiating')
+
+    const closedWithAuthErrorHtml = render(createElement(McpServerRowView, {
+      row: makeRow({
+        name: 'closed-oauth',
+        status: { state: 'closed', result: { closeConfirmed: true } },
+      }),
+      authorization: { id: 'att-2', phase: 'failed', lastError: 'callback timeout' },
+      toggling: false,
+      probing: false,
+      restarting: false,
+      onToggle() {},
+      onProbe() {},
+      onRestart() {},
+      onEdit() {},
+      onDelete() {},
+      onDismissProbe() {},
+    }))
+    expect(closedWithAuthErrorHtml).toContain('callback timeout')
+
+    setLocale('en')
+    const enAuth = statusPresentation({ state: 'waiting-authorization' })
+    expect(enAuth.label).toBe('Waiting for authorization')
+    expect(enAuth.detail).toBe('Complete OAuth authorization before this server can connect.')
+    expect(statusPresentation({ state: 'mystery' } as unknown as McpManagedServerStatus)).toMatchObject({
+      tone: 'neutral',
+      label: 'Unknown status',
+      detail: 'mystery',
+    })
   })
 })

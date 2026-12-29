@@ -330,15 +330,11 @@ export type McpWaitingAuthorizationStatus = {
   lastError?: string
 }
 
-/**
- * Runtime connection state for an MCP server.
- * Note for Wave 2 (`shell-preview-mcp-author`): union `McpWaitingAuthorizationStatus`
- * into `McpConnectionStatus` when adding the `'waiting-authorization'` branch in
- * `src/client/settings-mcp.tsx` (`statusPresentation` is exhaustive under `strict: true`).
- */
+/** Runtime connection state for an MCP server. */
 export type McpConnectionStatus =
   | { state: 'closed'; result: McpCloseResult }
   | { state: 'waiting-credentials'; lastError: string }
+  | McpWaitingAuthorizationStatus
   | { state: 'connecting'; attempt: number }
   | { state: 'connected'; toolCount: number; connectedAt: number }
   | {
@@ -476,7 +472,7 @@ export type EditorRemote = {
   workspaceFiles?: {
     readBytes(
       workspaceFileScopeId: SessionId,
-      location: WorkspaceLocation | string,
+      location: WorkspaceLocation,
       options: { readonly range?: { readonly offset?: number; readonly length?: number }; readonly baseFile?: string },
       signal?: AbortSignal,
     ): Promise<RpcResult<WorkspaceFileBytes>>

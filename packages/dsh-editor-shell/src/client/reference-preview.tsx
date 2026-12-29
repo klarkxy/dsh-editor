@@ -1,3 +1,4 @@
+import { isAbsoluteWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import type { SessionId } from '../dsh-compat.ts'
 import { t, useLocale, type MessageKey } from '../i18n/index.ts'
@@ -150,6 +151,41 @@ type PreviewLoadState =
   | { key: string; status: 'error'; errorKind: Exclude<ReferencePreviewErrorKind, 'cancelled'> }
 
 /**
+ * Resolve a reference document path to an absolute host path for
+ * `workspaceFiles.readBytes` and `officeKit.render`. Already-absolute paths are
+ * preserved verbatim (rejecting NUL bytes); relative paths are resolved against
+ * an absolute `workspaceRoot` using the root's separator while blocking `..`
+ * traversal that escapes the workspace root.
+ */
+export function resolveReferencePreviewPath(
+  workspaceRoot: string | undefined,
+  targetPath: string,
+): string | null {
+  if (!targetPath || targetPath.includes('\0')) return null
+  if (isAbsoluteWorkspacePath(targetPath)) return targetPath
+  // Reject drive-relative (`C:foo`) and single-backslash rooted (`\foo`) paths.
+  if (/^[A-Za-z]:/.test(targetPath) || /^\\[^\\]/.test(targetPath)) return null
+  if (!workspaceRoot || workspaceRoot.includes('\0') || !isAbsoluteWorkspacePath(workspaceRoot)) return null
+
+  const useBackslash = (/^[A-Za-z]:[/\\]/.test(workspaceRoot) || workspaceRoot.startsWith('\\\\')) && workspaceRoot.includes('\\')
+  const separator = useBackslash ? '\\' : '/'
+  const base = workspaceRoot.replace(/[/\\]+$/, '')
+
+  const segments: string[] = []
+  for (const part of targetPath.split(/[/\\]/)) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (segments.length === 0) return null
+      segments.pop()
+      continue
+    }
+    segments.push(part)
+  }
+  if (segments.length === 0) return null
+  return `${base}${separator}${segments.join(separator)}`
+}
+
+/**
  * Fetches Office conversions via `ctx.remote.officeKit` or PDF bytes via
  * `ctx.remote.workspaceFiles`, manages Blob URL lifetime and revocation, and
  * presents a read-only preview over the manuscript area.
@@ -157,14 +193,15 @@ type PreviewLoadState =
 export function ReferencePreview(props: {
   ctx: Pick<ShellContext, 'remote'>
   sessionId: SessionId
+  workspaceRoot?: string
   path: string
   hasManuscript?: boolean
   onClose(): void
 }): ReactNode {
   useLocale()
-  const { ctx, sessionId, path, hasManuscript = true, onClose } = props
+  const { ctx, sessionId, workspaceRoot, path, hasManuscript = true, onClose } = props
   const [reloadTick, setReloadTick] = useState(0)
-  const requestKey = `${sessionId}\0${path}\0${reloadTick}`
+  const requestKey = `${sessionId}\0${workspaceRoot ?? ''}\0${path}\0${reloadTick}`
   const [state, setState] = useState<PreviewLoadState>({ key: requestKey, status: 'loading' })
   const activeState: PreviewLoadState = state.key === requestKey ? state : { key: requestKey, status: 'loading' }
   const descriptor = classifyReferenceDocument(path)
@@ -176,6 +213,11 @@ export function ReferencePreview(props: {
   useEffect(() => {
     const target = classifyReferenceDocument(path)
     if (!target) {
+      setState({ key: requestKey, status: 'error', errorKind: 'invalid' })
+      return
+    }
+    const absolutePath = resolveReferencePreviewPath(workspaceRoot, path)
+    if (!absolutePath) {
       setState({ key: requestKey, status: 'error', errorKind: 'invalid' })
       return
     }
@@ -192,7 +234,7 @@ export function ReferencePreview(props: {
             if (active) setState({ key: requestKey, status: 'error', errorKind: 'unavailable' })
             return
           }
-          const result = await officeKit.render(sessionId, target.path, 'foreground', controller.signal)
+          const result = await officeKit.render(sessionId, absolutePath, 'foreground', controller.signal)
           if (!active || controller.signal.aborted) return
           if (!result.ok) {
             const kind = classifyReferencePreviewError(result.error)
@@ -218,7 +260,7 @@ export function ReferencePreview(props: {
           if (active) setState({ key: requestKey, status: 'error', errorKind: 'unavailable' })
           return
         }
-        const result = await workspaceFiles.readBytes(sessionId, target.path, {}, controller.signal)
+        const result = await workspaceFiles.readBytes(sessionId, { path: absolutePath }, {}, controller.signal)
         if (!active || controller.signal.aborted) return
         if (!result.ok) {
           const kind = classifyReferencePreviewError(result.error)
@@ -252,12 +294,13 @@ export function ReferencePreview(props: {
         createdUrl = null
       }
     }
-  }, [ctx.remote.officeKit, ctx.remote.workspaceFiles, sessionId, path, reloadTick, requestKey])
+  }, [ctx.remote.officeKit, ctx.remote.workspaceFiles, sessionId, workspaceRoot, path, reloadTick, requestKey])
 
+  const lastSeparator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
   const fallbackDescriptor = descriptor ?? {
     path,
-    filename: path.split('/').at(-1) ?? path,
-    directory: '',
+    filename: lastSeparator >= 0 ? path.slice(lastSeparator + 1) : path,
+    directory: lastSeparator >= 0 ? path.slice(0, lastSeparator) : '',
     extension: 'pdf' as const,
     kind: 'pdf' as const,
     source: 'workspaceFiles' as const,
