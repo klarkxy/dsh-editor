@@ -101,6 +101,7 @@ function useModelCatalog(ctx: ShellContext, enabled = true): ModelCatalogState {
       const result = await ctx.remote.models.catalog()
       if (!liveRef.current || ticket !== generationRef.current) return
       if (!result.ok) {
+        setFailures([])
         setError(failureMessage(result))
         return
       }
@@ -109,6 +110,7 @@ function useModelCatalog(ctx: ShellContext, enabled = true): ModelCatalogState {
       setError(null)
     } catch (caught) {
       if (!liveRef.current || ticket !== generationRef.current) return
+      setFailures([])
       setError(caught instanceof Error ? caught.message : String(caught))
     }
   }, [ctx, enabled])
@@ -142,18 +144,20 @@ function useModelCatalog(ctx: ShellContext, enabled = true): ModelCatalogState {
 
 function CatalogDiagnostics(props: { error: string | null; failures: readonly ModelCatalogFailure[]; onRetry(): void }): ReactNode {
   const { error, failures, onRetry } = props
-  if (error === null && failures.length === 0) return null
-  return (
-    <>
-      {error !== null ? <Notice tone="warning" className="models-warning"
+  if (error !== null) {
+    return (
+      <Notice tone="warning" className="models-warning"
         action={<Button variant="secondary" size="sm" onClick={onRetry}>{t('common.retry')}</Button>}>
         {t('models.catalogLoadFailed', { message: error })}
-      </Notice> : null}
-      {failures.length > 0 ? <Notice tone="warning" className="models-warning"
-        action={<Button variant="secondary" size="sm" onClick={onRetry}>{t('common.retry')}</Button>}>
-        {t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) })}
-      </Notice> : null}
-    </>
+      </Notice>
+    )
+  }
+  if (failures.length === 0) return null
+  return (
+    <Notice tone="warning" className="models-warning"
+      action={<Button variant="secondary" size="sm" onClick={onRetry}>{t('common.retry')}</Button>}>
+      {t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) })}
+    </Notice>
   )
 }
 

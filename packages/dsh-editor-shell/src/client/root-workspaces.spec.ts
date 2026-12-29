@@ -141,6 +141,59 @@ describe('initializeBotSegment two-step confirmation', () => {
     expect(call.mock.calls.some(([, endpoint, body]) => endpoint === 'bot.initialize' && (body as { confirm?: boolean }).confirm === true)).toBe(false)
   })
 
+  it('passes claimToken on confirm and releases claim on prompt failure or rejection', async () => {
+    const call = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize' && body.confirm === true) return { ok: true, value: { empty: false, confirmed: true } }
+      if (endpoint === 'bot.initialize' && body.release === true) return { ok: true, value: { released: true } }
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-1' } }
+      return { ok: true, value: {} }
+    })
+    const prompt = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+    const release = vi.fn()
+    const retain = vi.fn(() => ({
+      ready: Promise.resolve({ session: { prompt } }),
+      release,
+    }))
+    const ctx = {
+      connection: { rpc: { call } },
+      sessions: { retain },
+    } as unknown as ShellContext
+
+    await expect(initializeBotSegment(ctx, 's-1')).resolves.toBe(true)
+    expect(call).toHaveBeenCalledWith('/dsh-editor-workbench', 'bot.initialize', {
+      sessionId: 's-1',
+      confirm: true,
+      claimToken: 'tok-1',
+    })
+
+    /* When face.prompt returns !ok, release: true is sent with claimToken. */
+    call.mockClear()
+    prompt.mockResolvedValueOnce({ ok: false as const, error: { code: 'busy', message: 'busy' } } as never)
+    await expect(initializeBotSegment(ctx, 's-1')).resolves.toBe(false)
+    expect(call).toHaveBeenCalledWith('/dsh-editor-workbench', 'bot.initialize', {
+      sessionId: 's-1',
+      release: true,
+      claimToken: 'tok-1',
+    })
+    expect(call.mock.calls.some(([, endpoint, body]) => endpoint === 'bot.initialize' && (body as { confirm?: boolean }).confirm === true)).toBe(false)
+
+    /* When face.prompt throws (even if release itself rejects), release is attempted best-effort and original error propagates. */
+    call.mockImplementation(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize' && body.release === true) throw new Error('release offline')
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示', claimToken: 'tok-2' } }
+      return { ok: true, value: {} }
+    })
+    prompt.mockRejectedValueOnce(new Error('network'))
+    await expect(initializeBotSegment(ctx, 's-1')).rejects.toThrow('network')
+    expect(call).toHaveBeenCalledWith('/dsh-editor-workbench', 'bot.initialize', {
+      sessionId: 's-1',
+      release: true,
+      claimToken: 'tok-2',
+    })
+  })
+
   it('skips initialization when the segment already has rows or the work is empty', async () => {
     const callWithRows = vi.fn(async (_channel: string, endpoint: string) => {
       if (endpoint === 'bot.history') return { ok: true, value: { rows: [{ seq: 1 }] } }

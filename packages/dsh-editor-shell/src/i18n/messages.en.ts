@@ -404,6 +404,8 @@ export const en: { [K in keyof typeof zh]: string } = {
   'chat.queuePending': 'Queued',
   'chat.queueEdit': 'Edit',
   'chat.queueEditSave': 'Save',
+  'chat.queueEditSecretWarning': 'This queued message contains masked credentials. Editing reveals the full plaintext.',
+  'chat.queueEditSecretConfirm': 'Reveal and edit',
   'chat.queueRemove': 'Remove',
   'chat.queueSteerNow': 'Send now',
   'chat.queueResume': 'Resume queue',

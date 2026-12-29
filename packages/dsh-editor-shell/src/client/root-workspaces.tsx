@@ -113,20 +113,43 @@ export async function initializeBotSegment(ctx: ShellContext, sessionId: Session
     segmentSessionId: sessionId,
   }))
   if (rows.ok && rows.value.rows.length > 0) return false
-  const init = await safeRpcCall<{ empty: boolean; prompt?: string }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', { sessionId }))
+  const init = await safeRpcCall<{ empty: boolean; prompt?: string; claimToken?: string }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', { sessionId }))
   if (!init.ok || init.value.empty || !init.value.prompt) return false
+  const claimToken = init.value.claimToken
+  const releaseClaim = async () => {
+    try {
+      await safeRpcCall(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', {
+        sessionId,
+        release: true,
+        ...(claimToken ? { claimToken } : {}),
+      }))
+    } catch { /* best effort */ }
+  }
   const ref = ctx.sessions.retain(sessionId, { source: 'workspaceOperation' })
   let prompted: RpcResult<{ accepted: true }> | undefined
+  let promptError: unknown
+  let threw = false
   try {
     const { session: face } = await ref.ready
     prompted = await face.prompt([{ type: 'text', text: init.value.prompt }], 'queue')
+  } catch (error) {
+    threw = true
+    promptError = error
   } finally {
     ref.release()
   }
-  if (!prompted?.ok) return false
+  if (threw) {
+    await releaseClaim()
+    throw promptError
+  }
+  if (!prompted?.ok) {
+    await releaseClaim()
+    return false
+  }
   const confirmed = await safeRpcCall<{ empty: boolean; confirmed?: boolean }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', {
     sessionId,
     confirm: true,
+    ...(claimToken ? { claimToken } : {}),
   }))
   return confirmed.ok
 }

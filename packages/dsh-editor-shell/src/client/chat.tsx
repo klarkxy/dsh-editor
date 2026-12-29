@@ -49,6 +49,7 @@ import {
   resolveSubmitMode,
   type BusyEnterBehavior,
   type ComposerSubmitGesture,
+  type SubmitMode,
 } from '../model/submission-policy.ts'
 import { isImeEvent } from '../ui/ime.ts'
 import { CrossIcon, SendIcon, StopIcon } from '../ui/icons.tsx'
@@ -89,7 +90,7 @@ import {
 } from './chat-import-remote.ts'
 import { openImportedChatSession } from '../model/chat-import.ts'
 import type { ChatOutgoing } from '../model/chat-history.ts'
-import { ModelPicker, type ModelPickerState } from './chat-model-picker.tsx'
+import { ModelPicker, type ModelPickerDiagnostics, type ModelPickerState } from './chat-model-picker.tsx'
 import { useBotConversation, useBotSettings } from './bot-conversation.ts'
 import type { SettingsRenderSlot } from './settings-plugins.tsx'
 import { ProposalCard } from './chat-proposal.tsx'
@@ -165,6 +166,58 @@ export async function settleConversationStop(input: {
   }
 }
 
+export function isOutgoingRepresentedInQueue(
+  outgoing: ChatOutgoing | null,
+  input: {
+    durableQueued: readonly { text: string }[]
+    durableSteering: readonly { text: string }[]
+    queuedSubmissions: readonly { text: string }[]
+  },
+): boolean {
+  if (!outgoing || outgoing.state !== 'accepted') return false
+  return input.durableQueued.some((item) => item.text.trim() === outgoing.text)
+    || input.durableSteering.some((item) => item.text.trim() === outgoing.text)
+    || input.queuedSubmissions.some((item) => item.text.trim() === outgoing.text)
+}
+
+export async function submitConversationMessage(input: {
+  session: SessionFace
+  value: string
+  wasRunning: boolean
+  busyEnter: BusyEnterBehavior
+  gesture: ComposerSubmitGesture
+  onBotSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId }>
+  retainSession(sessionId: SessionId): { ready: Promise<{ session: SessionFace }>; release(): void }
+  sendMessage(face: SessionFace, text: string, mode: SubmitMode): Promise<{ ok: boolean } | undefined>
+}): Promise<{ ok: boolean; targetRunning: boolean; rolled: boolean }> {
+  const readLiveRunning = (face: SessionFace): boolean => {
+    try {
+      return face.getSnapshot?.().running === true
+    } catch {
+      return false
+    }
+  }
+  if (!input.wasRunning) {
+    const { rolled, sessionId: rolledId } = await input.onBotSubmit()
+    if (rolled && rolledId) {
+      const ref = input.retainSession(rolledId)
+      try {
+        const { session: face } = await ref.ready
+        const targetRunning = readLiveRunning(face)
+        const mode = resolveSubmitMode(input.busyEnter, targetRunning, input.gesture, false) ?? 'queue'
+        const result = await input.sendMessage(face, input.value, mode)
+        return { ok: Boolean(result?.ok), targetRunning, rolled: true }
+      } finally {
+        ref.release()
+      }
+    }
+  }
+  const targetRunning = readLiveRunning(input.session)
+  const mode = resolveSubmitMode(input.busyEnter, targetRunning, input.gesture, false) ?? 'queue'
+  const result = await input.sendMessage(input.session, input.value, mode)
+  return { ok: Boolean(result?.ok), targetRunning, rolled: false }
+}
+
 
 export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed, onOpenImportedSession }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void; onOpenImportedSession?(sessionId: SessionId): void | boolean | Promise<void | boolean> }) {
   const locale = useLocale()
@@ -235,9 +288,10 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const [note, setNote] = useState('')
   const [outgoing, setOutgoing] = useState<ChatOutgoing | null>(null)
   const [modelRevision, setModelRevision] = useState(0)
-  /* ModelPicker 自报状态：空/不可用时由空态或 composer 提示条主导，
+  /* ModelPicker 自报状态与诊断：空/不可用时由空态或 composer 提示条主导，
      工具栏的内联设置行让位（inlineSetup=false）。 */
   const [modelState, setModelState] = useState<ModelPickerState>('loading')
+  const [modelDiagnostics, setModelDiagnostics] = useState<ModelPickerDiagnostics>({ state: 'loading', failures: [] })
   const modelBlocked = modelState === 'empty' || modelState === 'unavailable'
   const retryModels = () => setModelRevision((value) => value + 1)
   const chatRef = useRef<HTMLElement | null>(null)
@@ -413,6 +467,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     running: snapshot.running,
     pendingCount: pendingItems.length,
     botSettings,
+    hidden,
   })
   const lastUserAt = transcript.nodes.reduce((max, node) => (node.kind === 'user' || node.kind === 'steering') && (node as { time?: number }).time ? Math.max(max, (node as { time?: number }).time ?? 0) : max, 0)
   const initTurnActive = snapshot.running
@@ -478,8 +533,16 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     onRewriteConsumed?.(rewriteRequest.id)
   }, [rewriteRequest, workspaceId, session.sessionId, onRewriteConsumed, hidden, connected, nativeInputReady, voiceActive, bot.rolling, draft, snapshot.running, snapshot.removed, outgoing?.state])
   useEffect(() => { if (bot.rollingFailed) setNote(t('chat.botRolloverFailed')) }, [bot.rollingFailed])
+  useEffect(() => {
+    setOutgoing(null)
+  }, [session.sessionId])
   const outgoingIsCanonical = Boolean(outgoing && rows.slice(outgoing.afterRows)
     .some((row) => row.role === 'user' && row.text.trim() === outgoing.text))
+  const outgoingIsQueued = isOutgoingRepresentedInQueue(outgoing, {
+    durableQueued,
+    durableSteering,
+    queuedSubmissions,
+  })
   const composerCanSubmit = canSubmitComposer({
     draft,
     connected: Boolean(connected),
@@ -496,34 +559,30 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     nativeInputReady,
   })
   useEffect(() => {
-    if (outgoingIsCanonical) setOutgoing(null)
-  }, [outgoingIsCanonical])
+    if (outgoingIsCanonical || outgoingIsQueued) setOutgoing(null)
+  }, [outgoingIsCanonical, outgoingIsQueued])
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const gesture = pendingSubmitGestureRef.current
     pendingSubmitGestureRef.current = 'enter'
     if (!composerCanSubmit || voiceActive || !nativeInputReady) return
     const wasRunning = snapshot.running
-    const mode = resolveSubmitMode(busyEnter, wasRunning, gesture, false) ?? 'queue'
     const value = draft.trim()
     bottomPinnedRef.current = true
     setOutgoing({ text: value, state: 'sending', afterRows: rows.length })
     setDraft('')
     setNote('')
     bot.markActivity()
-    void (async () => {
-      const { rolled, sessionId: rolledId } = await bot.onSubmit()
-      if (rolled && rolledId) {
-        const ref = ctx.sessions.retain(rolledId, { source: 'workspaceOperation' })
-        try {
-          const { session: face } = await ref.ready
-          return await send(face, value, 'queue')
-        } finally {
-          ref.release()
-        }
-      }
-      return await send(session, value, mode)
-    })().then((result) => {
+    void submitConversationMessage({
+      session,
+      value,
+      wasRunning,
+      busyEnter,
+      gesture,
+      onBotSubmit: () => bot.onSubmit(),
+      retainSession: (id) => ctx.sessions.retain(id, { source: 'workspaceOperation' }),
+      sendMessage: (face, text, mode) => send(face, text, mode),
+    }).then((result) => {
       if (!result || !result.ok) {
         setOutgoing((current) => current?.text === value ? { ...current, state: 'failed' } : current)
         /* 失败时把草稿还给输入框,避免瞬时故障丢掉整段文字。 */
@@ -531,8 +590,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         setNote(t('chat.sendFailedRetry'))
         return
       }
-      /* 忙碌期间的排队/插话由宿主 inbox 投影接管，避免把排队项渲染成第二条正在回复的气泡。 */
-      if (wasRunning) {
+      /* 忙碌期间的排队/插话由宿主 inbox 投影接管，换段发送的目标会话已切换：
+         立即解除本地 outgoing 锁，避免阻塞输入或出现重复气泡。 */
+      if (result.targetRunning || result.rolled) {
         setOutgoing((current) => current?.text === value ? null : current)
         return
       }
@@ -728,7 +788,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         messageCardContext={messageCardContext} handleApplied={handleApplied} isNewMessage={isNewMessage}
         partial={partial} hasPartial={Boolean(transcript.partial)} visibleCalls={visibleCalls}
         queuedSubmissions={queuedSubmissions} durableQueued={durableQueued} durableSteering={durableSteering} pendingItems={pendingItems} outgoing={outgoing}
-        outgoingIsCanonical={outgoingIsCanonical} hasTurnError={hasTurnError}
+        outgoingIsCanonical={outgoingIsCanonical || outgoingIsQueued} hasTurnError={hasTurnError}
         turnSeqByRowId={turnSeqByRowId}
         workspaceId={workspaceId}
         workspaceTitle={workspace?.title}
@@ -738,6 +798,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
           ? (modelBlocked
             ? <PartnerSetupState
               unavailable={modelState === 'unavailable'}
+              detail={modelState === 'unavailable' ? modelDiagnostics.error : undefined}
               onConfigure={onConfigure}
               onRetry={retryModels} />
             : (bot.state?.projectEmpty
@@ -818,10 +879,15 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         {!showEmptyHistory && modelBlocked ? <Notice
           tone="warning"
           className="composer-note"
-          title={modelState === 'unavailable' ? t('chat.apiUnavailable') : t('chat.noModels')}
+          title={modelState === 'unavailable' ? (modelDiagnostics.error || t('chat.apiUnavailable')) : t('chat.noModels')}
           action={<Flex gap="2" wrap="nowrap">
-            <UiButton variant="secondary" size="sm" type="button" onClick={onConfigure}>{t('chat.setApi')}</UiButton>
-            <UiButton variant="secondary" size="sm" type="button" onClick={retryModels}>{t('common.retry')}</UiButton>
+            {modelState === 'unavailable' ? <>
+              <UiButton variant="secondary" size="sm" type="button" onClick={retryModels}>{t('common.retry')}</UiButton>
+              <UiButton variant="secondary" size="sm" type="button" onClick={onConfigure}>{t('chat.setApi')}</UiButton>
+            </> : <>
+              <UiButton variant="secondary" size="sm" type="button" onClick={onConfigure}>{t('chat.setApi')}</UiButton>
+              <UiButton variant="secondary" size="sm" type="button" onClick={retryModels}>{t('common.retry')}</UiButton>
+            </>}
           </Flex>} /> : null}
         <Flex className="composer-toolbar" align="center" justify="between" gap="2" wrap="nowrap" minWidth="0">
           <Box className="composer-model" flexGrow="1" minWidth="0">
@@ -833,6 +899,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
               inlineSetup={false}
               disabled={snapshot.running || bot.rolling}
               onStateChange={setModelState}
+              onDiagnosticsChange={setModelDiagnostics}
               onSelectModel={async (provider, model, reasoningEffort) => {
                 const read = await readModels(ctx.remote, session)
                 const current = read.ok ? read.value.current : undefined

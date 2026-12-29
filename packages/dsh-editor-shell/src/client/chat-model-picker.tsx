@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Button, Flex, Notice, Text } from '../ui/index.ts'
 import { readModels, selectModel } from '../adapter.ts'
-import type { SessionFace, SessionModels } from '../dsh-compat.ts'
+import type { ModelCatalogFailure, SessionFace, SessionModels } from '../dsh-compat.ts'
 import { Select } from './select.tsx'
 import { ActivityText } from './ui/index.ts'
 import { t } from '../i18n/index.ts'
@@ -10,8 +10,17 @@ import { formatCatalogFailures, ModelsStore, subscribeModelCatalogInvalidations 
 import { currentModelNeedsKey, effortDisplay } from '../model/chat-model-picker.ts'
 import { sharedEffortPreference, type EffortPreference, type EffortSelectResult } from '../model/effort-preference.ts'
 
-/* 'unavailable' = 目录请求失败（有 note）；'empty' = 请求成功但没有任何可用模型组。 */
+/* 'unavailable' = 目录请求失败（有 note）或全部 provider 均报错（failures 非空且无可用模型）；
+   'empty' = 请求成功、无任何 provider 报错且没有任何可用模型组。 */
 export type ModelPickerState = 'loading' | 'ready' | 'empty' | 'unavailable'
+
+export type ModelPickerDiagnostics = {
+  state: ModelPickerState
+  error?: string
+  failures: readonly ModelCatalogFailure[]
+}
+
+const EMPTY_FAILURES: readonly ModelCatalogFailure[] = []
 
 const ROUTE_DELIMITER = '\u001f'
 
@@ -32,11 +41,12 @@ function catalogErrorNote(message: string | undefined): string {
   return trimmed ? t('models.catalogLoadFailed', { message: trimmed }) : t('chat.apiUnavailable')
 }
 
-export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSetup = true, onSelectModel, disabled, effortPreference = sharedEffortPreference }: {
+export function ModelPicker({ ctx, session, onConfigure, onStateChange, onDiagnosticsChange, inlineSetup = true, onSelectModel, disabled, effortPreference = sharedEffortPreference }: {
   ctx: ShellContext
   session: SessionFace
   onConfigure(): void
   onStateChange?(state: ModelPickerState): void
+  onDiagnosticsChange?(diagnostics: ModelPickerDiagnostics): void
   /* false 时空/不可用交给调用方的主状态呈现（搭档空态、composer 提示），
      工具栏里的内联设置行不再渲染。 */
   inlineSetup?: boolean
@@ -112,9 +122,11 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
     setBusy(true); setNote('')
     try {
       const effort = nextEffort === '' ? undefined : nextEffort
+      const route = { provider, model }
+      const seq = effortPreference.begin(route)
       const result = await submitSelection(provider, model, effort)
       if (result?.ok !== true) { setNote(t('chat.modelSwitchFailed')); return }
-      effortPreference.remember({ provider, model }, effort)
+      effortPreference.commit(route, seq, effort)
       await refresh()
     } catch {
       setNote(t('chat.modelSwitchFailed'))
@@ -123,15 +135,22 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
     }
   }
 
-  const failures = models?.failures ?? []
+  const failures = models?.failures ?? EMPTY_FAILURES
+  const failureSummary = failures.length > 0
+    ? t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) })
+    : ''
+  const diagnosticError = note || failureSummary || undefined
   const state: ModelPickerState = models && models.groups.length > 0
     ? 'ready'
-    : note ? 'unavailable' : models ? 'empty' : 'loading'
+    : diagnosticError ? 'unavailable' : models ? 'empty' : 'loading'
   useEffect(() => { onStateChange?.(state) }, [state, onStateChange])
+  useEffect(() => {
+    onDiagnosticsChange?.({ state, error: diagnosticError, failures })
+  }, [state, diagnosticError, failures, onDiagnosticsChange])
   if (!inlineSetup && (state === 'empty' || state === 'unavailable')) return null
   if (!models || models.groups.length === 0) {
     const emptyText = note
-      || (failures.length > 0 ? t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) }) : '')
+      || failureSummary
       || (models ? t('chat.noModels') : '')
     return (
       <Flex className="model-picker" align="center" gap="2" wrap="wrap" minWidth="0">
@@ -167,12 +186,13 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
     { value: '', label: t('chat.effortDefault') },
     ...efforts.map((effort) => ({ value: effort.id, label: effortDisplay(effort.id, effort.name) })),
   ]
+  if (explicitEffort && !effortOptions.some((option) => option.value === explicitEffort)) {
+    effortOptions.push({ value: explicitEffort, label: effortDisplay(explicitEffort) || explicitEffort })
+  }
   const selectedEffort = efforts.find((effort) => effort.id === displayEffortId)
   const effortName = effortDisplay(displayEffortId, selectedEffort?.name) || t('chat.effortDefault')
   const effortLabel = t('chat.effortTrigger', { name: effortName })
-  const effortSelectValue = explicitEffort !== undefined && effortOptions.some((option) => option.value === explicitEffort)
-    ? explicitEffort
-    : ''
+  const effortSelectValue = explicitEffort || ''
   return (
     <Flex direction="column" gap="2" minWidth="0">
     <Flex className="model-picker" align="center" gap="1" wrap="nowrap" minWidth="0">
@@ -189,7 +209,7 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
           const parsed = parseRouteKey(next)
           if (parsed) void chooseModel(parsed[0], parsed[1])
         }} />
-      {efforts.length > 0 ? <Flex className="model-effort" flexShrink="0">
+      {efforts.length > 0 || Boolean(explicitEffort) ? <Flex className="model-effort" flexShrink="0">
         <Select
           value={effortSelectValue}
           placeholder={t('chat.effortDefault')}

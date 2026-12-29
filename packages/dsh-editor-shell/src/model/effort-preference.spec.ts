@@ -56,4 +56,39 @@ describe('EffortPreference', () => {
     await pref.submit({ provider: 'p', model: 'm' }, { efforts: ['low', 'high'] }, select)
     expect(select).toHaveBeenCalledWith({ provider: 'p', model: 'm' })
   })
+
+  it('rejects stale commits from older sequence tokens on the same route while isolating other routes (#12)', async () => {
+    const pref = new EffortPreference()
+    const route = { provider: 'openai', model: 'gpt-5' }
+    const otherRoute = { provider: 'deepseek', model: 'deepseek-chat' }
+
+    const seq1 = pref.begin(route)
+    const seq2 = pref.begin(route)
+    const otherSeq = pref.begin(otherRoute)
+
+    /* Newer request commits first. */
+    expect(pref.commit(route, seq2, 'low')).toBe(true)
+    expect(pref.effortFor(route)).toBe('low')
+
+    /* Late-resolving older request cannot overwrite the newer confirmed preference. */
+    expect(pref.commit(route, seq1, 'high')).toBe(false)
+    expect(pref.effortFor(route)).toBe('low')
+
+    /* Another route's token is completely independent. */
+    expect(pref.commit(otherRoute, otherSeq, 'high')).toBe(true)
+    expect(pref.effortFor(otherRoute)).toBe('high')
+
+    /* Out-of-order async submit() calls also drop the stale completion. */
+    let resolveSlow!: (result: { ok: boolean }) => void
+    const slowSelect = () => new Promise<{ ok: boolean }>((resolve) => { resolveSlow = resolve })
+    const slowPromise = pref.submit({ ...route, reasoningEffort: 'high' }, { efforts: ['low', 'high'] }, slowSelect)
+
+    const fastSeq = pref.begin(route)
+    expect(pref.commit(route, fastSeq, undefined)).toBe(true)
+    expect(pref.effortFor(route)).toBeUndefined()
+
+    resolveSlow({ ok: true })
+    await slowPromise
+    expect(pref.effortFor(route)).toBeUndefined()
+  })
 })

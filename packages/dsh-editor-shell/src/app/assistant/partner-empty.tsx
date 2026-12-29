@@ -24,14 +24,18 @@ export function PartnerEmptyState(props: { title: string; kind?: PartnerSuggesti
   )
 }
 
-/* 没有可用模型时，空对话的主消息换成接入引导：先设置接口或重试目录。 */
-export function PartnerSetupState(props: { unavailable?: boolean; onConfigure(): void; onRetry(): void }) {
+/* 没有可用模型时，空对话的主消息换成接入引导：先设置接口或重试目录；
+   全部 provider 报错或目录加载失败时，直接展示真实错误与重试入口。 */
+export function PartnerSetupState(props: { unavailable?: boolean; detail?: string; onConfigure(): void; onRetry(): void }) {
   return (
     <div className="dsh-partner__setup" data-testid="dsh-partner-setup">
       <EmptyState
-        title={t('chat.setupTitle')}
-        body={props.unavailable ? t('chat.apiUnavailable') : t('chat.setupBody')}
-        actions={<>
+        title={props.unavailable ? t('chat.apiUnavailable') : t('chat.setupTitle')}
+        body={props.detail || (props.unavailable ? t('chat.apiUnavailable') : t('chat.setupBody'))}
+        actions={props.unavailable ? <>
+          <Button variant="primary" onClick={props.onRetry}>{t('common.retry')}</Button>
+          <Button variant="secondary" onClick={props.onConfigure}>{t('chat.setApi')}</Button>
+        </> : <>
           <Button variant="primary" onClick={props.onConfigure}>{t('chat.setApi')}</Button>
           <Button variant="secondary" onClick={props.onRetry}>{t('common.retry')}</Button>
         </>} />

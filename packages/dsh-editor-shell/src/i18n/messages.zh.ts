@@ -402,6 +402,8 @@ export const zh = {
   'chat.queuePending': '排队中',
   'chat.queueEdit': '编辑',
   'chat.queueEditSave': '保存',
+  'chat.queueEditSecretWarning': '这条排队消息包含已脱敏的密钥或凭据，编辑时会以明文显示。',
+  'chat.queueEditSecretConfirm': '显示明文并编辑',
   'chat.queueRemove': '移除',
   'chat.queueSteerNow': '插队发送',
   'chat.queueResume': '继续发送',

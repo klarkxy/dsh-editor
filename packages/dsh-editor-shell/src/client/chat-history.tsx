@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
-import { Box, Button, Flex, Input, isImeEvent, Notice, ScrollArea, Text } from '../ui/index.ts'
+import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { Box, Button, Flex, isImeEvent, Notice, ScrollArea, Text, TextArea } from '../ui/index.ts'
 import { loadOlder, resumeQueue, turnFailureCopy, updateQueue, WRITING_PROPOSE_TOOL_NAME, type PendingInteraction, type partialView } from '../adapter.ts'
 import { WRITING_CHANGE_TOOL_NAME } from 'dsh-editor-workbench/contracts'
 import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle, WorkspaceId } from '../dsh-compat.ts'
@@ -17,6 +17,7 @@ import {
   PendingCard, ProjectContextReceiptView, UserBubbleText,
 } from './chat-cards.tsx'
 import { ChatSecretText } from './chat-secret-text.tsx'
+import { scanSecretSegments } from '../model/secret-mask.ts'
 import { clusterChatRows, processDetailRows } from '../model/chat-cards.ts'
 import { canImportDeepseekChat } from '../model/chat-import.ts'
 import { ChatImportControl } from './chat-import-dialog.tsx'
@@ -62,6 +63,10 @@ type ChatHistoryProps = {
   stitched?: ReactNode
 }
 
+function hasDetectedSecret(text: string): boolean {
+  return scanSecretSegments(text).some((segment) => segment.kind === 'secret')
+}
+
 export function ChatQueueSection({
   ctx,
   sessionId,
@@ -78,44 +83,64 @@ export function ChatQueueSection({
   isNewMessage(id: string): boolean
 }) {
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
+  const [confirmRevealId, setConfirmRevealId] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [resuming, setResuming] = useState(false)
   const [queueError, setQueueError] = useState('')
+  const requestGenRef = useRef(0)
   const sessionRemote = ctx.remote?.session
   const canUpdateQueue = typeof sessionRemote?.updateQueue === 'function'
   const canResumeQueue = typeof sessionRemote?.resumeQueue === 'function'
 
   useEffect(() => {
+    requestGenRef.current += 1
     setEditing(null)
+    setConfirmRevealId(null)
     setBusyId(null)
     setResuming(false)
     setQueueError('')
   }, [sessionId])
 
   useEffect(() => {
-    if (!editing || busyId === editing.id) return
-    if (!durableQueued.some((item) => item.id === editing.id)) setEditing(null)
-  }, [durableQueued, editing, busyId])
+    if (editing && busyId !== editing.id && !durableQueued.some((item) => item.id === editing.id)) {
+      setEditing(null)
+    }
+    if (confirmRevealId && !durableQueued.some((item) => item.id === confirmRevealId)) {
+      setConfirmRevealId(null)
+    }
+  }, [durableQueued, editing, confirmRevealId, busyId])
 
-  useEffect(() => {
-    if (durableQueued.length === 0 && durableSteering.length === 0) setQueueError('')
-  }, [durableQueued.length, durableSteering.length])
+  const startEdit = (item: DurableQueueItem) => {
+    if (hasDetectedSecret(item.text)) {
+      setEditing(null)
+      setConfirmRevealId(item.id)
+      return
+    }
+    setConfirmRevealId(null)
+    setEditing({ id: item.id, text: item.text })
+  }
 
   const runUpdate = async (itemId: string, action: QueueAction, onSucceeded?: () => void) => {
     if (!sessionRemote || busyId !== null) return
+    const ticket = requestGenRef.current
     setBusyId(itemId)
+    setConfirmRevealId((current) => current === itemId ? null : current)
     setQueueError('')
     try {
       const result = await updateQueue(sessionRemote, sessionId, itemId, action)
+      if (ticket !== requestGenRef.current) return
       if (!result.ok) {
         setQueueError(t('chat.queueActionFailed'))
         return
       }
       onSucceeded?.()
     } catch {
+      if (ticket !== requestGenRef.current) return
       setQueueError(t('chat.queueActionFailed'))
     } finally {
-      setBusyId((current) => current === itemId ? null : current)
+      if (ticket === requestGenRef.current) {
+        setBusyId((current) => current === itemId ? null : current)
+      }
     }
   }
 
@@ -132,22 +157,28 @@ export function ChatQueueSection({
 
   const handleResume = async () => {
     if (!sessionRemote || resuming || busyId !== null) return
+    const ticket = requestGenRef.current
     setResuming(true)
     setQueueError('')
     try {
       const result = await resumeQueue(sessionRemote, sessionId)
+      if (ticket !== requestGenRef.current) return
       if (!result.ok) setQueueError(t('chat.queueActionFailed'))
     } catch {
+      if (ticket !== requestGenRef.current) return
       setQueueError(t('chat.queueActionFailed'))
     } finally {
-      setResuming(false)
+      if (ticket === requestGenRef.current) setResuming(false)
     }
   }
+
+  if (durableQueued.length === 0 && durableSteering.length === 0 && !queueError) return null
 
   return (
     <Fragment>
       {durableQueued.map((item) => {
         const isEditing = editing?.id === item.id
+        const isConfirmingReveal = confirmRevealId === item.id
         return (
           <ChatEntry
             className="chat-row notice"
@@ -155,20 +186,26 @@ export function ChatQueueSection({
             enter={isNewMessage(`inbox-queue:${item.id}`)}>
             {isEditing ? (
               <Flex direction="column" gap="2">
-                <Input
-                  size="sm"
+                <TextArea
+                  minRows={2}
+                  maxRows={6}
                   value={editing.text}
                   disabled={busyId !== null}
                   aria-label={t('chat.queueEdit')}
                   data-testid="dsh-chat-queue-input"
                   onChange={(value) => setEditing((current) => current ? { ...current, text: value } : null)}
-                  onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+                  onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
                     if (event.key === 'Escape') {
                       event.preventDefault()
                       setEditing(null)
                       return
                     }
-                    if (event.key === 'Enter' && !isImeEvent({ isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })) {
+                    if (
+                      event.key === 'Enter'
+                      && !event.shiftKey
+                      && !event.repeat
+                      && !isImeEvent({ isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })
+                    ) {
                       event.preventDefault()
                       void saveEdit()
                     }
@@ -199,6 +236,36 @@ export function ChatQueueSection({
                 <Text size="2" as="p">
                   <ChatSecretText text={item.text} />
                 </Text>
+                {isConfirmingReveal ? (
+                  <Notice
+                    tone="warning"
+                    mt="2"
+                    data-testid="dsh-chat-queue-secret-confirm"
+                    title={t('chat.queueEditSecretWarning')}
+                    action={<Flex align="center" gap="1" wrap="wrap">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        data-testid="dsh-chat-queue-secret-reveal"
+                        disabled={busyId !== null}
+                        onClick={() => {
+                          setConfirmRevealId(null)
+                          setEditing({ id: item.id, text: item.text })
+                        }}>
+                        {t('chat.queueEditSecretConfirm')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="dsh-chat-queue-secret-cancel"
+                        disabled={busyId !== null}
+                        onClick={() => setConfirmRevealId(null)}>
+                        {t('common.cancel')}
+                      </Button>
+                    </Flex>} />
+                ) : null}
                 <Flex align="center" justify="between" gap="2" wrap="wrap" mt="1">
                   <Text size="1" color="gray">
                     {t('chat.queuePending')}
@@ -211,7 +278,7 @@ export function ChatQueueSection({
                         size="sm"
                         data-testid="dsh-chat-queue-edit"
                         disabled={busyId !== null || !item.editable}
-                        onClick={() => setEditing({ id: item.id, text: item.text })}>
+                        onClick={() => startEdit(item)}>
                         {t('chat.queueEdit')}
                       </Button>
                       <Button
@@ -266,7 +333,13 @@ export function ChatQueueSection({
           </Text>
         </ChatEntry>
       ))}
-      {queueError ? <Notice tone="danger" title={queueError} /> : null}
+      {queueError ? (
+        <Notice
+          tone="danger"
+          title={queueError}
+          onDismiss={() => setQueueError('')}
+          dismissLabel={t('common.close')} />
+      ) : null}
     </Fragment>
   )
 }
@@ -402,15 +475,13 @@ export function ChatHistory({
             </Text>
           </ChatEntry>
             : null}
-          {(durableQueued?.length || durableSteering?.length) ? (
-            <ChatQueueSection
-              ctx={ctx}
-              sessionId={session.sessionId}
-              running={snapshot.running}
-              durableQueued={durableQueued ?? []}
-              durableSteering={durableSteering ?? []}
-              isNewMessage={isNewMessage} />
-          ) : null}
+          <ChatQueueSection
+            ctx={ctx}
+            sessionId={session.sessionId}
+            running={snapshot.running}
+            durableQueued={durableQueued ?? []}
+            durableSteering={durableSteering ?? []}
+            isNewMessage={isNewMessage} />
           {queuedSubmissions.map((item) => <ChatEntry
             className="chat-row notice"
             key={`queue:${item.requestId}`}
