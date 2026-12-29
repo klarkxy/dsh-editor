@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -89,10 +90,46 @@ async function isSafePackageDest(dest, treeRoot) {
   return info.isDirectory()
 }
 
-async function writeFileIfChanged(destPath, nextContent) {
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
+
+function entryKey(name) {
+  return CASE_INSENSITIVE_FS ? name.toLowerCase() : name
+}
+
+async function lstatOrNull(targetPath) {
+  try {
+    return await lstat(targetPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function renameReplace(tempPath, destPath) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(tempPath, destPath)
+      return true
+    } catch (error) {
+      if (error?.code === 'EXDEV') return false
+      const retryable = process.platform === 'win32'
+        && (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'EBUSY')
+        && attempt < 4
+      if (!retryable) {
+        if (process.platform === 'win32' && (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'EBUSY')) {
+          return false
+        }
+        throw error
+      }
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 25 * (attempt + 1)))
+    }
+  }
+}
+
+async function writeFileIfChanged(destPath, nextContent, stagingRoot) {
   const next = Buffer.isBuffer(nextContent) ? nextContent : Buffer.from(nextContent)
-  if (existsSync(destPath)) {
-    const info = await lstat(destPath)
+  const info = await lstatOrNull(destPath)
+  if (info) {
     if (info.isSymbolicLink() || info.isDirectory()) {
       await rm(destPath, COPY_RM)
     } else {
@@ -105,6 +142,17 @@ async function writeFileIfChanged(destPath, nextContent) {
     }
   }
   await mkdir(dirname(destPath), { recursive: true })
+  if (stagingRoot) {
+    await mkdir(stagingRoot, { recursive: true })
+    const tempPath = join(stagingRoot, `file-${process.pid}-${randomUUID()}`)
+    try {
+      await writeFile(tempPath, next)
+      const replaced = await renameReplace(tempPath, destPath)
+      if (replaced) return
+    } finally {
+      await rm(tempPath, { force: true }).catch(() => {})
+    }
+  }
   await writeFile(destPath, next)
 }
 
@@ -113,48 +161,56 @@ async function writeFileIfChanged(destPath, nextContent) {
  * files first, so concurrent readers (e.g., Electron staging desktop-profile-template)
  * never see a missing directory or ENOENT on unchanged/rebuilt files.
  */
-async function syncDirectoryInPlace(sourceDir, destDir, filter) {
-  if (existsSync(destDir)) {
-    const info = await lstat(destDir)
-    if (info.isSymbolicLink() || !info.isDirectory()) {
-      await rm(destDir, COPY_RM)
-    }
+async function syncDirectoryInPlace(sourceDir, destDir, filter, stagingRoot) {
+  const info = await lstatOrNull(destDir)
+  if (info && (info.isSymbolicLink() || !info.isDirectory())) {
+    await rm(destDir, COPY_RM)
   }
   await mkdir(destDir, { recursive: true })
-  const desired = new Set()
+  const existingByKey = new Map()
+  for (const entry of await readdir(destDir, { withFileTypes: true })) {
+    existingByKey.set(entryKey(entry.name), entry.name)
+  }
+  const desiredKeys = new Set()
   for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
     const from = join(sourceDir, entry.name)
     if (filter && !filter(from)) continue
-    desired.add(entry.name)
+    const key = entryKey(entry.name)
+    desiredKeys.add(key)
     const to = join(destDir, entry.name)
+    const existingName = existingByKey.get(key)
+    if (existingName && existingName !== entry.name) {
+      await rename(join(destDir, existingName), to)
+      existingByKey.set(key, entry.name)
+    }
     const srcStat = await stat(from)
     if (srcStat.isDirectory()) {
-      await syncDirectoryInPlace(from, to, filter)
+      await syncDirectoryInPlace(from, to, filter, stagingRoot)
     } else {
-      await writeFileIfChanged(to, await readFile(from))
+      await writeFileIfChanged(to, await readFile(from), stagingRoot)
     }
   }
   for (const entry of await readdir(destDir, { withFileTypes: true })) {
-    if (!desired.has(entry.name)) {
+    if (!desiredKeys.has(entryKey(entry.name))) {
       await rm(join(destDir, entry.name), COPY_RM)
     }
   }
 }
 
-async function copyShipped(source, dest) {
+async function copyShipped(source, dest, stagingRoot) {
   const lib = join(source, 'lib')
   if (!existsSync(lib)) throw new Error(`Missing artifact: ${lib}`)
   await mkdir(dest, { recursive: true })
-  await syncDirectoryInPlace(lib, join(dest, 'lib'), packageCopyFilter(lib, { omitMaps: true }))
+  await syncDirectoryInPlace(lib, join(dest, 'lib'), packageCopyFilter(lib, { omitMaps: true }), stagingRoot)
   for (const extra of ['cordis.patch.yml', 'resources']) {
     const from = join(source, extra)
     if (!existsSync(from)) continue
     const to = join(dest, extra)
     const info = await stat(from)
     if (info.isDirectory()) {
-      await syncDirectoryInPlace(from, to, packageCopyFilter(from, { omitMaps: true }))
+      await syncDirectoryInPlace(from, to, packageCopyFilter(from, { omitMaps: true }), stagingRoot)
     } else {
-      await writeFileIfChanged(to, await readFile(from))
+      await writeFileIfChanged(to, await readFile(from), stagingRoot)
     }
   }
 }
@@ -201,19 +257,19 @@ async function artifactMaps(treeRoot, composition, runtimeRoot) {
   return { artifacts, runtimes, bundledRoot }
 }
 
-async function writeProjected(name, source, dest, artifacts, runtimes) {
+async function writeProjected(name, source, dest, artifacts, runtimes, stagingRoot) {
   const projected = await projectNativePackageManifest({ source, destination: dest, artifacts, runtimes })
   const faceted = applyDistributionManifestFacets(name, projected)
-  await writeFileIfChanged(join(dest, 'package.json'), `${JSON.stringify(faceted, null, 2)}\n`)
+  await writeFileIfChanged(join(dest, 'package.json'), `${JSON.stringify(faceted, null, 2)}\n`, stagingRoot)
 }
 
-async function syncPackageTree(name, source, treeRoot, runtimeRoot, composition, { createModules, honorNativeSpec }) {
+async function syncPackageTree(name, source, treeRoot, runtimeRoot, composition, { createModules, honorNativeSpec, stagingRoot }) {
   const { artifacts, runtimes, bundledRoot } = await artifactMaps(treeRoot, composition, runtimeRoot)
   const bundledDest = packagePath(bundledRoot, name)
   if (await isSafePackageDest(bundledDest, bundledRoot)) {
     await mkdir(dirname(bundledDest), { recursive: true })
-    await copyShipped(source, bundledDest)
-    await writeProjected(name, source, bundledDest, artifacts, runtimes)
+    await copyShipped(source, bundledDest, stagingRoot)
+    await writeProjected(name, source, bundledDest, artifacts, runtimes, stagingRoot)
   }
   const modulesRoot = resolve(treeRoot, 'node_modules')
   const modulesDest = packagePath(modulesRoot, name)
@@ -224,8 +280,8 @@ async function syncPackageTree(name, source, treeRoot, runtimeRoot, composition,
   if (!(await isSafePackageDest(modulesDest, modulesRoot))) return
   if (existsSync(modulesDest) && (await lstat(modulesDest)).isSymbolicLink()) return
   await mkdir(dirname(modulesDest), { recursive: true })
-  await copyShipped(source, modulesDest)
-  await writeProjected(name, source, modulesDest, artifacts, runtimes)
+  await copyShipped(source, modulesDest, stagingRoot)
+  await writeProjected(name, source, modulesDest, artifacts, runtimes, stagingRoot)
 }
 
 /**
@@ -253,11 +309,12 @@ export async function syncDesktopDevPackage(name, options = {}) {
   const templateRoot = resolve(options.templateRoot ?? join(root, '.dev', 'desktop-profile-template'))
   if (!existsSync(templateRoot)) throw new Error(`desktop profile template is missing: ${templateRoot}`)
   const profileRoot = resolve(options.profileRoot ?? join(root, '.dev', 'desktop-home', 'profiles', 'dsh-editor'))
+  const stagingRoot = join(root, '.dev', 'desktop-sync-tmp')
   await withPackageSyncLock(root, name, async () => {
     if (wrap) await runWrapClient(name, source)
-    await syncPackageTree(name, source, templateRoot, runtimeRoot, composition, { createModules: true, honorNativeSpec: false })
+    await syncPackageTree(name, source, templateRoot, runtimeRoot, composition, { createModules: true, honorNativeSpec: false, stagingRoot })
     if (existsSync(profileRoot) && await isOwnedProfile(profileRoot)) {
-      await syncPackageTree(name, source, profileRoot, runtimeRoot, composition, { createModules: false, honorNativeSpec: true })
+      await syncPackageTree(name, source, profileRoot, runtimeRoot, composition, { createModules: false, honorNativeSpec: true, stagingRoot })
     }
   })
   console.log(`desktop-dev-sync: ${name}`)

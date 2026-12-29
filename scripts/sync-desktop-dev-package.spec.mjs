@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -584,7 +584,9 @@ describe('desktop-dev package sync', () => {
     })
     await mkdir(runtime, { recursive: true })
     const templateDts = join(template, 'node_modules/app-pkg/lib/index.d.ts')
+    const templateJs = join(template, 'node_modules/app-pkg/lib/index.js')
     const copyDest = join(root, 'copied-index.d.ts')
+    const copyJsDest = join(root, 'copied-index.js')
     const options = {
       root, source, composition: { packages: ['app-pkg'], libraries: [] }, wrapClient: false,
       templateRoot: template, profileRoot: owned, runtimeRoot: runtime,
@@ -592,9 +594,12 @@ describe('desktop-dev package sync', () => {
     const originalLog = console.log
     console.log = () => {}
     let keepReading = true
+    const observedJs = []
     const reader = (async () => {
       while (keepReading) {
         await copyFile(templateDts, copyDest)
+        await copyFile(templateJs, copyJsDest)
+        observedJs.push(await readFile(copyJsDest, 'utf8'))
       }
     })()
     try {
@@ -611,5 +616,69 @@ describe('desktop-dev package sync', () => {
     expect(existsSync(join(template, 'bundled-packages/node_modules/app-pkg/lib/stale.js'))).toBe(false)
     expect(await readFile(copyDest, 'utf8')).toBe('export default value: string;\n')
     expect(await readFile(join(template, 'node_modules/app-pkg/lib/index.js'), 'utf8')).toBe('export default "v7"\n')
+    expect(observedJs.length).toBeGreaterThan(0)
+    for (const content of observedJs) {
+      expect(content).toMatch(/^export default "v\d+"\n$/)
+    }
+  }, 20_000)
+
+  it('preserves case-only renamed artifacts on Windows and replaces dangling symlinks safely', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'desktop-dev-sync-edge-'))
+    homes.push(root)
+    const source = join(root, 'source', 'app-pkg')
+    const template = join(root, 'template')
+    const owned = join(root, 'owned-profile')
+    const runtime = join(root, 'runtime')
+    const outsideDir = join(root, 'outside')
+    const danglingTarget = join(outsideDir, 'deleted.js')
+    const danglingDirTarget = join(outsideDir, 'deleted-dir')
+    const pkgJson = JSON.stringify({ name: 'app-pkg', version: '1.0.0', type: 'module', main: './lib/index.js' })
+    await writeTree(source, {
+      'package.json': pkgJson,
+      'lib/index.js': 'export default "fresh"\n',
+      'lib/sub/chunk.js': 'export const ok = true\n',
+      'resources/sources.md': 'updated\n',
+    })
+    const baseline = { 'app-pkg': 'link:./bundled-packages/node_modules/app-pkg' }
+    await writeTree(template, {
+      'package.json': JSON.stringify({ dependencies: baseline }),
+      'bundled-packages/node_modules/app-pkg/package.json': pkgJson,
+      'bundled-packages/node_modules/app-pkg/lib/index.js': 'export default "old"\n',
+      'bundled-packages/node_modules/app-pkg/resources/SOURCES.md': 'old\n',
+      'node_modules/app-pkg/package.json': pkgJson,
+      'node_modules/app-pkg/resources/SOURCES.md': 'old\n',
+    })
+    await mkdir(outsideDir, { recursive: true })
+    await mkdir(join(template, 'node_modules/app-pkg/lib'), { recursive: true })
+    await mkdir(runtime, { recursive: true })
+    await symlink(danglingDirTarget, join(template, 'node_modules/app-pkg/lib/sub'), process.platform === 'win32' ? 'junction' : 'dir')
+    let createdFileSymlink = false
+    try {
+      await symlink(danglingTarget, join(template, 'node_modules/app-pkg/lib/index.js'), 'file')
+      createdFileSymlink = true
+    } catch {
+      // Windows without Developer Mode / elevation may disallow file symlinks.
+    }
+    const originalLog = console.log
+    console.log = () => {}
+    try {
+      await syncDesktopDevPackage('app-pkg', {
+        root, source, composition: { packages: ['app-pkg'], libraries: [] }, wrapClient: false,
+        templateRoot: template, profileRoot: owned, runtimeRoot: runtime,
+      })
+    } finally {
+      console.log = originalLog
+    }
+    expect(await readFile(join(template, 'node_modules/app-pkg/resources/sources.md'), 'utf8')).toBe('updated\n')
+    expect(await readdir(join(template, 'node_modules/app-pkg/resources'))).toEqual(['sources.md'])
+    expect(await readdir(join(template, 'bundled-packages/node_modules/app-pkg/resources'))).toEqual(['sources.md'])
+    expect(await readFile(join(template, 'node_modules/app-pkg/lib/index.js'), 'utf8')).toBe('export default "fresh"\n')
+    expect((await lstat(join(template, 'node_modules/app-pkg/lib/sub'))).isSymbolicLink()).toBe(false)
+    expect(await readFile(join(template, 'node_modules/app-pkg/lib/sub/chunk.js'), 'utf8')).toBe('export const ok = true\n')
+    expect(existsSync(danglingDirTarget)).toBe(false)
+    if (createdFileSymlink) {
+      expect((await lstat(join(template, 'node_modules/app-pkg/lib/index.js'))).isSymbolicLink()).toBe(false)
+      expect(existsSync(danglingTarget)).toBe(false)
+    }
   }, 20_000)
 })

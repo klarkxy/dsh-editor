@@ -2,11 +2,23 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
 
 const RM_RETRY = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }
+const lockfile = createRequire(import.meta.url)('proper-lockfile')
+const LOCK_OPTIONS = {
+  realpath: false,
+  stale: 120_000,
+  update: 5_000,
+  retries: {
+    retries: 600,
+    factor: 1,
+    minTimeout: 200,
+    maxTimeout: 200,
+  },
+}
 
 export function electronPlatformPath(platform = process.platform) {
   switch (platform) {
@@ -63,6 +75,47 @@ async function defaultExtractZip(zipPath, targetDir, platform, env) {
   })
 }
 
+async function isNonEmptyFile(filePath) {
+  try {
+    const info = await stat(filePath)
+    return info.isFile() && info.size > 0
+  } catch {
+    return false
+  }
+}
+
+async function hasMatchingInstall(distDir, executable, version) {
+  if (!(await isNonEmptyFile(executable))) return false
+  try {
+    const installedVersion = (await readFile(join(distDir, 'version'), 'utf8')).trim().replace(/^v/, '')
+    return installedVersion === version
+  } catch {
+    return false
+  }
+}
+
+async function ensurePathFile(pathFile, platformPath) {
+  let recordedPath = ''
+  try {
+    recordedPath = await readFile(pathFile, 'utf8')
+  } catch {
+    recordedPath = ''
+  }
+  if (recordedPath !== platformPath) {
+    await writeFile(pathFile, platformPath, 'utf8')
+  }
+}
+
+async function withElectronInstallLock(electronPackageDir, work) {
+  const lockfilePath = join(electronPackageDir, '.ensure-electron.lock')
+  const release = await lockfile.lock(electronPackageDir, { ...LOCK_OPTIONS, lockfilePath })
+  try {
+    return await work()
+  } finally {
+    await release()
+  }
+}
+
 export async function ensureElectronBinary(root, options = {}) {
   const platform = options.platform ?? process.platform
   const arch = options.arch ?? process.arch
@@ -80,72 +133,64 @@ export async function ensureElectronBinary(root, options = {}) {
   const distDir = join(electronPackageDir, 'dist')
   const executable = join(distDir, platformPath)
   const pathFile = join(electronPackageDir, 'path.txt')
-  const versionFile = join(distDir, 'version')
 
-  let installedVersion
-  if (existsSync(versionFile)) {
-    try {
-      installedVersion = (await readFile(versionFile, 'utf8')).trim().replace(/^v/, '')
-    } catch {
-      installedVersion = undefined
-    }
-  }
-  if (existsSync(executable) && (installedVersion === undefined || installedVersion === version)) {
-    let recordedPath = ''
-    try {
-      recordedPath = await readFile(pathFile, 'utf8')
-    } catch {
-      recordedPath = ''
-    }
-    if (recordedPath !== platformPath) {
-      await writeFile(pathFile, platformPath, 'utf8')
-    }
+  if (await hasMatchingInstall(distDir, executable, version)) {
+    await ensurePathFile(pathFile, platformPath)
     return executable
   }
 
-  log(`${logPrefix} Electron binary missing (${executable}); preparing v${version}`)
-  const electronRequire = createRequire(join(electronPackageDir, 'install.js'))
-  const downloadArtifact = options.downloadArtifact ?? electronRequire('@electron/get').downloadArtifact
-  const useRemoteChecksums = Boolean(env.electron_use_remote_checksums || env.npm_config_electron_use_remote_checksums)
-  const checksumsPath = join(electronPackageDir, 'checksums.json')
-  const checksums = !useRemoteChecksums && existsSync(checksumsPath)
-    ? JSON.parse(await readFile(checksumsPath, 'utf8'))
-    : undefined
+  return await withElectronInstallLock(electronPackageDir, async () => {
+    if (await hasMatchingInstall(distDir, executable, version)) {
+      await ensurePathFile(pathFile, platformPath)
+      return executable
+    }
 
-  const zipPath = await downloadArtifact({
-    version,
-    artifactName: 'electron',
-    force: env.force_no_cache === 'true',
-    cacheRoot: env.electron_config_cache || undefined,
-    checksums,
-    platform,
-    arch,
+    log(`${logPrefix} Electron binary missing (${executable}); preparing v${version}`)
+    const electronRequire = createRequire(join(electronPackageDir, 'install.js'))
+    const downloadArtifact = options.downloadArtifact ?? electronRequire('@electron/get').downloadArtifact
+    const useRemoteChecksums = Boolean(env.electron_use_remote_checksums || env.npm_config_electron_use_remote_checksums)
+    const checksumsPath = join(electronPackageDir, 'checksums.json')
+    const checksums = !useRemoteChecksums && existsSync(checksumsPath)
+      ? JSON.parse(await readFile(checksumsPath, 'utf8'))
+      : undefined
+
+    const zipPath = await downloadArtifact({
+      version,
+      artifactName: 'electron',
+      force: env.force_no_cache === 'true',
+      cacheRoot: env.electron_config_cache || undefined,
+      checksums,
+      platform,
+      arch,
+    })
+
+    const stageDir = join(electronPackageDir, `.dist.stage-${process.pid}-${randomUUID()}`)
+    await mkdir(stageDir, { recursive: true })
+    try {
+      const extractZip = options.extractZip ?? ((zip, dir) => defaultExtractZip(zip, dir, platform, env))
+      await extractZip(zipPath, stageDir)
+      const stagedExecutable = join(stageDir, platformPath)
+      if (!(await isNonEmptyFile(stagedExecutable))) {
+        throw new Error(`Electron binary still missing after extraction: ${stagedExecutable}`)
+      }
+      const stagedTypeDef = join(stageDir, 'electron.d.ts')
+      const hasTypeDef = existsSync(stagedTypeDef)
+      await rm(distDir, RM_RETRY)
+      await renameWithWindowsRetry(stageDir, distDir, platform)
+      if (hasTypeDef) {
+        const extractedTypeDef = join(distDir, 'electron.d.ts')
+        await rm(join(electronPackageDir, 'electron.d.ts'), { force: true })
+        await renameWithWindowsRetry(extractedTypeDef, join(electronPackageDir, 'electron.d.ts'), platform)
+      }
+      await writeFile(pathFile, platformPath, 'utf8')
+    } catch (error) {
+      await rm(stageDir, RM_RETRY).catch(() => {})
+      throw error
+    }
+
+    if (!(await isNonEmptyFile(executable))) {
+      throw new Error(`Electron dist still missing after manual download: ${executable}`)
+    }
+    return executable
   })
-
-  const stageDir = join(electronPackageDir, `.dist.stage-${process.pid}-${randomUUID()}`)
-  await mkdir(stageDir, { recursive: true })
-  try {
-    const extractZip = options.extractZip ?? ((zip, dir) => defaultExtractZip(zip, dir, platform, env))
-    await extractZip(zipPath, stageDir)
-    const stagedTypeDef = join(stageDir, 'electron.d.ts')
-    if (existsSync(stagedTypeDef)) {
-      await rm(join(electronPackageDir, 'electron.d.ts'), { force: true })
-      await renameWithWindowsRetry(stagedTypeDef, join(electronPackageDir, 'electron.d.ts'), platform)
-    }
-    const stagedExecutable = join(stageDir, platformPath)
-    if (!existsSync(stagedExecutable)) {
-      throw new Error(`Electron binary still missing after extraction: ${stagedExecutable}`)
-    }
-    await rm(distDir, RM_RETRY)
-    await renameWithWindowsRetry(stageDir, distDir, platform)
-    await writeFile(pathFile, platformPath, 'utf8')
-  } catch (error) {
-    await rm(stageDir, RM_RETRY).catch(() => {})
-    throw error
-  }
-
-  if (!existsSync(executable)) {
-    throw new Error(`Electron dist still missing after manual download: ${executable}`)
-  }
-  return executable
 }

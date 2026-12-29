@@ -130,16 +130,16 @@ function waitForFirstCompile(child, packageName, wrapClient) {
   const tracker = createFirstCompileTracker(packageName, wrapClient, true)
   return new Promise((resolvePromise, reject) => {
     let settled = false
-    const inspect = (chunk) => {
+    const inspect = (stream) => (chunk) => {
       const text = String(chunk)
       process.stdout.write(text)
-      if (!settled && tracker.push(text)) {
+      if (!settled && tracker.push(text, stream)) {
         settled = true
         resolvePromise()
       }
     }
-    child.stdout?.on('data', inspect)
-    child.stderr?.on('data', inspect)
+    child.stdout?.on('data', inspect('stdout'))
+    child.stderr?.on('data', inspect('stderr'))
     child.once('error', (error) => {
       if (!settled) reject(error)
     })

@@ -101,4 +101,82 @@ describe('ensureElectronBinary', () => {
     })).rejects.toThrow(/corrupted archive/)
     expect(await readFile(join(root, 'dist', 'electron.exe'), 'utf8')).toBe('old')
   })
+
+  it('redownloads when dist/version is missing or the executable is empty', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensure-electron-partial-'))
+    dirs.push(root)
+    await mkdir(join(root, 'dist'), { recursive: true })
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'electron', version: '42.11.8' }))
+    await writeFile(join(root, 'dist', 'electron.exe'), '')
+    let downloads = 0
+    const executable = await ensureElectronBinary(root, {
+      electronPackageDir: root,
+      platform: 'win32',
+      arch: 'x64',
+      env: {},
+      log: () => {},
+      downloadArtifact: async () => {
+        downloads += 1
+        return join(root, 'fake.zip')
+      },
+      extractZip: async (_zipPath, stageDir) => {
+        await writeFile(join(stageDir, 'electron.exe'), 'complete-binary')
+        await writeFile(join(stageDir, 'version'), 'v42.11.8')
+      },
+    })
+    expect(downloads).toBe(1)
+    expect(executable).toBe(join(root, 'dist', 'electron.exe'))
+    expect(await readFile(executable, 'utf8')).toBe('complete-binary')
+    expect(await readFile(join(root, 'path.txt'), 'utf8')).toBe('electron.exe')
+  })
+
+  it('serializes concurrent installations so only one extracts and commits dist', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensure-electron-concurrent-'))
+    dirs.push(root)
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'electron', version: '42.11.8' }))
+    let downloads = 0
+    const opts = {
+      electronPackageDir: root,
+      platform: 'win32',
+      arch: 'x64',
+      env: {},
+      log: () => {},
+      downloadArtifact: async () => {
+        downloads += 1
+        await new Promise((r) => setTimeout(r, 80))
+        return join(root, 'fake.zip')
+      },
+      extractZip: async (_zipPath, stageDir) => {
+        await writeFile(join(stageDir, 'electron.exe'), 'binary')
+        await writeFile(join(stageDir, 'version'), 'v42.11.8')
+      },
+    }
+    const [first, second] = await Promise.all([
+      ensureElectronBinary(root, opts),
+      ensureElectronBinary(root, opts),
+    ])
+    expect(downloads).toBe(1)
+    expect(first).toBe(join(root, 'dist', 'electron.exe'))
+    expect(second).toBe(first)
+    expect(await readFile(join(root, 'path.txt'), 'utf8')).toBe('electron.exe')
+  })
+
+  it('keeps existing electron.d.ts untouched if extracted archive lacks the executable', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'ensure-electron-keep-dts-'))
+    dirs.push(root)
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'electron', version: '42.11.8' }))
+    await writeFile(join(root, 'electron.d.ts'), 'original-dts')
+    await expect(ensureElectronBinary(root, {
+      electronPackageDir: root,
+      platform: 'win32',
+      arch: 'x64',
+      env: {},
+      log: () => {},
+      downloadArtifact: async () => join(root, 'fake.zip'),
+      extractZip: async (_zipPath, stageDir) => {
+        await writeFile(join(stageDir, 'electron.d.ts'), 'new-dts')
+      },
+    })).rejects.toThrow(/missing after extraction/)
+    expect(await readFile(join(root, 'electron.d.ts'), 'utf8')).toBe('original-dts')
+  })
 })

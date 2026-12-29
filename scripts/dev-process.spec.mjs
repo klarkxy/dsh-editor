@@ -50,6 +50,14 @@ describe('first compile logs', () => {
     expect(tracker.push('desktop-dev-sync: dsh-editor-seats\n')).toBe(true)
     expect(tracker.expectedCompiles).toBe(1)
   })
+
+  it('buffers stdout and stderr independently so interleaved chunks never corrupt a sync line', () => {
+    const tracker = createFirstCompileTracker('dsh-editor-seats', false, true)
+    expect(tracker.push('desktop-dev-sync: dsh-editor-', 'stdout')).toBe(false)
+    expect(tracker.push('warning: noisy stderr line\n', 'stderr')).toBe(false)
+    expect(tracker.push('seats\n', 'stdout')).toBe(true)
+    expect(tracker.completedCompiles).toBe(1)
+  })
 })
 
 describe('watcher wave planning', () => {

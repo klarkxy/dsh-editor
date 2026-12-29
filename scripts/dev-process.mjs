@@ -68,11 +68,12 @@ export function planWatcherWaves(names, depsByName = {}, maxBatchSize = 4) {
 /**
  * Track tsdown --watch output for one package, waiting until all configured
  * build entries (one `entry:` line per config before `Build start`) finish
- * their initial compile/sync.
+ * their initial compile/sync. Maintains separate partial-line buffers per stream
+ * so interleaved stdout/stderr chunks cannot corrupt line matching.
  */
 export function createFirstCompileTracker(packageName, wrapClient, sync = true) {
   const pattern = firstCompilePattern(packageName, wrapClient, sync)
-  let pending = ''
+  const pendingByStream = new Map()
   let entryCount = 0
   let buildStarted = false
   let compileCount = 0
@@ -97,10 +98,10 @@ export function createFirstCompileTracker(packageName, wrapClient, sync = true) 
   }
 
   return {
-    push(chunk) {
-      pending += String(chunk)
+    push(chunk, stream = 'stdout') {
+      const pending = (pendingByStream.get(stream) ?? '') + String(chunk)
       const lines = pending.split(/\r?\n/)
-      pending = lines.pop() ?? ''
+      pendingByStream.set(stream, lines.pop() ?? '')
       for (const line of lines) consumeLine(line)
       return compileCount >= Math.max(1, entryCount)
     },
