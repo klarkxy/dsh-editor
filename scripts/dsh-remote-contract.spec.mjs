@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import { describe, expect, it } from 'vitest'
+import { LONG_CACHE_RETENTION_PROTOCOLS as SHELL_LONG_CACHE_RETENTION_PROTOCOLS } from '../packages/dsh-editor-shell/src/client/settings-models-protocols.ts'
 import { resolveDshInstallation } from './dsh-cli.mjs'
 
 const installation = resolveDshInstallation()
@@ -94,21 +96,35 @@ describe('DSH 0.4.0-rc.1 remote and runtime contracts', () => {
     expect(failed.finish).toEqual({ kind: 'error', failure: { code: 'TEST', message: 'boom' } })
   })
 
-  it('keeps supportsLongCacheRetention aligned with desktop migration allowlist', () => {
-    const providerRow = readFileSync(
-      join(packageRoot('@deepseek-ai/dsh-llm-pi-ai'), 'lib', 'provider-row.js'),
+  it('keeps supportsLongCacheRetention aligned with desktop migration and shell protocol allowlists', () => {
+    const piAiIndex = readFileSync(
+      join(packageRoot('@deepseek-ai/dsh-llm-pi-ai'), 'lib', 'index.js'),
       'utf8',
     )
-    const migration = readFileSync(
+    const gateDeclarations = [...piAiIndex.matchAll(/^const [A-Z0-9_]+_COMPAT_GATE = \{[\s\S]*?\n\};/gm)]
+      .map((match) => match[0])
+    const compatGatesDecl = piAiIndex.match(/^const COMPAT_GATES = \{[\s\S]*?\n\};/m)?.[0]
+    expect(gateDeclarations.length).toBeGreaterThan(0)
+    expect(compatGatesDecl).toBeDefined()
+    const compatGates = runInNewContext(`${gateDeclarations.join('\n')}\n${compatGatesDecl}\nCOMPAT_GATES`)
+    const allProtocols = Object.keys(compatGates)
+    expect(allProtocols.length).toBeGreaterThan(0)
+    const upstreamProtocols = new Set(
+      Object.entries(compatGates)
+        .filter(([, gate]) => gate.supportsLongCacheRetention === 'offer')
+        .map(([protocol]) => protocol),
+    )
+    expect(upstreamProtocols.size).toBeGreaterThan(0)
+    expect(compatGates['google-generative-ai']?.supportsLongCacheRetention).not.toBe('offer')
+
+    const migrationSource = readFileSync(
       join(import.meta.dirname, '..', 'apps', 'desktop', 'src', 'settings-migration.ts'),
       'utf8',
     )
-    expect(providerRow).toContain('supportsLongCacheRetention: "offer"')
-    expect(providerRow).toMatch(/const GOOGLE_COMPAT_GATE = \{[^}]*\}/)
-    const googleGate = providerRow.match(/const GOOGLE_COMPAT_GATE = \{[^}]*\}/)?.[0] ?? ''
-    expect(googleGate).not.toContain('supportsLongCacheRetention')
-    expect(migration).toContain("'openai-completions'")
-    expect(migration).toContain("'anthropic-messages'")
-    expect(migration).not.toContain("'google-generative-ai'")
+    const migrationDecl = migrationSource.match(/const LONG_CACHE_RETENTION_PROTOCOLS\s*=\s*(new Set\(\[[\s\S]*?\]\))/)?.[1]
+    expect(migrationDecl).toBeDefined()
+    const desktopProtocols = runInNewContext(`new Set([...${migrationDecl}])`)
+    expect([...desktopProtocols].sort()).toEqual([...upstreamProtocols].sort())
+    expect([...SHELL_LONG_CACHE_RETENTION_PROTOCOLS].sort()).toEqual([...upstreamProtocols].sort())
   })
 })

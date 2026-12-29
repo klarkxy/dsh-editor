@@ -115,6 +115,49 @@ describe('profile deployment', () => {
       expect(patch).not.toContain(`- id: ${removedId}`)
     }
   })
+  it('migrates a configVersion 2 profile patch against the shipped template without reviving retired or legacy-disabled rows', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-desktop-upgrade-patch-'))
+    try {
+      const template = join(root, 'template')
+      const existing = join(root, 'profiles', 'dsh-editor')
+      await mkdir(template, { recursive: true })
+      await mkdir(existing, { recursive: true })
+      const shippedPatch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
+      await writeFile(join(template, 'package.json'), JSON.stringify({ name: 'dsh-editor-profile', dsh: { profile: { bundles: [] } } }))
+      await writeFile(join(template, 'cordis.patch.yml'), shippedPatch)
+      await writeFile(join(existing, PROFILE_MARKER), JSON.stringify({ app: 'dsh-editor', schema: 1, configVersion: 2 }))
+      await writeFile(join(existing, 'package.json'), JSON.stringify({ name: 'dsh-editor-profile', dsh: { profile: { bundles: [] } } }))
+      await writeFile(join(existing, 'cordis.patch.yml'), [
+        '- id: ui-settings-plugin-inventory',
+        '  disabled: true',
+        '- id: ui-workflow-run',
+        '  disabled: true',
+        '- id: ui-settings-plugins',
+        '  disabled: true',
+        '- id: auxiliary-model',
+        '  disabled: true',
+        '- id: auxiliary-model-session-title',
+        '  disabled: true',
+        '  config:',
+        '    maxTitleLength: 42',
+        '- id: custom-author-entry',
+        '  config:',
+        '    keep: true',
+        '',
+      ].join('\n'))
+      const installed = await deployProfile(root, template)
+      const merged = await readFile(join(installed, 'cordis.patch.yml'), 'utf8')
+      expect(merged).not.toContain('ui-settings-plugin-inventory')
+      expect(merged).not.toContain('ui-workflow-run')
+      expect(merged).not.toContain('ui-settings-plugins')
+      expect(merged).not.toMatch(/- id: auxiliary-model\r?\n\s+disabled: true/)
+      expect(merged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+config:\r?\n\s+maxTitleLength: 42/)
+      expect(merged).not.toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
+      expect(merged).toMatch(/- id: custom-author-entry\r?\n\s+config:\r?\n\s+keep: true/)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
   it('honors DSH_HOME and otherwise isolates desktop state from the default DSH home', () => {
     expect(resolveDshHome({ DSH_HOME: 'D:/custom' }, 'D:/Users/example')).toBe('D:/custom')
     expect(resolveDshHome({ DSH_HOME: '   ' }, 'D:/Users/example')).toBe(join('D:/Users/example', '.dsh-editor'))
