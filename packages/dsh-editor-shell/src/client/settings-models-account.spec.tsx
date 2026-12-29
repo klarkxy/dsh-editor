@@ -220,7 +220,7 @@ afterEach(() => {
 })
 
 describe('useDeepseekAccount + account row controls', () => {
-  it('clicking 登录 starts a web sign-in with client metadata and the page origin', async () => {
+  it('clicking 登录 starts a desktop sign-in when window.dshWindow is present and a web sign-in in browser mode', async () => {
     const stream = makeStream()
     const remote = makeRemote(stream)
     const ctx = makeCtx(remote)
@@ -237,7 +237,23 @@ describe('useDeepseekAccount + account row controls', () => {
       timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
     })
     expect(origin).toBe(ORIGIN)
-    expect(source).toBe('web')
+    expect(source).toBe('desktop')
+
+    // Browser mode (no window.dshWindow) passes loginSource = 'web'.
+    delete (globalThis as { dshWindow?: unknown }).dshWindow
+    slots = []
+    mountedEffects.length = 0
+    const webStream = makeStream()
+    const webRemote = makeRemote(webStream)
+    const webCtx = makeCtx(webRemote)
+    let webTree = render(() => Harness({ ctx: webCtx }))
+    await tick()
+    webTree = render(() => Harness({ ctx: webCtx }))
+    click(webTree, 'dsh-models-account-signin')
+    await tick()
+    expect(webRemote.startSignIn).toHaveBeenCalledTimes(1)
+    expect(webRemote.startSignIn.mock.calls[0]![1]).toBe(ORIGIN)
+    expect(webRemote.startSignIn.mock.calls[0]![2]).toBe('web')
   })
 
   it('auto-opens the authorize page exactly once for the attempt this page started', async () => {

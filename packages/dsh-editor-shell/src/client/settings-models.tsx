@@ -1,6 +1,6 @@
 /** Models settings entry points and provider page orchestration. */
-import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { SettingsNamespaceView, SettingsScope } from '../dsh-compat.ts'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import type { ModelCatalogFailure, SettingsNamespaceView, SettingsScope } from '../dsh-compat.ts'
 import { credentialDot, isAccountRow, modelDrafts, needsSetup, protocolChoices, providerIdOf, providerUsable, type ProviderRow } from './settings-models-store.ts'
 import { isHiddenSettingsProvider, isSpecialAuthProvider, providerFriendlyName, providerPickerLabel, settingsAddableRows, settingsConfiguredRows } from './settings-models-protocols.ts'
 import { accountPresence, useDeepseekAccount, useDeepseekAccountControls, type DeepseekAccountStatus } from './settings-models-account.tsx'
@@ -17,7 +17,7 @@ import type { WritingPreferences } from '../writing-settings.tsx'
 import { WritingModelRoutes, EditorModelSettings } from './writing-model-routes.tsx'
 import { catalogFromSessionGroups, mergeCatalogOptions, type CatalogModelOption } from '../model/writing-model-routes.ts'
 import { failureMessage, formatTemplate, targetLabel, text } from './settings-models-copy.ts'
-import { managedCredentialRef, ModelsStore, removeProviderProfile, type ModelsSnapshot as Snapshot } from './settings-models-state.ts'
+import { formatCatalogFailures, managedCredentialRef, ModelsStore, removeProviderProfile, subscribeModelCatalogInvalidations, type ModelsSnapshot as Snapshot } from './settings-models-state.ts'
 import { ProviderEditor, CustomProviderCard } from './settings-models-provider.tsx'
 
 type Store = ModelsStore
@@ -59,30 +59,10 @@ export function SettingsModelsSection(props: {
 
   useEffect(() => {
     const refresh = () => store.refreshIfLoaded()
-    // The remote bridge and the cordis context both expose `$on` / `on`
-    // with the same `() => disposer` contract. Subscribe to all four
-    // events, then return a single cleanup that disposes every handle.
-    const disposers: Array<unknown> = []
-    try {
-      disposers.push(props.ctx.remote.$on('settings/document-updated', refresh))
-    } catch { /* host may not forward this event in every mode */ }
-    try {
-      disposers.push(props.ctx.remote.$on('credentials/reference-updated', refresh))
-    } catch { /* ignore */ }
-    try {
-      disposers.push(props.ctx.remote.$on('llm/adapters-updated', refresh))
-    } catch { /* ignore */ }
-    const ctxAny = props.ctx as unknown as { on?: (event: string, listener: () => void) => unknown }
-    if (typeof ctxAny.on === 'function') {
-      try { disposers.push(ctxAny.on('connection/reset', refresh)) } catch { /* ignore */ }
-    }
-    return () => {
-      for (const handle of disposers) {
-        if (typeof handle === 'function') {
-          try { (handle as () => void)() } catch { /* ignore */ }
-        }
-      }
-    }
+    return subscribeModelCatalogInvalidations(
+      props.ctx as unknown as { remote: ShellContext['remote']; on?: (event: string, listener: () => void) => unknown },
+      refresh,
+    )
   }, [props.ctx, store])
 
   useEffect(() => {
@@ -99,34 +79,82 @@ export function SettingsModelsSection(props: {
   );
 }
 
+type ModelCatalogState = {
+  options: CatalogModelOption[]
+  failures: readonly ModelCatalogFailure[]
+  error: string | null
+  refresh: () => void
+}
+
 /** Runtime-owned model catalogue; a newer refresh or connection supersedes older responses. */
-function useModelCatalog(ctx: ShellContext): CatalogModelOption[] {
-  const [catalog, setCatalog] = useState<CatalogModelOption[]>([])
+function useModelCatalog(ctx: ShellContext, enabled = true): ModelCatalogState {
+  const [options, setOptions] = useState<CatalogModelOption[]>([])
+  const [failures, setFailures] = useState<readonly ModelCatalogFailure[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const generationRef = useRef(0)
+  const liveRef = useRef(true)
+
+  const load = useCallback(async () => {
+    if (!enabled) return
+    const ticket = ++generationRef.current
+    try {
+      const result = await ctx.remote.models.catalog()
+      if (!liveRef.current || ticket !== generationRef.current) return
+      if (!result.ok) {
+        setError(failureMessage(result))
+        return
+      }
+      setOptions(catalogFromSessionGroups(result.value.groups))
+      setFailures(result.value.failures ?? [])
+      setError(null)
+    } catch (caught) {
+      if (!liveRef.current || ticket !== generationRef.current) return
+      setError(caught instanceof Error ? caught.message : String(caught))
+    }
+  }, [ctx, enabled])
+
+  const refresh = useCallback(() => { void load() }, [load])
+
   useEffect(() => {
-    let live = true
-    let generation = 0
-    const load = async () => {
-      const ticket = ++generation
-      try {
-        const result = await ctx.remote.session.modelCatalog()
-        if (live && ticket === generation && result.ok) setCatalog(catalogFromSessionGroups(result.value.groups))
-      } catch { /* Stored selections remain visible while the catalogue is unavailable. */ }
-    }
+    liveRef.current = true
+    if (!enabled) return () => { liveRef.current = false; generationRef.current++ }
     void load()
-    const refresh = () => { void load() }
-    window.addEventListener('focus', refresh)
-    const disposers: unknown[] = []
-    for (const event of ['settings/document-updated', 'llm/adapters-updated']) {
-      try { disposers.push(ctx.remote.$on(event as 'settings/document-updated', refresh)) } catch { /* Host may not forward the event. */ }
+    const onFocus = () => { void load() }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', onFocus)
     }
+    const disposeEvents = subscribeModelCatalogInvalidations(
+      ctx as unknown as { remote: ShellContext['remote']; on?: (event: string, listener: () => void) => unknown },
+      onFocus,
+    )
     return () => {
-      live = false
-      generation++
-      window.removeEventListener('focus', refresh)
-      for (const dispose of disposers) if (typeof dispose === 'function') dispose()
+      liveRef.current = false
+      generationRef.current++
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', onFocus)
+      }
+      disposeEvents()
     }
-  }, [ctx])
-  return catalog
+  }, [ctx, enabled, load])
+
+  return { options, failures, error, refresh }
+}
+
+function CatalogDiagnostics(props: { error: string | null; failures: readonly ModelCatalogFailure[]; onRetry(): void }): ReactNode {
+  const { error, failures, onRetry } = props
+  if (error === null && failures.length === 0) return null
+  return (
+    <>
+      {error !== null ? <Notice tone="warning" className="models-warning"
+        action={<Button variant="secondary" size="sm" onClick={onRetry}>{t('common.retry')}</Button>}>
+        {t('models.catalogLoadFailed', { message: error })}
+      </Notice> : null}
+      {failures.length > 0 ? <Notice tone="warning" className="models-warning"
+        action={<Button variant="secondary" size="sm" onClick={onRetry}>{t('common.retry')}</Button>}>
+        {t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) })}
+      </Notice> : null}
+    </>
+  )
 }
 
 export function SettingsEditorModelsSection(props: { ctx: ShellContext; writingScope: SettingsScope<WritingPreferences> }): ReactNode {
@@ -158,7 +186,8 @@ export function SettingsEditorModelsSection(props: { ctx: ShellContext; writingS
       action={<Button variant="secondary" size="sm" disabled={migrationBusy} onClick={() => { void retryMigration() }}>{t('common.retry')}</Button>}>
       {migrationFailure}
     </Notice> : null}
-    <EditorModelSettings scope={props.writingScope} catalog={catalog} writable={!migrationBusy} />
+    <CatalogDiagnostics error={catalog.error} failures={catalog.failures} onRetry={catalog.refresh} />
+    <EditorModelSettings scope={props.writingScope} catalog={catalog.options} writable={!migrationBusy} />
     <Heading as="h3" size="3" mt="4" mb="3">{locale === 'en' ? 'Providers' : '供应商'}</Heading>
     <SettingsModelsSection {...props} showWritingRoutes={false} />
   </>
@@ -168,21 +197,16 @@ export function SettingsChatModelRoute(props: {
   ctx: ShellContext
   writingScope: SettingsScope<WritingPreferences>
 }): ReactNode {
-  const [catalog, setCatalog] = useState<CatalogModelOption[]>([])
-  useEffect(() => {
-    let live = true
-    void props.ctx.remote.session.modelCatalog().then((result) => {
-      if (!live || !result.ok) return
-      setCatalog(catalogFromSessionGroups(result.value.groups))
-    }).catch(() => { /* selected route remains visible as missing */ })
-    return () => { live = false }
-  }, [props.ctx])
-  return <WritingModelRoutes
-    connection={props.ctx.connection}
-    scope={props.writingScope}
-    catalog={catalog}
-    writable={true}
-    showSharedPurposes={false} />
+  const catalog = useModelCatalog(props.ctx)
+  return <>
+    <CatalogDiagnostics error={catalog.error} failures={catalog.failures} onRetry={catalog.refresh} />
+    <WritingModelRoutes
+      connection={props.ctx.connection}
+      scope={props.writingScope}
+      catalog={catalog.options}
+      writable={true}
+      showSharedPurposes={false} />
+  </>
 }
 
 function catalogOptions(rows: ProviderRow[], namespaces: Map<string, SettingsNamespaceView>, schema: SettingsSchemaService): CatalogModelOption[] {
@@ -245,16 +269,7 @@ function Loaded(props: {
     }, TRANSIENT_STATUS_NOTE_MS)
     return () => globalThis.clearTimeout(timer)
   }, [section.savedNote])
-  const [runtimeCatalog, setRuntimeCatalog] = useState<CatalogModelOption[]>([])
-  useEffect(() => {
-    if (!props.showWritingRoutes) return
-    let live = true
-    void ctx.remote.session.modelCatalog().then((result) => {
-      if (!live || !result.ok) return
-      setRuntimeCatalog(catalogFromSessionGroups(result.value.groups))
-    }).catch(() => { /* keep profile catalog */ })
-    return () => { live = false }
-  }, [ctx, state.rows, props.showWritingRoutes])
+  const runtimeCatalog = useModelCatalog(ctx, props.showWritingRoutes)
 
 
   if (state.status === 'idle' || state.status === 'loading') {
@@ -317,11 +332,14 @@ function Loaded(props: {
       {section.deleteError ? <Notice tone="danger" className="models-error">
         {section.deleteError}
       </Notice> : null}
-      {props.showWritingRoutes ? <WritingModelRoutes
-        connection={ctx.connection}
-        scope={props.writingScope}
-        catalog={mergeCatalogOptions(runtimeCatalog, catalogOptions(state.rows, state.namespaces, ctx.settingsSchema))}
-        writable={writable} /> : null}
+      {props.showWritingRoutes ? <>
+        <CatalogDiagnostics error={runtimeCatalog.error} failures={runtimeCatalog.failures} onRetry={runtimeCatalog.refresh} />
+        <WritingModelRoutes
+          connection={ctx.connection}
+          scope={props.writingScope}
+          catalog={mergeCatalogOptions(runtimeCatalog.options, catalogOptions(state.rows, state.namespaces, ctx.settingsSchema))}
+          writable={writable} />
+      </> : null}
       {!writable ? <Text size="1" color="gray" className="models-notice" role="status">
         {text().readOnly}
       </Text> : null}

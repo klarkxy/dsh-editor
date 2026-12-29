@@ -5,6 +5,7 @@ import {
   CATALOG_PROVIDER_META,
   endpointsMatch,
   filterAddableRows,
+  formatBaseUrlEnv,
   formatCapacity,
   GEMINI_PROTOCOL,
   GEMINI_REASONING_LEVELS,
@@ -16,6 +17,7 @@ import {
   protocolBaseUrlHintKey,
   protocolBaseUrlPlaceholder,
   protocolNeedsKey,
+  protocolSupportsLongCacheRetention,
   providerFriendlyName,
   providerPickerLabel,
   settingsAddableRows,
@@ -222,5 +224,29 @@ describe('settings-models-protocols', () => {
       'https://gateway.example.com/v1beta',
       GEMINI_PROTOCOL,
     )).toBe(true)
+  })
+
+  it('normalizes baseURLEnv arrays and strings, returning undefined when empty', () => {
+    expect(formatBaseUrlEnv(undefined)).toBeUndefined()
+    expect(formatBaseUrlEnv('')).toBeUndefined()
+    expect(formatBaseUrlEnv('   ')).toBeUndefined()
+    expect(formatBaseUrlEnv([])).toBeUndefined()
+    expect(formatBaseUrlEnv(['', '  '])).toBeUndefined()
+    expect(formatBaseUrlEnv('OPENAI_BASE_URL')).toBe('OPENAI_BASE_URL')
+    expect(formatBaseUrlEnv(['OPENAI_BASE_URL'])).toBe('OPENAI_BASE_URL')
+    expect(formatBaseUrlEnv(['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_BASE'])).toBe('ANTHROPIC_BASE_URL, ANTHROPIC_API_BASE')
+  })
+
+  it('gates long cache retention strictly to upstream supporting protocols', () => {
+    expect(protocolSupportsLongCacheRetention('openai-completions')).toBe(true)
+    expect(protocolSupportsLongCacheRetention('openai-responses')).toBe(true)
+    expect(protocolSupportsLongCacheRetention('azure-openai-responses')).toBe(true)
+    expect(protocolSupportsLongCacheRetention('openai-codex-responses')).toBe(true)
+    expect(protocolSupportsLongCacheRetention('anthropic-messages')).toBe(true)
+    expect(protocolSupportsLongCacheRetention('google-generative-ai')).toBe(false)
+    expect(protocolSupportsLongCacheRetention('google-vertex')).toBe(false)
+    expect(protocolSupportsLongCacheRetention('bedrock-converse-stream')).toBe(false)
+    expect(protocolSupportsLongCacheRetention('mistral-conversations')).toBe(false)
+    expect(protocolSupportsLongCacheRetention(undefined)).toBe(false)
   })
 })

@@ -544,6 +544,17 @@ describe('add endpoint card', () => {
     expect(profile['baseURL']).toBe('https://generativelanguage.googleapis.com/v1beta')
     expect(profile['cacheRetention']).toBeUndefined()
   })
+
+  it('omits cacheRetention long for non-supporting protocols such as mistral-conversations', async () => {
+    const harness = card({ protocols: ['openai-completions', 'mistral-conversations'] })
+    select(harness.render(), text().protocol, 'mistral-conversations')
+    await connect(harness, 'https://api.mistral.ai/v1', 'sk-mistral')
+    clickButton(harness.render(), t('common.save'))
+    await settle()
+    const profile = (harness.mutate.mock.calls[0]![1] as { value: Record<string, unknown> }[])[0]!.value
+    expect(profile['api']).toBe('mistral-conversations')
+    expect(profile['cacheRetention']).toBeUndefined()
+  })
 })
 
 function makeProviderEditorEnv(options: {
@@ -974,5 +985,55 @@ describe('ProviderEditor nativeAuth, Gemini, and connection probe', () => {
       baseURL: 'https://api.example.com/edited',
       credentialRef: 'CUSTOM_GW_API_KEY',
     })
+  })
+
+  it('formats baseURLEnv arrays with comma-space and falls back to protocol hint when empty', async () => {
+    const multiEnv: ConfigurableProviderView = {
+      provider: 'anthropic',
+      id: 'anthropic',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'anthropic'],
+      baseURLEnv: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_BASE'],
+    }
+    const emptyEnv: ConfigurableProviderView = {
+      provider: 'google',
+      id: 'google',
+      settingsNs: 'llm-pi-ai',
+      settingsPath: ['providers', 'google'],
+      baseURLEnv: [],
+    }
+    const anthropicEnv = makeProviderEditorEnv({
+      user: { providers: { anthropic: {} } },
+      value: { providers: { anthropic: {} } },
+      providers: [multiEnv],
+    })
+    await anthropicEnv.store.load()
+    const anthropicRow = anthropicEnv.store.getSnapshot().rows[0]!
+    anthropicEnv.resetCursor()
+    const anthropicTree = ProviderEditor({
+      ctx: anthropicEnv.ctx, store: anthropicEnv.store, namespace: anthropicEnv.store.getSnapshot().namespaces.get('llm-pi-ai')!,
+      row: anthropicRow, hideTitle: false, setup: false, readOnly: false, onClose: anthropicEnv.onClose,
+    })
+    expect(textContent(anthropicTree)).toContain('ANTHROPIC_BASE_URL, ANTHROPIC_API_BASE')
+
+    const googleEnv = makeProviderEditorEnv({
+      user: { providers: { google: {} } },
+      value: { providers: { google: {} } },
+      providers: [emptyEnv],
+    })
+    await googleEnv.store.load()
+    const googleRow = googleEnv.store.getSnapshot().rows[0]!
+    googleEnv.resetCursor()
+    const googleTree = ProviderEditor({
+      ctx: googleEnv.ctx, store: googleEnv.store, namespace: googleEnv.store.getSnapshot().namespaces.get('llm-pi-ai')!,
+      row: googleRow, hideTitle: false, setup: false, readOnly: false, onClose: googleEnv.onClose,
+    })
+    expect(textContent(googleTree)).toContain(t('models.baseUrlHintGemini'))
+    expect(textContent(googleTree)).not.toContain('默认通过环境变量读取端点')
+
+    // Gemini protocol omits the 'long' cacheRetention option unless already stored.
+    const cacheSelect = nodes(googleTree, (n) => n.type === Select && n.props['aria-label'] === t('models.cacheRetention'))[0]!
+    const cacheValues = (cacheSelect.props['options'] as Array<{ value: string }>).map((o) => o.value)
+    expect(cacheValues).not.toContain('long')
   })
 })

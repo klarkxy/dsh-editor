@@ -55,7 +55,8 @@ const ctx = { configForms: { describe: () => mirror }, settingsSchema: schema,
       discoverModels: async () => ({ ok: true, value: [{ id: 'fixture-alpha', name: 'Fixture Alpha' }, { id: 'fixture-beta' }, { id: 'fixture-gamma' }] }) },
     credentials: { describe: async () => ({ ok: true, value: { FIXTURE_API_KEY: { configured: true, writable: true } } }), set: async (...args: unknown[]) => { calls.push(['key', ...args]); return { ok: true } } },
     settings: { mutate: async (...args: unknown[]) => { calls.push(['settings', ...args]); return { ok: false, error: { code: 'settings-conflict', message: 'Fixture conflict' } } } },
-    session: { modelCatalog: async () => ({ ok: true, value: catalog }), selectModel: async (value: typeof selection) => { calls.push(['select', value]); selection = value; return { ok: true, value: { selected: value } } } } },
+    models: { catalog: async () => ({ ok: true, value: catalog }) },
+    session: { selectModel: async (value: typeof selection) => { calls.push(['select', value]); selection = value; return { ok: true, value: { selected: value } } } } },
 } as unknown as ShellContext
 const session = { sessionId: 'fixture-session', projections: { faceOf: () => ({ getSnapshot: () => ({ next: selection }) }) } }
 const controls = {

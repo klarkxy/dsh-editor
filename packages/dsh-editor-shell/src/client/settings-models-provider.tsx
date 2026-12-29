@@ -3,7 +3,7 @@ import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Badge, Box, Button, Checkbox, Flex, IconButton, Input, Notice, Text } from '../ui/index.ts'
 import type { CredentialView, DiscoveredModelView, SettingsNamespaceView, SettingsPathOpView } from '../dsh-compat.ts'
 import { apiKeyFailure, catalogFill, CONNECTION_TEST_PROTOCOLS, deriveDisplayName, deriveKeyRef, deriveRoute, discoveryFailureKind, effectiveEndpointPreview, isSettingsConflict, isValidEndpointBaseURL, layoutOf, modelDrafts, nativeAuthEnvRefs, NO_KEY_PLACEHOLDER, normalizeBaseURL, parseModelIds, pathOps, protocolChoices, protocolOrder, providerIdOf, refFor, validateModels, type CatalogFacts, type ProviderRow } from './settings-models-store.ts'
-import { allowsExplicitApiKey, BUILTIN_PROVIDER_PROTOCOLS, endpointsMatch, GEMINI_PROTOCOL, planLiveConnectionProbe, protocolBaseUrlHintKey, protocolBaseUrlPlaceholder, protocolNeedsKey } from './settings-models-protocols.ts'
+import { allowsExplicitApiKey, BUILTIN_PROVIDER_PROTOCOLS, endpointsMatch, formatBaseUrlEnv, planLiveConnectionProbe, protocolBaseUrlHintKey, protocolBaseUrlPlaceholder, protocolNeedsKey, protocolSupportsLongCacheRetention } from './settings-models-protocols.ts'
 import { SHELL_RPC_CHANNEL } from '../capabilities.ts'
 import type { ConnectionTestValue } from '../connection-test.ts'
 import { Select } from './select.tsx'
@@ -196,7 +196,9 @@ export function ProviderEditor(props: {
         ? t('models.keyPlaceholderEnv', { env: primaryNativeEnv })
         : text().apiKeyPlaceholder
 
-  const setModelsRef = setModels
+  const baseUrlEnvText = formatBaseUrlEnv(row.entry.baseURLEnv)
+  const draftCacheRetention = stringAt(draft, 'cacheRetention')
+  const showLongCacheOption = protocolSupportsLongCacheRetention(effectiveApi) || draftCacheRetention === 'long'
 
   const testConnection = async (): Promise<void> => {
     if (readOnly || busy || probing) return
@@ -515,8 +517,8 @@ export function ProviderEditor(props: {
               ? <Notice tone="danger" className="models-warning">{text().baseUrlInvalid}</Notice>
               : <Fragment>
                 <Text size="1" color="gray" className="models-hint">
-                  {row.entry.baseURLEnv !== undefined
-                    ? t('models.baseUrlEnvHint', { env: row.entry.baseURLEnv })
+                  {baseUrlEnvText !== undefined
+                    ? t('models.baseUrlEnvHint', { env: baseUrlEnvText })
                     : isPiAi
                       ? t(protocolBaseUrlHintKey(effectiveApi))
                       : text().baseUrlPlaceholder}
@@ -546,12 +548,12 @@ export function ProviderEditor(props: {
               {t('models.cacheRetention')}
             </Text>
             <Select
-              value={stringAt(draft, 'cacheRetention') ?? ''}
+              value={draftCacheRetention ?? ''}
               options={[
                 { value: '', label: t('models.cacheRetentionDefault') },
                 { value: 'none', label: t('models.cacheRetentionNone') },
                 { value: 'short', label: t('models.cacheRetentionShort') },
-                { value: 'long', label: t('models.cacheRetentionLong') },
+                ...(showLongCacheOption ? [{ value: 'long', label: t('models.cacheRetentionLong') }] : []),
               ]}
               onChange={(value) => setField('cacheRetention', value)}
               disabled={readOnly || busy}
@@ -595,7 +597,7 @@ export function ProviderEditor(props: {
               : undefined}
             disabled={readOnly || busy}
             onBusyChange={setCatalogBusy}
-            onChange={setModelsRef}
+            onChange={setModels}
             t={text()} />
         </div>
       </details>
@@ -903,7 +905,7 @@ export function CustomProviderCard(props: {
           api: protocol,
           baseURL: normalized,
           models,
-          ...(protocol === GEMINI_PROTOCOL ? {} : { cacheRetention: 'long' }),
+          ...(protocolSupportsLongCacheRetention(protocol) ? { cacheRetention: 'long' } : {}),
           displayName: name,
           apiKeyEnv: keyRef,
         }

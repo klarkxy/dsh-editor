@@ -216,7 +216,13 @@ export function useDeepseekAccountControls(ctx: ShellContext, account: DeepseekA
     setBusy('signin')
     setFailure(null)
     try {
-      const result = await remote.startSignIn(await metadata(), window.location.origin, 'web')
+      const desktop = windowBridge() !== undefined
+      const transport = (globalThis as { __DSH_TRANSPORT__?: { streamBaseUrl?: string } }).__DSH_TRANSPORT__
+      let callbackOrigin = window.location.origin
+      if (desktop && transport?.streamBaseUrl !== undefined) {
+        try { callbackOrigin = new URL(transport.streamBaseUrl).origin } catch { /* keep window.location.origin */ }
+      }
+      const result = await remote.startSignIn(await metadata(), callbackOrigin, desktop ? 'desktop' : 'web')
       if (result.ok) {
         const attempt = result.value.attempt
         setStartedAttempt(attempt === null ? null : { id: attempt.id, authorizeUrl: attempt.authorizeUrl })

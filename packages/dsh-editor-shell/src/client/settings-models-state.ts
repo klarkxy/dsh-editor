@@ -1,9 +1,53 @@
 /** Provider settings mirror and host refresh coordination for the models page. */
-import type { ConfigurableProviderView, CredentialView, EditorRemote, SettingsNamespaceView } from '../dsh-compat.ts'
+import type { ConfigurableProviderView, CredentialView, EditorRemote, ModelCatalogFailure, SettingsNamespaceView } from '../dsh-compat.ts'
 import type { SettingsDescribeFace } from './shared.ts'
 import { apiKeyEnvOf, deriveKeyRef, isSettingsConflict, joinProviderDirectory, joinProviderRows, nativeAuthEnvRefs, providerIdOf, type ProviderRow, type SettingsSchemaOps } from './settings-models-store.ts'
-import { failureMessage, text } from './settings-models-copy.ts'
+import { failureMessage, joinList, text } from './settings-models-copy.ts'
 import { t } from '../i18n/index.ts'
+
+/** All DSH 0.4.0-rc.1 forwarded remote events that can invalidate model catalogs or provider availability. */
+export const MODEL_CATALOG_REMOTE_EVENTS = [
+  'settings/document-updated',
+  'llm/adapters-updated',
+  'llm/models-updated',
+  'credentials/reference-updated',
+  'credentials/record-updated',
+  'auxiliary-model/changed',
+] as const
+
+/** Subscribe to all upstream model-catalog invalidation remote events plus `connection/reset`. */
+export function subscribeModelCatalogInvalidations(
+  ctx: {
+    remote: Pick<EditorRemote, '$on'>
+    on?: (event: string, listener: () => void) => unknown
+  },
+  listener: () => void,
+): () => void {
+  const disposers: unknown[] = []
+  for (const event of MODEL_CATALOG_REMOTE_EVENTS) {
+    try { disposers.push(ctx.remote.$on(event, listener)) } catch { /* host may not forward this event in every mode */ }
+  }
+  const host = ctx as { on?: (event: string, cb: () => void) => unknown }
+  if (typeof host.on === 'function') {
+    try { disposers.push(host.on('connection/reset', listener)) } catch { /* ignore */ }
+  }
+  return () => {
+    for (const handle of disposers) {
+      if (typeof handle === 'function') {
+        try { (handle as () => void)() } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
+/** Format partial provider catalog failures into a concise localized summary. */
+export function formatCatalogFailures(failures: readonly ModelCatalogFailure[]): string {
+  return joinList(failures.map((failure) => {
+    const label = failure.name.trim() || failure.id
+    const message = failure.message.trim()
+    return message ? `${label}: ${message}` : label
+  }))
+}
 
 const CREDENTIAL_BATCH = 64
 

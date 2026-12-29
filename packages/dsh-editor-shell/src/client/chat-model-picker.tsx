@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, Flex, Text } from '../ui/index.ts'
+import { Button, Flex, Notice, Text } from '../ui/index.ts'
 import { readModels, selectModel } from '../adapter.ts'
 import type { SessionFace, SessionModels } from '../dsh-compat.ts'
 import { Select } from './select.tsx'
 import { ActivityText } from './ui/index.ts'
 import { t } from '../i18n/index.ts'
 import type { ShellContext } from './shared.ts'
-import { ModelsStore } from './settings-models-state.ts'
+import { formatCatalogFailures, ModelsStore, subscribeModelCatalogInvalidations } from './settings-models-state.ts'
 import { currentModelNeedsKey, effortDisplay } from '../model/chat-model-picker.ts'
+import { sharedEffortPreference, type EffortPreference, type EffortSelectResult } from '../model/effort-preference.ts'
 
 /* 'unavailable' = 目录请求失败（有 note）；'empty' = 请求成功但没有任何可用模型组。 */
 export type ModelPickerState = 'loading' | 'ready' | 'empty' | 'unavailable'
@@ -26,7 +27,12 @@ export function parseRouteKey(value: string): [string, string] | undefined {
   return provider && model ? [provider, model] : undefined
 }
 
-export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSetup = true, onSelectModel, disabled }: {
+function catalogErrorNote(message: string | undefined): string {
+  const trimmed = message?.trim()
+  return trimmed ? t('models.catalogLoadFailed', { message: trimmed }) : t('chat.apiUnavailable')
+}
+
+export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSetup = true, onSelectModel, disabled, effortPreference = sharedEffortPreference }: {
   ctx: ShellContext
   session: SessionFace
   onConfigure(): void
@@ -35,8 +41,9 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
      工具栏里的内联设置行不再渲染。 */
   inlineSetup?: boolean
   /* 提供时代替 selectModel：调用方决定换段（provider/model 变化）或原位选择。 */
-  onSelectModel?(provider: string, model: string, reasoningEffort?: string): Promise<void>
+  onSelectModel?(provider: string, model: string, reasoningEffort?: string): Promise<void | { ok: boolean }>
   disabled?: boolean
+  effortPreference?: EffortPreference
 }) {
   const providerStore = useMemo(() => new ModelsStore(ctx.remote, ctx.configForms.describe(), ctx.settingsSchema), [ctx])
   const providers = useSyncExternalStore(providerStore.subscribe, providerStore.getSnapshot, providerStore.getSnapshot)
@@ -48,39 +55,50 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
     const ticket = ++refreshGeneration.current
     void providerStore.load()
     try {
-      const result = await readModels(ctx.remote.session, session)
+      const result = await readModels(ctx.remote, session)
       if (ticket !== refreshGeneration.current) return
-      if (!result.ok) { setNote(t('chat.apiUnavailable')); return }
+      if (!result.ok) { setNote(catalogErrorNote(result.error?.message)); return }
       setModels(result.value)
       setNote('')
-    } catch {
-      if (ticket === refreshGeneration.current) setNote(t('chat.apiUnavailable'))
+    } catch (error) {
+      if (ticket === refreshGeneration.current) {
+        setNote(catalogErrorNote(error instanceof Error ? error.message : undefined))
+      }
     }
   }
   useEffect(() => { setModels(null); void refresh(); return () => { refreshGeneration.current++; providerStore.generation++ } }, [ctx, session.sessionId, providerStore])
   useEffect(() => {
     const onCatalog = () => { void refresh() }
-    const disposers: Array<unknown> = []
-    try { disposers.push(ctx.remote.$on('settings/document-updated', onCatalog)) } catch { /* host may not forward */ }
-    try { disposers.push(ctx.remote.$on('credentials/reference-updated', onCatalog)) } catch { /* ignore */ }
-    try { disposers.push(ctx.remote.$on('llm/adapters-updated', onCatalog)) } catch { /* ignore */ }
-    const host = ctx as unknown as { on?: (event: string, listener: () => void) => unknown }
-    try { disposers.push(host.on?.('connection/reset', onCatalog)) } catch { /* host may not expose this event */ }
-    return () => {
-      for (const handle of disposers) {
-        if (typeof handle === 'function') {
-          try { (handle as () => void)() } catch { /* ignore */ }
-        }
-      }
-    }
+    return subscribeModelCatalogInvalidations(
+      ctx as unknown as { remote: ShellContext['remote']; on?: (event: string, listener: () => void) => unknown },
+      onCatalog,
+    )
   }, [ctx, session.sessionId, providerStore])
-  const choose = async (provider: string, model: string, reasoningEffort?: string) => {
+
+  const submitSelection = async (provider: string, model: string, reasoningEffort?: string): Promise<EffortSelectResult> => {
+    if (onSelectModel) {
+      const outcome = await onSelectModel(provider, model, reasoningEffort)
+      if (outcome && typeof outcome === 'object' && 'ok' in outcome) return outcome
+      return { ok: true }
+    }
+    return selectModel(ctx.remote.session, session.sessionId, provider, model, reasoningEffort)
+  }
+
+  const chooseModel = async (provider: string, model: string) => {
     if (!models || busy) return
     setBusy(true); setNote('')
     try {
-      if (onSelectModel) { await onSelectModel(provider, model, reasoningEffort); await refresh(); return }
-      const result = await selectModel(ctx.remote.session, session.sessionId, provider, model, reasoningEffort)
-      if (!result.ok) { setNote(t('chat.modelSwitchFailed')); return }
+      const targetModel = models.groups
+        .find((group) => group.id === provider)?.models
+        .find((entry) => entry.id === model)
+      const targetEfforts = targetModel?.reasoning?.efforts.map((effort) => effort.id)
+      const targetReasoning = targetEfforts ? { efforts: targetEfforts } : undefined
+      const result = await effortPreference.submit(
+        { provider, model },
+        targetReasoning,
+        (intent) => submitSelection(intent.provider, intent.model, intent.reasoningEffort),
+      )
+      if (result?.ok !== true) { setNote(t('chat.modelSwitchFailed')); return }
       await refresh()
     } catch {
       setNote(t('chat.modelSwitchFailed'))
@@ -88,18 +106,39 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
       setBusy(false)
     }
   }
+
+  const chooseEffort = async (provider: string, model: string, nextEffort: string) => {
+    if (!models || busy) return
+    setBusy(true); setNote('')
+    try {
+      const effort = nextEffort === '' ? undefined : nextEffort
+      const result = await submitSelection(provider, model, effort)
+      if (result?.ok !== true) { setNote(t('chat.modelSwitchFailed')); return }
+      effortPreference.remember({ provider, model }, effort)
+      await refresh()
+    } catch {
+      setNote(t('chat.modelSwitchFailed'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const failures = models?.failures ?? []
   const state: ModelPickerState = models && models.groups.length > 0
     ? 'ready'
     : note ? 'unavailable' : models ? 'empty' : 'loading'
   useEffect(() => { onStateChange?.(state) }, [state, onStateChange])
   if (!inlineSetup && (state === 'empty' || state === 'unavailable')) return null
   if (!models || models.groups.length === 0) {
+    const emptyText = note
+      || (failures.length > 0 ? t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) }) : '')
+      || (models ? t('chat.noModels') : '')
     return (
       <Flex className="model-picker" align="center" gap="2" wrap="wrap" minWidth="0">
         <Text size="1" color="gray">
-          {note || (models ? t('chat.noModels') : <ActivityText>
+          {emptyText || <ActivityText>
             {t('common.loading')}
-          </ActivityText>)}
+          </ActivityText>}
         </Text>
         <Button type="button" size="sm" variant="secondary" onClick={() => void refresh()}>
           {t('common.retry')}
@@ -122,11 +161,18 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
     ? `${models.groups.find((group) => group.id === models.current.provider)?.name ?? models.current.provider} · ${currentCatalogModel.name || currentCatalogModel.id}`
     : models.current.model
   const efforts = currentCatalogModel?.reasoning?.efforts ?? []
-  const effortValue = models.current.reasoningEffort ?? currentCatalogModel?.reasoning?.defaultEffort ?? ''
-  const effortOptions = efforts.map((effort) => ({ value: effort.id, label: effortDisplay(effort.id, effort.name) }))
-  const selectedEffort = efforts.find((effort) => effort.id === effortValue)
-  const effortName = effortDisplay(effortValue, selectedEffort?.name) || t('select.unselected')
+  const explicitEffort = models.current.reasoningEffort
+  const displayEffortId = explicitEffort ?? currentCatalogModel?.reasoning?.defaultEffort ?? ''
+  const effortOptions = [
+    { value: '', label: t('chat.effortDefault') },
+    ...efforts.map((effort) => ({ value: effort.id, label: effortDisplay(effort.id, effort.name) })),
+  ]
+  const selectedEffort = efforts.find((effort) => effort.id === displayEffortId)
+  const effortName = effortDisplay(displayEffortId, selectedEffort?.name) || t('chat.effortDefault')
   const effortLabel = t('chat.effortTrigger', { name: effortName })
+  const effortSelectValue = explicitEffort !== undefined && effortOptions.some((option) => option.value === explicitEffort)
+    ? explicitEffort
+    : ''
   return (
     <Flex direction="column" gap="2" minWidth="0">
     <Flex className="model-picker" align="center" gap="1" wrap="nowrap" minWidth="0">
@@ -141,24 +187,28 @@ export function ModelPicker({ ctx, session, onConfigure, onStateChange, inlineSe
         options={options}
         onChange={(next) => {
           const parsed = parseRouteKey(next)
-          if (parsed) void choose(parsed[0], parsed[1])
+          if (parsed) void chooseModel(parsed[0], parsed[1])
         }} />
       {efforts.length > 0 ? <Flex className="model-effort" flexShrink="0">
         <Select
-          value={effortOptions.some((option) => option.value === effortValue) ? effortValue : ''}
-          placeholder={t('select.unselected')}
+          value={effortSelectValue}
+          placeholder={t('chat.effortDefault')}
           selectedLabel={effortLabel}
           aria-label={t('chat.reasoning')}
           title={t('chat.effortValue', { name: effortName })}
           align="end"
           disabled={busy || disabled}
           options={effortOptions}
-          onChange={(next) => { void choose(models.current.provider, models.current.model, next) }} />
+          onChange={(next) => { void chooseEffort(models.current.provider, models.current.model, next) }} />
       </Flex> : null}
       {note ? <Text size="1" className="warning" color="red" role="alert">
         {note}
       </Text> : null}
     </Flex>
+    {failures.length > 0 ? <Notice tone="warning"
+      action={<Button type="button" size="sm" variant="secondary" onClick={() => void refresh()}>{t('common.retry')}</Button>}>
+      {t('models.catalogPartialFailure', { details: formatCatalogFailures(failures) })}
+    </Notice> : null}
     {!busy && !note && currentModelNeedsKey(models.current.provider, providers) ? <Flex align="center" gap="2" wrap="wrap" role="status">
       <Text size="2" color="gray">{t('chat.modelKeyMissing')}</Text>
       <Button type="button" size="sm" variant="secondary" onClick={onConfigure}>
