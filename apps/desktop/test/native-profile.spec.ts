@@ -166,6 +166,136 @@ describe('native profile merge', () => {
     expect(merged).toMatch(/author-legacy/)
   })
 
+  it('drops removed legacy upstream UI ids and strips legacy disabled overrides on auxiliary-model entries', () => {
+    const previous = [
+      '- id: ui-settings-plugin-inventory',
+      '  disabled: true',
+      '- id: ui-workflow-run',
+      '  disabled: true',
+      '- id: ui-settings-plugins',
+      '  disabled: true',
+      '- id: auxiliary-model',
+      '  disabled: true',
+      '- id: auxiliary-model-session-title',
+      '  disabled: true',
+      '- id: author-override',
+      '  disabled: true',
+      '',
+    ].join('\n')
+    const template = '- id: ui-settings-models\n  disabled: true\n'
+    const merged = mergeProfilePatch(template, previous)
+    expect(merged).not.toContain('ui-settings-plugin-inventory')
+    expect(merged).not.toContain('ui-workflow-run')
+    expect(merged).not.toContain('ui-settings-plugins')
+    expect(merged).not.toContain('auxiliary-model')
+    expect(merged).not.toContain('auxiliary-model-session-title')
+    expect(merged).toMatch(/- id: ui-settings-models\r?\n\s+disabled: true/)
+    expect(merged).toMatch(/- id: author-override\r?\n\s+disabled: true/)
+  })
+
+  it('strips disabled: true while preserving extra user config on auxiliary-model entries', () => {
+    const previous = [
+      '- id: auxiliary-model',
+      '  disabled: true',
+      '  config:',
+      '    model: custom-aux',
+      '- id: auxiliary-model-session-title',
+      '  disabled: true',
+      '  config:',
+      '    provider: custom-title',
+      '',
+    ].join('\n')
+    const merged = mergeProfilePatch('[]\n', previous)
+    expect(merged).toContain('id: auxiliary-model')
+    expect(merged).toContain('model: custom-aux')
+    expect(merged).toContain('id: auxiliary-model-session-title')
+    expect(merged).toContain('provider: custom-title')
+    expect(merged).not.toMatch(/disabled:\s*true/)
+  })
+
+  it('keeps auxiliary-model entries that are not disabled: true', () => {
+    const previous = [
+      '- id: auxiliary-model',
+      '  disabled: false',
+      '  config:',
+      '    keep: yes',
+      '- id: auxiliary-model-session-title',
+      '  config:',
+      '    enabledByDefault: true',
+      '',
+    ].join('\n')
+    const merged = mergeProfilePatch('[]\n', previous)
+    expect(merged).toMatch(/- id: auxiliary-model\r?\n\s+disabled: false\r?\n\s+config:\r?\n\s+keep: yes/)
+    expect(merged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+config:\r?\n\s+enabledByDefault: true/)
+  })
+
+  it('falls back to the template entry when a templated auxiliary-model row only had legacy disabled: true', () => {
+    const template = '- id: auxiliary-model\n  config:\n    mode: native\n'
+    const previous = '- id: auxiliary-model\n  disabled: true\n'
+    const merged = mergeProfilePatch(template, previous)
+    expect(merged).toContain('mode: native')
+    expect(merged).not.toMatch(/disabled:\s*true/)
+  })
+
+  it('preserves user disabled: true on auxiliary-model entries when cleanupLegacyAuxiliaryDisabled is false while still dropping dead UI ids', () => {
+    const previous = [
+      '- id: ui-settings-plugin-inventory',
+      '  disabled: true',
+      '- id: ui-workflow-run',
+      '  disabled: true',
+      '- id: ui-settings-plugins',
+      '  disabled: true',
+      '- id: auxiliary-model',
+      '  disabled: true',
+      '- id: auxiliary-model-session-title',
+      '  disabled: true',
+      '  config:',
+      '    maxTitleLength: 32',
+      '',
+    ].join('\n')
+    const merged = mergeProfilePatch('[]\n', previous, { cleanupLegacyAuxiliaryDisabled: false })
+    expect(merged).not.toContain('ui-settings-plugin-inventory')
+    expect(merged).not.toContain('ui-workflow-run')
+    expect(merged).not.toContain('ui-settings-plugins')
+    expect(merged).toMatch(/- id: auxiliary-model\r?\n\s+disabled: true/)
+    expect(merged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true\r?\n\s+config:\r?\n\s+maxTitleLength: 32/)
+  })
+
+  it('re-homes YAML anchors referenced by surviving nodes when legacy rows are dropped', async () => {
+    const { parseDocument } = await import('yaml')
+    const previous = [
+      '- id: ui-settings-plugins',
+      '  disabled: true',
+      '  config: &sharedConfig',
+      '    nested: &innerVal',
+      '      mode: custom',
+      '- id: auxiliary-model',
+      '  disabled: &legacyDisabled true',
+      '- id: ui-workflow-run',
+      '  disabled: true',
+      '  config: &wrapperConfig',
+      '    ref: *innerVal',
+      '- id: author-a',
+      '  disabled: *legacyDisabled',
+      '  config: *wrapperConfig',
+      '- id: author-b',
+      '  disabled: *legacyDisabled',
+      '  config: *sharedConfig',
+      '',
+    ].join('\n')
+    const merged = mergeProfilePatch('[]\n', previous, { cleanupLegacyAuxiliaryDisabled: true })
+    expect(merged).not.toContain('ui-settings-plugins')
+    expect(merged).not.toContain('ui-workflow-run')
+    expect(merged).not.toContain('id: auxiliary-model')
+    const doc = parseDocument(merged)
+    expect(doc.errors).toEqual([])
+    const parsed = doc.toJS() as Array<{ id: string; disabled?: unknown; config?: unknown }>
+    expect(parsed).toEqual([
+      { id: 'author-a', disabled: true, config: { ref: { mode: 'custom' } } },
+      { id: 'author-b', disabled: true, config: { nested: { mode: 'custom' } } },
+    ])
+  })
+
   it('keeps executable tags, anchors and author comments from the previous patch', () => {
     const previous = '# author config and shared anchor\n- id: fixture\n  config: &shared\n    evaluator: !!js |\n      ({ fixture: true })\n- id: reference\n  config: *shared\n'
     const merged = mergeProfilePatch('[]\n', previous)

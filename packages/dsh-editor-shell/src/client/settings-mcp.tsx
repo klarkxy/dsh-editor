@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type {
   McpManagedServerStatus,
+  McpOAuthAttemptView,
   McpProbeResult,
 } from '../dsh-compat.ts'
 import {
@@ -54,7 +55,10 @@ export type McpStatusBadge = {
   detail?: string
 }
 
-export function statusPresentation(status: McpManagedServerStatus): McpStatusBadge {
+export function statusPresentation(
+  status: McpManagedServerStatus,
+  authorization?: McpOAuthAttemptView,
+): McpStatusBadge {
   switch (status.state) {
     case 'connected':
       return {
@@ -84,6 +88,19 @@ export function statusPresentation(status: McpManagedServerStatus): McpStatusBad
         label: t('mcp.statusWaitingCredentials'),
         detail: status.lastError,
       }
+    case 'waiting-authorization': {
+      const errorText = status.lastError?.trim() || authorization?.lastError?.trim()
+      const detail = errorText
+        ? (status.reason ? `${errorText} (${status.reason})` : errorText)
+        : (status.reason
+            ? `${t('mcp.statusWaitingAuthorizationHint')} (${status.reason})`
+            : t('mcp.statusWaitingAuthorizationHint'))
+      return {
+        tone: 'warning',
+        label: t('mcp.statusWaitingAuthorization'),
+        detail,
+      }
+    }
     case 'disabled':
       return {
         tone: 'neutral',
@@ -111,6 +128,19 @@ export function statusPresentation(status: McpManagedServerStatus): McpStatusBad
         tone: 'danger',
         label: t('mcp.statusFailed'),
         ...(status.lastError ? { detail: status.lastError } : {}),
+      }
+    }
+    default: {
+      const unknown = status as { state?: unknown; lastError?: unknown }
+      const stateName = typeof unknown?.state === 'string' && unknown.state.length > 0 ? unknown.state : undefined
+      const lastError = typeof unknown?.lastError === 'string' && unknown.lastError.trim().length > 0
+        ? unknown.lastError.trim()
+        : undefined
+      const detail = lastError ?? stateName
+      return {
+        tone: 'neutral',
+        label: t('mcp.statusUnknown'),
+        ...(detail ? { detail } : {}),
       }
     }
   }
@@ -172,6 +202,7 @@ function ProbeNotice(props: {
 
 export function McpServerRowView(props: {
   row: McpServerRow
+  authorization?: McpOAuthAttemptView
   toggling: boolean
   probing: boolean
   restarting: boolean
@@ -184,7 +215,11 @@ export function McpServerRowView(props: {
   onDismissProbe(): void
 }): ReactNode {
   const { row } = props
-  const statusInfo = statusPresentation(row.status)
+  const statusInfo = statusPresentation(row.status, props.authorization)
+  const detailText = statusInfo.detail ?? (props.authorization?.lastError?.trim() || undefined)
+  const detailColor = statusInfo.tone === 'warning'
+    ? 'amber'
+    : (statusInfo.tone === 'danger' ? 'red' : 'gray')
   const summary = summarizeMcpServerRow(row)
   const sourceBadge = sourceBadgeLabel(row)
   const transportLabel = row.config
@@ -210,9 +245,9 @@ export function McpServerRowView(props: {
               {summary}
             </Text>
           ) : null}
-          {statusInfo.detail ? (
-            <Text as="p" size="1" color="red" className="dsh-mcp-row__detail">
-              {statusInfo.detail}
+          {detailText ? (
+            <Text as="p" size="1" color={detailColor} className="dsh-mcp-row__detail">
+              {detailText}
             </Text>
           ) : null}
         </div>
@@ -614,22 +649,26 @@ export function McpSettingsContent(props: {
           />
         ) : (
           <ul className="dsh-mcp-list" data-testid="dsh-mcp-list">
-            {snapshot.rows.map((row) => (
-              <McpServerRowView
-                key={row.name}
-                row={row}
-                toggling={props.togglingName === row.name}
-                probing={props.probingName === row.name}
-                restarting={props.restartingName === row.name}
-                probeOutcome={props.probeOutcomes.get(row.name)}
-                onToggle={(enabled) => props.onToggle(row, enabled)}
-                onProbe={() => props.onProbe(row)}
-                onRestart={() => props.onRestart(row)}
-                onEdit={() => props.onEdit(row)}
-                onDelete={() => props.onDelete(row)}
-                onDismissProbe={() => props.onDismissProbe(row.name)}
-              />
-            ))}
+            {(() => {
+              const authorizationByName = new Map(snapshot.views.map((view) => [view.name, view.authorization]))
+              return snapshot.rows.map((row) => (
+                <McpServerRowView
+                  key={row.name}
+                  row={row}
+                  authorization={authorizationByName.get(row.name)}
+                  toggling={props.togglingName === row.name}
+                  probing={props.probingName === row.name}
+                  restarting={props.restartingName === row.name}
+                  probeOutcome={props.probeOutcomes.get(row.name)}
+                  onToggle={(enabled) => props.onToggle(row, enabled)}
+                  onProbe={() => props.onProbe(row)}
+                  onRestart={() => props.onRestart(row)}
+                  onEdit={() => props.onEdit(row)}
+                  onDelete={() => props.onDelete(row)}
+                  onDismissProbe={() => props.onDismissProbe(row.name)}
+                />
+              ))
+            })()}
           </ul>
         )}
       </SettingsGroup>

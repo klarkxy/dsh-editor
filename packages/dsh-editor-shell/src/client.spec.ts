@@ -55,9 +55,41 @@ describe('shell client inject', () => {
   it('declares every Remote face the renderer reads through ctx.remote', () => {
     expect(inject).toEqual([
       'slots', 'sessions', 'workspaces', 'connection', 'configForms', 'settingsSchema', 'remote',
-      'remote.session', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account', 'remote.workspaceFiles', 'remote.officeKit', 'remote.mcpManager',
+      'remote.session', 'remote:models', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account', 'remote.workspaceFiles', 'remote.officeKit', 'remote.mcpManager',
       'uiSession', 'uiSession:sessionStatus', 'locale', 'theme', 'shortcuts',
     ])
+  })
+
+  it('resolves ctx.remote.models through the canonical remote:models inject in Cordis', async () => {
+    const catalog = vi.fn(async () => ({
+      ok: true as const,
+      value: { default: { provider: 'deepseek', model: 'deepseek-chat' }, routableProviders: ['deepseek'], groups: [], failures: [] },
+    }))
+    class Remote extends Service {
+      constructor(ctx: Context) { super(ctx, 'remote') }
+    }
+    class ModelsRemote extends Service {
+      constructor(ctx: Context) { super(ctx, 'remote:models') }
+      catalog = catalog
+    }
+    const root = new Context()
+    new Remote(root)
+    const namespace = root.plugin({ name: 'models-namespace-provider', apply(ctx: Context) { new ModelsRemote(ctx) } })
+    await namespace
+    let resolved: unknown
+    const fiber = root.plugin({
+      name: 'shell-models-namespace-regression',
+      inject: inject.filter((key) => key === 'remote' || key === 'remote:models'),
+      async apply(ctx: Context) {
+        const remote = (ctx as unknown as { remote: { models: { catalog(): Promise<unknown> } } }).remote
+        resolved = await remote.models.catalog()
+      },
+    })
+    try {
+      await fiber
+      expect(catalog).toHaveBeenCalledTimes(1)
+      expect(resolved).toMatchObject({ ok: true, value: { default: { provider: 'deepseek', model: 'deepseek-chat' } } })
+    } finally { await fiber.dispose(); await namespace.dispose() }
   })
 
   it('creates a workspace through the actual Cordis namespace declared by the shell', async () => {

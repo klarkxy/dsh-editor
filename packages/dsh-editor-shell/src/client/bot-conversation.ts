@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { WORKBENCH_RPC_CHANNEL, type BotCheckResult, type BotHistoryRow, type BotRolloverReason, type BotStateView } from 'dsh-editor-workbench/contracts'
+import { WORKBENCH_RPC_CHANNEL, type BotCheckResult, type BotHistoryRow, type BotRecap, type BotRolloverReason, type BotStateView } from 'dsh-editor-workbench/contracts'
 import { safeRpcCall } from './shared.ts'
 import { readModels, selectModel, send } from '../adapter.ts'
 import type { SessionFace, SessionId } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
 import { BOT_SETTINGS_DEFAULTS, decodeBotSettings, type BotSettings } from '../bot-settings.ts'
-import { idleRecapDue, rolloverGuardBlocked, rolloverReasonAfterTurn, rolloverReasonOnSubmit, type BotGuard } from '../model/bot-conversation.ts'
+import { rolloverGuardBlocked, rolloverReasonAfterTurn, rolloverReasonOnSubmit, type BotGuard } from '../model/bot-conversation.ts'
 
 /** ui-bot namespace values via the client settings scope; defaults when unavailable. */
 export function useBotSettings(ctx: ShellContext): BotSettings {
@@ -44,6 +44,29 @@ export type SegmentTimeline = {
   recapText?: string
 }
 
+/**
+ * Monotonic merge of two `BotRecap` values comparing `(sessionId, afterSeq, createdAt)`.
+ * Never regresses a known recap back to `undefined` or an older entry.
+ */
+export function mergeRecap(
+  prev: BotRecap | undefined,
+  next: BotRecap | undefined,
+): BotRecap | undefined {
+  if (!prev) return next
+  if (!next) return prev
+  if (prev.sessionId === next.sessionId) {
+    if (next.afterSeq !== prev.afterSeq) return next.afterSeq > prev.afterSeq ? next : prev
+    if (next.createdAt !== prev.createdAt) return next.createdAt > prev.createdAt ? next : prev
+    return prev.text === next.text ? prev : next
+  }
+  if (next.createdAt !== prev.createdAt) return next.createdAt > prev.createdAt ? next : prev
+  if (next.afterSeq !== prev.afterSeq) return next.afterSeq > prev.afterSeq ? next : prev
+  return next
+}
+
+type TargetModelSelection = { provider: string; model: string; reasoningEffort?: string }
+type PendingOpenSegment = { sessionId: SessionId; targetModel?: TargetModelSelection }
+
 export type BotConversationState = {
   state?: BotStateView
   history: SegmentTimeline[]
@@ -52,23 +75,25 @@ export type BotConversationState = {
   /** Segments hidden by the load-earlier cap, oldest first. */
   hiddenSegments: number
   showEarlier(count: number): void
-  refresh(): Promise<void>
-  rollover(reason: BotRolloverReason, targetModel?: { provider: string; model: string; reasoningEffort?: string }): Promise<boolean>
-  onSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId }>
+  refresh(targetSessionId?: SessionId): Promise<void>
+  rollover(reason: BotRolloverReason, targetModel?: TargetModelSelection): Promise<boolean>
+  onSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }>
   onTurnEnded(): void
   markActivity(): void
 }
 
 const EARLIER_CHUNK = 2
+const IDLE_REFRESH_THROTTLE_MS = 1000
 
 export function useBotConversation({
   ctx,
   workspaceId,
   session,
-  workspaceIdFor,
+  workspaceIdFor: _workspaceIdFor,
   running,
   pendingCount,
   botSettings,
+  hidden = false,
 }: {
   ctx: ShellContext
   workspaceId?: string
@@ -77,6 +102,7 @@ export function useBotConversation({
   running: boolean
   pendingCount: number
   botSettings: { idleRecapMinutes: number; cacheTtlMinutes: number }
+  hidden?: boolean
 }): BotConversationState {
   const sessionId = session?.sessionId as SessionId | undefined
   const [state, setState] = useState<BotStateView>()
@@ -86,42 +112,160 @@ export function useBotConversation({
   const [rollingFailed, setRollingFailed] = useState(false)
   const rollingRef = useRef(false)
   const rolledTo = useRef<SessionId | undefined>()
+  const pendingOpenRef = useRef<PendingOpenSegment | undefined>()
   const deferredReason = useRef<BotRolloverReason | undefined>()
-  const lastPreparedSeq = useRef<number | undefined>()
-  const lastActivity = useRef<number | undefined>()
-  const lastKnownSeq = useRef<number | undefined>()
   const wasRunning = useRef(false)
+  const wasHiddenRef = useRef(hidden)
   const guardRef = useRef({ running, pendingCount })
   guardRef.current = { running, pendingCount }
   const loadedSegments = useRef(new Set<string>())
+  const historyRef = useRef<SegmentTimeline[]>(history)
+  historyRef.current = history
+  const refreshTicket = useRef(0)
+  const activeSessionRef = useRef<SessionId | undefined>(sessionId)
+  activeSessionRef.current = sessionId
+  const lastUserActivityAtRef = useRef(Date.now())
+  const lastIdleRefreshAtRef = useRef(0)
+  const idleRecapMinutesRef = useRef(botSettings.idleRecapMinutes)
+  idleRecapMinutesRef.current = botSettings.idleRecapMinutes
 
-  const refresh = useCallback(async () => {
-    if (!sessionId) return
-    const result = await botRpc<BotStateView>(ctx, 'bot.state', { sessionId })
-    if (result.ok) setState(result.value)
+  const refresh = useCallback(async (targetSessionId?: SessionId) => {
+    const id = targetSessionId ?? sessionId
+    if (!id) return
+    const ticket = ++refreshTicket.current
+    const result = await botRpc<BotStateView>(ctx, 'bot.state', { sessionId: id })
+    if (result.ok && ticket === refreshTicket.current) {
+      setState((prev) => {
+        const next = result.value
+        const prevLatest = prev?.latestRecap
+        const targetSegment = next.current ?? id
+        const mergedLatest = prevLatest && prevLatest.sessionId === targetSegment
+          ? mergeRecap(prevLatest, next.latestRecap)
+          : next.latestRecap
+        if (!mergedLatest) return next
+        const sameAsNext = mergedLatest === next.latestRecap
+        const hasRecap = next.recaps.some(
+          (item) => item.sessionId === mergedLatest.sessionId
+            && item.afterSeq === mergedLatest.afterSeq
+            && item.createdAt === mergedLatest.createdAt,
+        )
+        if (sameAsNext && hasRecap) return next
+        return {
+          ...next,
+          latestRecap: mergedLatest,
+          recaps: hasRecap ? next.recaps : [...next.recaps, mergedLatest],
+        }
+      })
+    }
   }, [ctx, sessionId])
+
+  const syncRecapFromCheck = useCallback((check: BotCheckResult | undefined) => {
+    const latestRecap = check?.latestRecap
+    if (!latestRecap) return
+    setState((current) => {
+      if (!current) return current
+      const merged = mergeRecap(current.latestRecap, latestRecap)
+      if (!merged) return current
+      const prev = current.latestRecap
+      const latestUnchanged = prev !== undefined
+        && prev.sessionId === merged.sessionId
+        && prev.afterSeq === merged.afterSeq
+        && prev.createdAt === merged.createdAt
+        && prev.text === merged.text
+      const exists = current.recaps.some(
+        (item) => item.sessionId === merged.sessionId
+          && item.afterSeq === merged.afterSeq
+          && item.createdAt === merged.createdAt,
+      )
+      if (latestUnchanged && exists) return current
+      return {
+        ...current,
+        latestRecap: merged,
+        recaps: exists ? current.recaps : [...current.recaps, merged],
+      }
+    })
+  }, [])
 
   useEffect(() => {
     void refresh()
     deferredReason.current = undefined
-    lastPreparedSeq.current = undefined
-    lastActivity.current = undefined
-    lastKnownSeq.current = undefined
+    pendingOpenRef.current = undefined
     wasRunning.current = false
     loadedSegments.current.clear()
     setEarlier(0)
   }, [refresh])
 
-  /* Previous segments stitched newest-last, capped by the load-earlier chunk. */
+  /* Refresh persisted bot.state when the partner panel becomes visible again. */
   useEffect(() => {
-    const segments = (state?.segments ?? []).filter((segment) => segment.sessionId !== state?.current)
+    const becameVisible = wasHiddenRef.current && !hidden
+    wasHiddenRef.current = hidden
+    if (becameVisible && sessionId) void refresh()
+  }, [hidden, sessionId, refresh])
+
+  /* Refresh persisted bot.state (including host-computed latestRecap) on
+     window focus, tab visibility, and foreground return after an idle gap,
+     without client polling or cold LLM calls. */
+  useEffect(() => {
+    if (!sessionId) return
+    const onFocus = () => { void refresh() }
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void refresh()
+      }
+    }
+    const onUserActivity = () => {
+      const now = Date.now()
+      const prev = lastUserActivityAtRef.current
+      lastUserActivityAtRef.current = now
+      const thresholdMs = idleRecapMinutesRef.current * 60_000
+      if (
+        thresholdMs > 0
+        && now - prev >= thresholdMs
+        && now - lastIdleRefreshAtRef.current >= IDLE_REFRESH_THROTTLE_MS
+      ) {
+        lastIdleRefreshAtRef.current = now
+        void refresh()
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', onFocus)
+      window.addEventListener('pointerdown', onUserActivity, { passive: true })
+      window.addEventListener('keydown', onUserActivity, { passive: true })
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibility)
+    }
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', onFocus)
+        window.removeEventListener('pointerdown', onUserActivity)
+        window.removeEventListener('keydown', onUserActivity)
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibility)
+      }
+    }
+  }, [sessionId, refresh])
+
+  /* Previous segments stitched newest-last, capped by the load-earlier chunk.
+     Compute each segment's next-segment start time from the full segments list
+     before filtering out state.current and the currently displayed sessionId,
+     so an unopened new segment never skews the prior segment's marker time. */
+  useEffect(() => {
+    const allSegments = state?.segments ?? []
+    const nextStartedAtBySessionId = new Map<string, number>()
+    for (let index = 0; index < allSegments.length - 1; index++) {
+      nextStartedAtBySessionId.set(allSegments[index]!.sessionId, allSegments[index + 1]!.startedAt)
+    }
+    const segments = allSegments.filter(
+      (segment) => segment.sessionId !== state?.current && segment.sessionId !== sessionId,
+    )
     if (!segments.length) { setHistory((current) => current.length ? [] : current); return }
     const wanted = segments.slice(-Math.max(1, EARLIER_CHUNK + earlier))
     setHistory((current) => {
       const next = wanted.map((segment) => {
         const recap = [...(state?.recaps ?? [])].reverse().find((item) => item.sessionId === segment.sessionId)
-        const index = segments.indexOf(segment)
-        const markerAt = segments[index + 1]?.startedAt ?? (state?.current ? state.segments.find((item) => item.sessionId === state.current)?.startedAt : undefined)
+        const markerAt = nextStartedAtBySessionId.get(segment.sessionId)
         const existing = current.find((item) => item.sessionId === segment.sessionId)
         return existing
           ? { ...existing, recapText: recap?.text, markerAt }
@@ -131,18 +275,21 @@ export function useBotConversation({
         || (item.sessionId === current[i]?.sessionId && item.rows === current[i]?.rows && item.failed === current[i]?.failed && item.recapText === current[i]?.recapText && item.markerAt === current[i]?.markerAt))
       return same ? current : next
     })
+    const snapshotHistory = historyRef.current
     const missing = wanted.filter((segment) =>
-      !history.find((item) => item.sessionId === segment.sessionId && (item.rows || item.failed))
+      !snapshotHistory.find((item) => item.sessionId === segment.sessionId && (item.rows || item.failed))
       && !loadedSegments.current.has(segment.sessionId))
     for (const segment of missing) {
       loadedSegments.current.add(segment.sessionId)
-      void botRpc<{ rows: BotHistoryRow[]; missing?: boolean }>(ctx, 'bot.history', { sessionId, segmentSessionId: segment.sessionId }).then((result) => {
+      const requestSessionId = sessionId
+      void botRpc<{ rows: BotHistoryRow[]; missing?: boolean }>(ctx, 'bot.history', { sessionId: requestSessionId, segmentSessionId: segment.sessionId }).then((result) => {
+        if (activeSessionRef.current !== requestSessionId) return
         setHistory((current) => current.map((item) => item.sessionId === segment.sessionId
           ? result.ok ? { ...item, rows: result.value.rows, missing: result.value.missing } : { ...item, failed: true }
           : item))
       })
     }
-  }, [state, earlier, history, ctx, sessionId])
+  }, [state, earlier, ctx, sessionId])
 
   const guard = (): BotGuard => {
     const inputs = guardRef.current
@@ -155,32 +302,109 @@ export function useBotConversation({
     return result.ok ? result.value : undefined
   }, [ctx, sessionId])
 
-  const rollover = useCallback(async (reason: BotRolloverReason, targetModel?: { provider: string; model: string; reasoningEffort?: string }): Promise<boolean> => {
+  const rollover = useCallback(async (reason: BotRolloverReason, targetModel?: TargetModelSelection): Promise<boolean> => {
     if (!sessionId || !workspaceId || rollingRef.current) return false
     rollingRef.current = true
+    rolledTo.current = undefined
     setRolling(true)
     setRollingFailed(false)
-    let newId: SessionId | undefined
+    let newId: SessionId | undefined = pendingOpenRef.current?.sessionId
+    let attachedTargetModel: TargetModelSelection | undefined = pendingOpenRef.current?.targetModel
+    let attached = Boolean(newId)
     try {
-      newId = await ctx.uiWorkspace.createSession(workspaceId as never)
-      if (targetModel) {
-        const result = await selectModel(ctx.remote.session, newId, targetModel.provider as string, targetModel.model as string, targetModel.reasoningEffort)
-        if (!result.ok) throw new Error('model selection failed')
+      if (newId) {
+        if (targetModel) {
+          const modelChanged = !attachedTargetModel
+            || attachedTargetModel.provider !== targetModel.provider
+            || attachedTargetModel.model !== targetModel.model
+          const effortChanged = attachedTargetModel?.reasoningEffort !== targetModel.reasoningEffort
+          if (modelChanged || effortChanged) {
+            const result = await selectModel(ctx.remote.session, newId, targetModel.provider as string, targetModel.model as string, targetModel.reasoningEffort)
+            if (!result.ok) throw new Error('model selection failed')
+            const confirmed = result.value?.selected
+            const resolvedProvider = confirmed?.provider ?? targetModel.provider
+            const resolvedModel = confirmed?.model ?? targetModel.model
+            const resolvedEffort = confirmed?.reasoningEffort ?? targetModel.reasoningEffort
+            const nextTargetModel: TargetModelSelection = {
+              provider: resolvedProvider,
+              model: resolvedModel,
+              ...(resolvedEffort !== undefined ? { reasoningEffort: resolvedEffort } : {}),
+            }
+            if (modelChanged) {
+              const attach = await botRpc<{ handoffMode?: string }>(ctx, 'bot.attach', {
+                sessionId: newId,
+                fromSessionId: sessionId,
+                reason,
+                targetModel: { provider: resolvedProvider, model: resolvedModel },
+              })
+              if (!attach.ok) throw new Error('attach failed')
+            }
+            attachedTargetModel = nextTargetModel
+          }
+        }
       } else {
-        /* Copy the current selection when the read succeeds; keep defaults otherwise. */
-        const models = await readModels(ctx.remote.session, { sessionId } as SessionFace)
-        const current = models.ok ? models.value.current : undefined
-        if (current?.provider && current.model) await selectModel(ctx.remote.session, newId, current.provider as string, current.model as string, current.reasoningEffort ?? undefined)
+        newId = await ctx.uiWorkspace.createSession(workspaceId as never)
+        let resolvedTargetModel: { provider: string; model: string } | undefined
+        let nextAttachedTargetModel: TargetModelSelection | undefined
+        if (targetModel) {
+          const result = await selectModel(ctx.remote.session, newId, targetModel.provider as string, targetModel.model as string, targetModel.reasoningEffort)
+          if (!result.ok) throw new Error('model selection failed')
+          const confirmed = result.value?.selected
+          const resolvedProvider = confirmed?.provider ?? targetModel.provider
+          const resolvedModel = confirmed?.model ?? targetModel.model
+          const resolvedEffort = confirmed?.reasoningEffort ?? targetModel.reasoningEffort
+          resolvedTargetModel = { provider: resolvedProvider, model: resolvedModel }
+          nextAttachedTargetModel = {
+            provider: resolvedProvider,
+            model: resolvedModel,
+            ...(resolvedEffort !== undefined ? { reasoningEffort: resolvedEffort } : {}),
+          }
+        } else {
+          /* Copy the current selection from the live session when available; keep defaults otherwise. */
+          const liveSession = (session?.sessionId === sessionId ? session : undefined) ?? ctx.sessions?.binding?.(sessionId)?.session
+          if (liveSession) {
+            const models = await readModels(ctx.remote, liveSession)
+            const current = models.ok ? models.value.current : undefined
+            if (current?.provider && current.model) {
+              const selected = await selectModel(ctx.remote.session, newId, current.provider as string, current.model as string, current.reasoningEffort ?? undefined)
+              if (!selected.ok) throw new Error('model selection failed')
+              const confirmed = selected.value?.selected
+              const resolvedProvider = confirmed?.provider ?? current.provider
+              const resolvedModel = confirmed?.model ?? current.model
+              const resolvedEffort = confirmed?.reasoningEffort ?? (current.reasoningEffort ?? undefined)
+              resolvedTargetModel = { provider: resolvedProvider, model: resolvedModel }
+              nextAttachedTargetModel = {
+                provider: resolvedProvider,
+                model: resolvedModel,
+                ...(resolvedEffort !== undefined ? { reasoningEffort: resolvedEffort } : {}),
+              }
+            }
+          }
+        }
+        const attach = await botRpc<{ handoffMode?: string }>(ctx, 'bot.attach', {
+          sessionId: newId,
+          fromSessionId: sessionId,
+          reason,
+          ...(resolvedTargetModel ? { targetModel: resolvedTargetModel } : {}),
+        })
+        if (!attach.ok) throw new Error('attach failed')
+        attached = true
+        attachedTargetModel = nextAttachedTargetModel
       }
-      const attach = await botRpc<{ handoffMode?: string }>(ctx, 'bot.attach', { sessionId: newId, fromSessionId: sessionId, reason })
-      if (!attach.ok) throw new Error('attach failed')
       await ctx.uiWorkspace.openSession(newId)
+      pendingOpenRef.current = undefined
       rolledTo.current = newId
-      await refresh()
+      await refresh(newId)
       return true
     } catch {
       setRollingFailed(true)
-      if (newId) {
+      if (newId && attached) {
+        /* Host current segment already moved to newId; keep it unarchived for retry/recovery. */
+        pendingOpenRef.current = {
+          sessionId: newId,
+          ...(attachedTargetModel ? { targetModel: attachedTargetModel } : {}),
+        }
+      } else if (newId) {
         try { await ctx.workspaces.archiveSession(newId) } catch { /* best effort */ }
       }
       return false
@@ -188,29 +412,65 @@ export function useBotConversation({
       rollingRef.current = false
       setRolling(false)
     }
-  }, [ctx, sessionId, workspaceId, refresh])
+  }, [ctx, session, sessionId, workspaceId, refresh])
 
-  const onSubmit = useCallback(async (): Promise<{ rolled: boolean; sessionId?: SessionId }> => {
+  const onSubmit = useCallback(async (): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }> => {
+    if (pendingOpenRef.current) {
+      const pending = pendingOpenRef.current
+      if (rolloverGuardBlocked(guard())) return { rolled: false, blocked: true }
+      rollingRef.current = true
+      rolledTo.current = undefined
+      setRolling(true)
+      setRollingFailed(false)
+      try {
+        await ctx.uiWorkspace.openSession(pending.sessionId)
+        pendingOpenRef.current = undefined
+        rolledTo.current = pending.sessionId
+        await refresh(pending.sessionId)
+        return { rolled: true, sessionId: pending.sessionId }
+      } catch {
+        setRollingFailed(true)
+        return { rolled: false, blocked: true }
+      } finally {
+        rollingRef.current = false
+        setRolling(false)
+      }
+    }
     const check = await checkNow()
+    syncRecapFromCheck(check)
     const reason = check ? rolloverReasonOnSubmit(check, botSettings.cacheTtlMinutes, Date.now()) : undefined
     /* The guard reads live inputs through the ref: the check above may have
        taken seconds, and pending items can appear while it is in flight. */
-    if (reason && !rolloverGuardBlocked(guard()) && await rollover(reason)) {
-      return { rolled: true, sessionId: rolledTo.current }
+    if (reason && !rolloverGuardBlocked(guard())) {
+      if (await rollover(reason)) {
+        return { rolled: true, sessionId: rolledTo.current }
+      }
+      if (pendingOpenRef.current) {
+        return { rolled: false, blocked: true }
+      }
     }
     return { rolled: false }
-  }, [checkNow, botSettings.cacheTtlMinutes, rollover])
+  }, [ctx, refresh, checkNow, syncRecapFromCheck, botSettings.cacheTtlMinutes, rollover])
 
   const onTurnEnded = useCallback(() => {
     void (async () => {
       const check = await checkNow()
+      syncRecapFromCheck(check)
       const reason = check ? rolloverReasonAfterTurn(check) : undefined
-      if (!reason) return
-      if (rolloverGuardBlocked(guard())) { deferredReason.current = reason; return }
+      if (!reason) {
+        await refresh()
+        return
+      }
+      if (rolloverGuardBlocked(guard())) {
+        deferredReason.current = reason
+        await refresh()
+        return
+      }
       deferredReason.current = undefined
-      await rollover(reason)
+      const rolled = await rollover(reason)
+      if (!rolled) await refresh()
     })()
-  }, [checkNow, rollover])
+  }, [checkNow, syncRecapFromCheck, rollover, refresh])
 
   useEffect(() => {
     if (wasRunning.current && !running) onTurnEnded()
@@ -224,35 +484,9 @@ export function useBotConversation({
     wasRunning.current = running
   }, [running, pendingCount, onTurnEnded, rollover])
 
-  /* Idle recap tick (60 s): bot.check reads the whole session log and meters
-     tokens, so the tick skips the RPC unless the activity baseline still needs
-     seeding (once after open) or the author has been idle past the setting. */
-  useEffect(() => {
-    const tick = setInterval(() => {
-      void (async () => {
-        const baseline = lastActivity.current
-        const idleEnough = baseline !== undefined && Date.now() - baseline >= botSettings.idleRecapMinutes * 60_000
-        if (baseline !== undefined && !idleEnough) return
-        const check = await checkNow()
-        if (!check) return
-        const activity = Math.max(baseline ?? 0, check.lastActivityAt ?? 0)
-        lastActivity.current = Math.max(lastActivity.current ?? 0, activity)
-        if (baseline !== undefined && check.lastMessageSeq === lastKnownSeq.current) return
-        lastKnownSeq.current = check.lastMessageSeq
-        const due = idleRecapDue({
-          guard: guard(), check, idleRecapMinutes: botSettings.idleRecapMinutes,
-          lastPreparedSeq: lastPreparedSeq.current, lastActivityAt: activity || undefined, now: Date.now(),
-        })
-        if (!due) return
-        lastPreparedSeq.current = check.lastMessageSeq
-        const prepared = await botRpc<{ recap?: unknown } | { skipped: string }>(ctx, 'bot.prepareHandoff', { sessionId })
-        if (prepared.ok && 'recap' in prepared.value) await refresh()
-      })()
-    }, 60_000)
-    return () => clearInterval(tick)
-  }, [checkNow, ctx, sessionId, botSettings.idleRecapMinutes, refresh])
-
-  const markActivity = useCallback(() => { lastActivity.current = Date.now() }, [])
+  const markActivity = useCallback(() => {
+    lastUserActivityAtRef.current = Date.now()
+  }, [])
   const showEarlier = useCallback((count: number) => setEarlier((value) => value + count), [])
 
   return {
@@ -260,7 +494,10 @@ export function useBotConversation({
     history,
     rolling,
     rollingFailed,
-    hiddenSegments: Math.max(0, (state?.segments ?? []).filter((s) => s.sessionId !== state?.current).length - history.length),
+    hiddenSegments: Math.max(
+      0,
+      (state?.segments ?? []).filter((s) => s.sessionId !== state?.current && s.sessionId !== sessionId).length - history.length,
+    ),
     showEarlier,
     refresh,
     rollover,

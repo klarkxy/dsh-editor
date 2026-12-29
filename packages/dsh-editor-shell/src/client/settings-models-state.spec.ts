@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ConfigurableProviderView, CredentialView, EditorRemote, RpcResult, SettingsNamespaceView } from '../dsh-compat.ts'
 import type { SettingsDescribeFace, SettingsMirrorSnapshot } from './shared.ts'
 import type { ProviderRow, SettingsSchemaOps } from './settings-models-store.ts'
-import { managedCredentialRef, ModelsStore, nativeEnvWouldReuseClearedKey, removeProviderProfile, shouldDeleteCredentialOnClear } from './settings-models-state.ts'
+import { formatCatalogFailures, managedCredentialRef, MODEL_CATALOG_REMOTE_EVENTS, ModelsStore, nativeEnvWouldReuseClearedKey, removeProviderProfile, shouldDeleteCredentialOnClear, subscribeModelCatalogInvalidations } from './settings-models-state.ts'
 import { t } from '../i18n/index.ts'
 
 const provider: ConfigurableProviderView = { provider: 'example', settingsNs: 'models', settingsPath: ['example'] }
@@ -244,5 +244,51 @@ describe('provider deletion', () => {
     const row = store.getSnapshot().rows[0]!
     expect(row.entry.defaultBaseURL).toBe('https://generativelanguage.googleapis.com/v1beta')
     expect(row.credentialChecks?.['GEMINI_API_KEY']?.configured).toBe(true)
+  })
+
+  it('subscribes to every upstream catalog invalidation event plus connection/reset and disposes cleanly', () => {
+    const subscribedRemote: string[] = []
+    const disposedRemote: string[] = []
+    const subscribedHost: string[] = []
+    const disposedHost: string[] = []
+    const listeners = new Map<string, () => void>()
+    const ctx = {
+      remote: {
+        $on: (event: string, listener: () => void) => {
+          subscribedRemote.push(event)
+          listeners.set(event, listener)
+          return () => { disposedRemote.push(event) }
+        },
+      },
+      on: (event: string, listener: () => void) => {
+        subscribedHost.push(event)
+        listeners.set(event, listener)
+        return () => { disposedHost.push(event) }
+      },
+    }
+    const fired = vi.fn()
+    const dispose = subscribeModelCatalogInvalidations(ctx, fired)
+    expect(subscribedRemote).toEqual([...MODEL_CATALOG_REMOTE_EVENTS])
+    expect(subscribedRemote).toEqual([
+      'settings/document-updated',
+      'llm/adapters-updated',
+      'llm/models-updated',
+      'credentials/reference-updated',
+      'credentials/record-updated',
+      'auxiliary-model/changed',
+    ])
+    expect(subscribedHost).toEqual(['connection/reset'])
+    for (const listener of listeners.values()) listener()
+    expect(fired).toHaveBeenCalledTimes(7)
+    dispose()
+    expect(disposedRemote).toEqual([...MODEL_CATALOG_REMOTE_EVENTS])
+    expect(disposedHost).toEqual(['connection/reset'])
+  })
+
+  it('formats partial provider catalog failures cleanly', () => {
+    expect(formatCatalogFailures([
+      { id: 'openai', name: 'OpenAI', message: 'missing key' },
+      { id: 'gemini', name: '', message: 'timeout' },
+    ])).toBe('OpenAI: missing key、gemini: timeout')
   })
 })

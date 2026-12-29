@@ -1,7 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { createBotRpcDeps } from './deps.ts'
-import { createBotToolDeps } from './deps.ts'
+import { createBotRpcDeps, createBotToolDeps, usableWindow } from './deps.ts'
 import { inject as workbenchInject } from '../index.ts'
 import { inject as toolsInject } from '../tools/tools.ts'
 import type { BotRpcDeps } from './rpc.ts'
@@ -97,5 +96,73 @@ describe('bot runtime deps', () => {
     expect(released).toBe(false)
     held?.release()
     expect(released).toBe(true)
+  })
+
+  it('reads contextPressure, pending userQuestions, in-history support, and agent-selected usableWindow', async () => {
+    const fakeSession = {
+      id: 's-new',
+      requestHeader: () => undefined,
+      requestContext: () => undefined,
+    } as never
+    const ctx = {
+      sessions: { get: (id: string) => (id === 's-new' ? fakeSession : undefined) },
+      agents: { get: () => ({ status: 'idle', model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) } }) },
+      sessionProjections: {
+        getProjections: (_session: unknown, keys?: readonly string[]) => ({
+          values: keys?.includes('contextPressure')
+            ? { contextPressure: { projectedTokens: 40_000, contextWindow: 128_000 } }
+            : { userQuestions: { active: [{ callId: 'q1' }] } },
+        }),
+      },
+      llm: {
+        resolveModelInfo: async () => ({
+          provider: 'deepseek',
+          id: 'deepseek-chat',
+          name: 'DeepSeek',
+          context: { contextWindow: 64_000 },
+          defaultMaxTokens: 8_000,
+          systemPromptUpdate: 'in-history',
+        }),
+      },
+    } as unknown as Context
+    const deps = createBotRpcDeps(ctx)
+    expect(deps.contextPressure!(fakeSession)).toEqual({ projectedTokens: 40_000, contextWindow: 128_000 })
+    expect(deps.hasPendingInteractions!('s-new')).toBe(true)
+    expect(await deps.supportsInHistoryPromptUpdate!(fakeSession)).toBe(true)
+    expect(await deps.usableWindow!(fakeSession)).toBe(56_000)
+    expect(await deps.usableWindowForModel!('deepseek', 'deepseek-chat')).toBe(56_000)
+  })
+
+  it('resolves model default output reserve even when requestContext already supplies contextWindow', async () => {
+    const resolveModelInfo = vi.fn(async () => ({
+      provider: 'anthropic',
+      id: 'claude-test',
+      name: 'Claude',
+      context: { contextWindow: 64_000 },
+      defaultMaxTokens: 8_192,
+    }))
+    const ctx = { llm: { resolveModelInfo } } as unknown as Context
+    const session = {
+      id: 's-ctx-only',
+      requestHeader: () => ({ config: { provider: 'anthropic', model: 'claude-test' } }),
+      requestContext: () => ({ contextWindow: 128_000 }),
+    } as never
+
+    // Keeps requestContext.contextWindow (128_000) while deducting resolved defaultMaxTokens (8_192).
+    expect(await usableWindow(ctx, session)).toBe(119_808)
+    expect(resolveModelInfo).toHaveBeenCalledTimes(1)
+
+    // Deducts output reserve from an explicit knownContextWindow (e.g. contextPressure.contextWindow).
+    expect(await usableWindow(ctx, session, 100_000)).toBe(91_808)
+    expect(resolveModelInfo).toHaveBeenCalledTimes(2)
+
+    // Skips resolveModelInfo when both contextWindow and explicit maxTokens are already known.
+    const sessionWithCap = {
+      id: 's-both',
+      requestHeader: () => ({ config: { provider: 'anthropic', model: 'claude-test', maxTokens: 4_096 } }),
+      requestContext: () => ({ contextWindow: 128_000 }),
+    } as never
+    expect(await usableWindow(ctx, sessionWithCap)).toBe(123_904)
+    expect(resolveModelInfo).toHaveBeenCalledTimes(2)
   })
 })

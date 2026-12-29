@@ -17,6 +17,7 @@ import {
   ReferencePreview,
   ReferencePreviewSurface,
   referencePreviewErrorMessage,
+  resolveReferencePreviewPath,
 } from './reference-preview.tsx'
 
 vi.mock('react', async (importOriginal) => ({
@@ -136,6 +137,41 @@ describe('ReferencePreviewSurface', () => {
   })
 })
 
+describe('resolveReferencePreviewPath', () => {
+  it('resolves relative paths against POSIX workspace roots and blocks traversal', () => {
+    expect(resolveReferencePreviewPath('/work/novel', '资料/大纲.docx')).toBe('/work/novel/资料/大纲.docx')
+    expect(resolveReferencePreviewPath('/work/novel/', './资料//sub/../大纲.docx')).toBe('/work/novel/资料/大纲.docx')
+    expect(resolveReferencePreviewPath('/', '参考.pdf')).toBe('/参考.pdf')
+    expect(resolveReferencePreviewPath('/work/novel', ' 设定.pdf')).toBe('/work/novel/ 设定.pdf')
+    expect(resolveReferencePreviewPath('/work/novel', '../secret.pdf')).toBeNull()
+    expect(resolveReferencePreviewPath('/work/novel', '资料/../../secret.pdf')).toBeNull()
+    expect(resolveReferencePreviewPath('/work/novel', '.')).toBeNull()
+    expect(resolveReferencePreviewPath('/work/novel', '资料/bad\0.pdf')).toBeNull()
+    expect(resolveReferencePreviewPath(undefined, '资料/大纲.docx')).toBeNull()
+    expect(resolveReferencePreviewPath('relative/root', '资料/大纲.docx')).toBeNull()
+  })
+
+  it('resolves relative paths against Windows drive and UNC roots while blocking traversal and drive-relative inputs', () => {
+    expect(resolveReferencePreviewPath('C:\\Users\\writer\\book', '资料/大纲.docx')).toBe('C:\\Users\\writer\\book\\资料\\大纲.docx')
+    expect(resolveReferencePreviewPath('C:\\Users\\writer\\book\\', '资料\\参考.pdf')).toBe('C:\\Users\\writer\\book\\资料\\参考.pdf')
+    expect(resolveReferencePreviewPath('C:\\', '参考.pdf')).toBe('C:\\参考.pdf')
+    expect(resolveReferencePreviewPath('C:/Users/writer/book', '资料\\参考.pdf')).toBe('C:/Users/writer/book/资料/参考.pdf')
+    expect(resolveReferencePreviewPath('C:\\Users\\writer\\book', '资料\\..\\参考.pdf')).toBe('C:\\Users\\writer\\book\\参考.pdf')
+    expect(resolveReferencePreviewPath('C:\\Users\\writer\\book', '..\\secret.pdf')).toBeNull()
+    expect(resolveReferencePreviewPath('\\\\server\\share\\book', '资料/参考.pdf')).toBe('\\\\server\\share\\book\\资料\\参考.pdf')
+    expect(resolveReferencePreviewPath('\\\\server\\share\\book', '..\\other.pdf')).toBeNull()
+    expect(resolveReferencePreviewPath('C:\\Users\\writer\\book', 'C:relative.pdf')).toBeNull()
+    expect(resolveReferencePreviewPath('C:\\Users\\writer\\book', '\\rooted.pdf')).toBeNull()
+  })
+
+  it('preserves already-absolute POSIX, Windows drive, and UNC paths verbatim', () => {
+    expect(resolveReferencePreviewPath('/work/novel', '/abs/other/file.pdf')).toBe('/abs/other/file.pdf')
+    expect(resolveReferencePreviewPath('C:\\work\\novel', 'D:\\other\\file.pdf')).toBe('D:\\other\\file.pdf')
+    expect(resolveReferencePreviewPath('C:\\work\\novel', '\\\\server\\share\\doc.docx')).toBe('\\\\server\\share\\doc.docx')
+    expect(resolveReferencePreviewPath('/work/novel', '/abs/bad\0.pdf')).toBeNull()
+  })
+})
+
 describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
   const originalCreate = URL.createObjectURL
   const originalRevoke = URL.revokeObjectURL
@@ -193,30 +229,94 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
     }))
     const ctx = { remote: { officeKit: { generation: vi.fn(), render }, workspaceFiles: { readBytes } } } as never
 
-    let element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '资料/大纲.docx', onClose() {} }))
+    let element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '资料/大纲.docx', onClose() {} }))
     expect(element.props.status).toBe('loading')
     await flushAsync()
 
-    element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '资料/大纲.docx', onClose() {} }))
-    expect(render).toHaveBeenCalledWith('s1', '资料/大纲.docx', 'foreground', expect.any(AbortSignal))
+    element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '资料/大纲.docx', onClose() {} }))
+    expect(render).toHaveBeenCalledWith('s1', '/work/资料/大纲.docx', 'foreground', expect.any(AbortSignal))
     expect(element.props.status).toBe('ready')
     expect(element.props.blobUrl).toBe('blob:test/1')
     expect(revokedUrls).toEqual([])
 
-    // Switching to PDF revokes the previous Office Blob URL and loads via workspaceFiles.readBytes.
-    element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '资料/参考.pdf', onClose() {} }))
+    // Switching to PDF revokes the previous Office Blob URL and loads via workspaceFiles.readBytes with WorkspaceLocation.
+    element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '资料/参考.pdf', onClose() {} }))
     expect(revokedUrls).toEqual(['blob:test/1'])
     expect(element.props.status).toBe('loading')
     await flushAsync()
 
-    element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '资料/参考.pdf', onClose() {} }))
-    expect(readBytes).toHaveBeenCalledWith('s1', '资料/参考.pdf', {}, expect.any(AbortSignal))
+    element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '资料/参考.pdf', onClose() {} }))
+    expect(readBytes).toHaveBeenCalledWith('s1', { path: '/work/资料/参考.pdf' }, {}, expect.any(AbortSignal))
     expect(element.props.status).toBe('ready')
     expect(element.props.blobUrl).toBe('blob:test/2')
 
     // Unmounting revokes the active PDF Blob URL.
     unmountHookTree()
     expect(revokedUrls).toEqual(['blob:test/1', 'blob:test/2'])
+  })
+
+  it('resolves Windows workspace paths and preserves already-absolute paths for both services', async () => {
+    const render = vi.fn(async (_sid: string, _path: string) => ({
+      ok: true as const,
+      value: {
+        absolutePath: 'C:\\Users\\writer\\book\\资料\\大纲.docx',
+        version: 'v1',
+        offset: 0,
+        eof: true,
+        data: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
+        missingFonts: [],
+        generation: 'gen-1',
+      },
+    }))
+    const readBytes = vi.fn(async () => ({
+      ok: true as const,
+      value: {
+        absolutePath: 'D:\\refs\\外部.pdf',
+        version: 'v2',
+        offset: 0,
+        eof: true,
+        data: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]),
+      },
+    }))
+    const ctx = { remote: { officeKit: { generation: vi.fn(), render }, workspaceFiles: { readBytes } } } as never
+
+    renderHookTree(() => ReferencePreview({
+      ctx,
+      sessionId: 's1',
+      workspaceRoot: 'C:\\Users\\writer\\book',
+      path: '资料/大纲.docx',
+      onClose() {},
+    }))
+    await flushAsync()
+    expect(render).toHaveBeenCalledWith('s1', 'C:\\Users\\writer\\book\\资料\\大纲.docx', 'foreground', expect.any(AbortSignal))
+
+    renderHookTree(() => ReferencePreview({
+      ctx,
+      sessionId: 's1',
+      workspaceRoot: 'C:\\Users\\writer\\book',
+      path: 'D:\\refs\\外部.pdf',
+      onClose() {},
+    }))
+    await flushAsync()
+    expect(readBytes).toHaveBeenCalledWith('s1', { path: 'D:\\refs\\外部.pdf' }, {}, expect.any(AbortSignal))
+  })
+
+  it('fails cleanly without calling host services when workspaceRoot is missing or path escapes root', async () => {
+    const render = vi.fn()
+    const readBytes = vi.fn()
+    const ctx = { remote: { officeKit: { generation: vi.fn(), render }, workspaceFiles: { readBytes } } } as never
+
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '资料/大纲.docx', onClose() {} }))
+    let element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '资料/大纲.docx', onClose() {} }))
+    expect(element.props.status).toBe('error')
+    expect(element.props.errorMessage).toBe(referencePreviewErrorMessage('invalid'))
+    expect(render).not.toHaveBeenCalled()
+
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '../secret.pdf', onClose() {} }))
+    element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '../secret.pdf', onClose() {} }))
+    expect(element.props.status).toBe('error')
+    expect(element.props.errorMessage).toBe(referencePreviewErrorMessage('invalid'))
+    expect(readBytes).not.toHaveBeenCalled()
   })
 
   it('aborts in-flight Office conversion on path change without creating or leaking stale Blob URLs', async () => {
@@ -234,11 +334,11 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
     }))
     const ctx = { remote: { officeKit: { generation: vi.fn(), render }, workspaceFiles: { readBytes } } } as never
 
-    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: 'slow.pptx', onClose() {} }))
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: 'slow.pptx', onClose() {} }))
     const firstSignal = (render as ReturnType<typeof vi.fn>).mock.calls[0]![3] as AbortSignal
     expect(firstSignal.aborted).toBe(false)
 
-    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: 'fast.pdf', onClose() {} }))
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: 'fast.pdf', onClose() {} }))
     expect(firstSignal.aborted).toBe(true)
 
     resolveFirst({
@@ -255,7 +355,7 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
     })
     await flushAsync()
 
-    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: 'fast.pdf', onClose() {} }))
+    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: 'fast.pdf', onClose() {} }))
     expect(createdUrls).toEqual(['blob:test/1'])
     expect(element.props.blobUrl).toBe('blob:test/1')
   })
@@ -272,11 +372,11 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
       },
     }))
     const ctx = { remote: { workspaceFiles: { readBytes } } } as never
-    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: ' 设定.pdf', onClose() {} }))
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: ' 设定.pdf', onClose() {} }))
     await flushAsync()
-    expect(readBytes).toHaveBeenCalledWith('s1', ' 设定.pdf', {}, expect.any(AbortSignal))
+    expect(readBytes).toHaveBeenCalledWith('s1', { path: '/work/ 设定.pdf' }, {}, expect.any(AbortSignal))
 
-    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: ' 设定.pdf', onClose() {} }))
+    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: ' 设定.pdf', onClose() {} }))
     expect(element.props.descriptor.path).toBe(' 设定.pdf')
     expect(element.props.descriptor.filename).toBe(' 设定.pdf')
     expect(element.props.status).toBe('ready')
@@ -297,9 +397,9 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
       },
     }))
     const ctx = { remote: { workspaceFiles: { readBytes } } } as never
-    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/leading.pdf', onClose() {} }))
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '参考/leading.pdf', onClose() {} }))
     await flushAsync()
-    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/leading.pdf', onClose() {} }))
+    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '参考/leading.pdf', onClose() {} }))
     expect(element.props.status).toBe('ready')
     expect(element.props.blobUrl).toBe('blob:test/1')
     expect(createdUrls).toEqual(['blob:test/1'])
@@ -317,9 +417,9 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
       },
     }))
     const ctx = { remote: { workspaceFiles: { readBytes } } } as never
-    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/junk.pdf', onClose() {} }))
+    renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '参考/junk.pdf', onClose() {} }))
     await flushAsync()
-    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', path: '参考/junk.pdf', onClose() {} }))
+    const element = renderHookTree(() => ReferencePreview({ ctx, sessionId: 's1', workspaceRoot: '/work', path: '参考/junk.pdf', onClose() {} }))
     expect(element.props.status).toBe('error')
     expect(element.props.errorMessage).toBe(referencePreviewErrorMessage('invalid'))
     expect(createdUrls).toEqual([])
@@ -327,16 +427,16 @@ describe('ReferencePreview lifecycle and Blob URL cleanup', () => {
 
   it('surfaces unavailable service and reloads cleanly on retry', async () => {
     const ctxWithoutOffice = { remote: {} } as never
-    renderHookTree(() => ReferencePreview({ ctx: ctxWithoutOffice, sessionId: 's1', path: '资料/表格.xlsx', onClose() {} }))
+    renderHookTree(() => ReferencePreview({ ctx: ctxWithoutOffice, sessionId: 's1', workspaceRoot: '/work', path: '资料/表格.xlsx', onClose() {} }))
     await flushAsync()
 
-    const errElement = renderHookTree(() => ReferencePreview({ ctx: ctxWithoutOffice, sessionId: 's1', path: '资料/表格.xlsx', onClose() {} }))
+    const errElement = renderHookTree(() => ReferencePreview({ ctx: ctxWithoutOffice, sessionId: 's1', workspaceRoot: '/work', path: '资料/表格.xlsx', onClose() {} }))
     expect(errElement.props.status).toBe('error')
     expect(errElement.props.errorMessage).toBe(referencePreviewErrorMessage('unavailable'))
 
     // Reload bumps reloadTick and retries.
     errElement.props.onReload()
-    const reloaded = renderHookTree(() => ReferencePreview({ ctx: ctxWithoutOffice, sessionId: 's1', path: '资料/表格.xlsx', onClose() {} }))
+    const reloaded = renderHookTree(() => ReferencePreview({ ctx: ctxWithoutOffice, sessionId: 's1', workspaceRoot: '/work', path: '资料/表格.xlsx', onClose() {} }))
     expect(reloaded.props.status).toBe('loading')
   })
 })

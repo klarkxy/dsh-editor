@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { parseAuthorProposal } from '../adapter.ts'
-import { buildExpectedVersions, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, unwrapWorkbenchPrepared } from './chat.tsx'
+import { buildExpectedVersions, inboxProjectionSource, isOutgoingRepresentedInQueue, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, snapshotQueueKeys, submitConversationMessage, unwrapWorkbenchPrepared } from './chat.tsx'
 
 describe('chat proposal V2 compatibility', () => {
   it('builds expected versions for V2 kinds the same way as V1 file ops', () => {
@@ -165,6 +165,186 @@ describe('settleConversationStop', () => {
     })
     expect(released).toHaveBeenCalledOnce()
   })
+})
 
+describe('inboxProjectionSource', () => {
+  it('reads session.projections.faceOf(inbox) and degrades cleanly when absent', () => {
+    const face = { getSnapshot: () => ({ 'next-turn': [], 'next-step': [] }), subscribe: () => () => {} }
+    const session = { projections: { faceOf: vi.fn(() => face) } }
+    expect(inboxProjectionSource(session as never)).toBe(face)
+    expect(session.projections.faceOf).toHaveBeenCalledWith('inbox')
 
+    const fallback = inboxProjectionSource(undefined)
+    expect(fallback.getSnapshot()).toBeUndefined()
+    expect(inboxProjectionSource({ projections: { faceOf: () => { throw new Error('missing') } } } as never).getSnapshot()).toBeUndefined()
+  })
+})
+
+describe('submitConversationMessage and outgoing queue coordination (#10)', () => {
+  it('skips bot.onSubmit when already running and uses live running state after bot.onSubmit finishes', async () => {
+    let liveRunning = true
+    const session = {
+      sessionId: 's-1',
+      getSnapshot: () => ({ running: liveRunning }),
+    } as never
+    const onBotSubmit = vi.fn(async () => ({ rolled: false }))
+    const sendMessage = vi.fn(async () => ({ ok: true }))
+
+    /* When wasRunning is true, bot.onSubmit is skipped completely. */
+    const whileRunning = await submitConversationMessage({
+      session,
+      value: '插话消息',
+      wasRunning: true,
+      busyEnter: 'queue',
+      gesture: 'accelerated',
+      onBotSubmit,
+      retainSession: vi.fn() as never,
+      sendMessage,
+    })
+    expect(onBotSubmit).not.toHaveBeenCalled()
+    expect(sendMessage).toHaveBeenCalledWith(session, '插话消息', 'steer')
+    expect(whileRunning).toEqual({ ok: true, targetRunning: true, rolled: false })
+
+    /* When wasRunning was false, but session became running during bot.onSubmit, live running state wins. */
+    liveRunning = false
+    onBotSubmit.mockImplementationOnce(async () => {
+      liveRunning = true
+      return { rolled: false }
+    })
+    const transitioned = await submitConversationMessage({
+      session,
+      value: '后发消息',
+      wasRunning: false,
+      busyEnter: 'steer',
+      gesture: 'enter',
+      onBotSubmit,
+      retainSession: vi.fn() as never,
+      sendMessage,
+    })
+    expect(onBotSubmit).toHaveBeenCalledTimes(1)
+    expect(sendMessage).toHaveBeenLastCalledWith(session, '后发消息', 'steer')
+    expect(transitioned).toEqual({ ok: true, targetRunning: true, rolled: false })
+  })
+
+  it('reads live running state from the rolled target session and releases its ref', async () => {
+    const oldSession = { sessionId: 's-1', getSnapshot: () => ({ running: false }) } as never
+    const newSession = { sessionId: 's-2', getSnapshot: () => ({ running: false }) } as never
+    const release = vi.fn()
+    const retainSession = vi.fn(() => ({ ready: Promise.resolve({ session: newSession }), release }))
+    const sendMessage = vi.fn(async () => ({ ok: true }))
+
+    const res = await submitConversationMessage({
+      session: oldSession,
+      value: '新段消息',
+      wasRunning: false,
+      busyEnter: 'queue',
+      gesture: 'enter',
+      onBotSubmit: async () => ({ rolled: true, sessionId: 's-2' }),
+      retainSession,
+      sendMessage,
+    })
+    expect(retainSession).toHaveBeenCalledWith('s-2')
+    expect(sendMessage).toHaveBeenCalledWith(newSession, '新段消息', 'queue')
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(res).toEqual({ ok: true, targetRunning: false, rolled: true })
+  })
+
+  it('recognizes accepted outgoing messages once represented in durable queue, steering, or pending echoes', () => {
+    const accepted = { text: '排队草稿', state: 'accepted' as const, afterRows: 1 }
+    const sending = { text: '排队草稿', state: 'sending' as const, afterRows: 1 }
+
+    expect(isOutgoingRepresentedInQueue(sending, {
+      durableQueued: [{ text: '排队草稿' }],
+      durableSteering: [],
+      queuedSubmissions: [],
+    })).toBe(false)
+
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [{ text: '排队草稿' }],
+      durableSteering: [],
+      queuedSubmissions: [],
+    })).toBe(true)
+
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [],
+      durableSteering: [{ text: '排队草稿' }],
+      queuedSubmissions: [],
+    })).toBe(true)
+
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [],
+      durableSteering: [],
+      queuedSubmissions: [{ text: '排队草稿' }],
+    })).toBe(true)
+
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [{ text: '其他消息' }],
+      durableSteering: [],
+      queuedSubmissions: [],
+    })).toBe(false)
+  })
+
+  it('aborts send without touching the old session when onBotSubmit returns blocked (#6)', async () => {
+    const oldSession = { sessionId: 's-1', getSnapshot: () => ({ running: false }) } as never
+    const retainSession = vi.fn()
+    const sendMessage = vi.fn()
+
+    const outcome = await submitConversationMessage({
+      session: oldSession,
+      value: '作者草稿',
+      wasRunning: false,
+      busyEnter: 'queue',
+      gesture: 'enter',
+      onBotSubmit: async () => ({ rolled: false, blocked: true }),
+      retainSession: retainSession as never,
+      sendMessage,
+    })
+    expect(outcome).toEqual({ ok: false, targetRunning: false, rolled: false, blocked: true })
+    expect(retainSession).not.toHaveBeenCalled()
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('ignores pre-existing duplicate queue items snapshotted at submit time until a new key appears (#9)', () => {
+    const existingQueueKeys = snapshotQueueKeys({
+      durableQueued: [{ id: 'item-1', rpcId: 'rpc-1' }],
+      durableSteering: [{ id: 'steer-1', rpcId: 'rpc-steer-1' }],
+      queuedSubmissions: [{ requestId: 'req-echo-1' }],
+    })
+    const accepted = {
+      text: '继续写',
+      state: 'accepted' as const,
+      afterRows: 1,
+      existingQueueKeys,
+    }
+
+    /* Duplicate text already in durableQueued, durableSteering, or queuedSubmissions must NOT clear outgoing. */
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [{ id: 'item-1', rpcId: 'rpc-1', text: '继续写' }],
+      durableSteering: [{ id: 'steer-1', rpcId: 'rpc-steer-1', text: '继续写' }],
+      queuedSubmissions: [{ requestId: 'req-echo-1', text: '继续写' }],
+    })).toBe(false)
+
+    /* A pre-existing pending echo promoted into durableQueued with its original rpcId must still be ignored. */
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [{ id: 'item-promoted', rpcId: 'req-echo-1', text: '继续写' }],
+      durableSteering: [],
+      queuedSubmissions: [],
+    })).toBe(false)
+
+    /* A genuinely new durable item or pending echo clears outgoing cleanly. */
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [
+        { id: 'item-1', rpcId: 'rpc-1', text: '继续写' },
+        { id: 'item-2', rpcId: 'rpc-2', text: '继续写' },
+      ],
+      durableSteering: [],
+      queuedSubmissions: [],
+    })).toBe(true)
+
+    expect(isOutgoingRepresentedInQueue(accepted, {
+      durableQueued: [],
+      durableSteering: [],
+      queuedSubmissions: [{ requestId: 'req-echo-2', text: '继续写' }],
+    })).toBe(true)
+  })
 })

@@ -122,8 +122,11 @@ export async function updateBotState(root: string, fn: (state: BotState) => Prom
   const tail = stateLocks.get(root) ?? Promise.resolve()
   const next = tail.then(async () => {
     const state = await loadBotState(root)
+    const before = JSON.stringify(state)
     const result = await fn(state)
-    await saveBotState(root, state)
+    if (JSON.stringify(state) !== before) {
+      await saveBotState(root, state)
+    }
     return result
   })
   stateLocks.set(root, next.catch(() => undefined))

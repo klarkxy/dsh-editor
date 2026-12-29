@@ -107,6 +107,72 @@ export async function verifyRelocatedWorkspaceSession(ctx: ShellContext, session
   return initialPath
 }
 
+export async function initializeBotSegment(ctx: ShellContext, sessionId: SessionId): Promise<boolean> {
+  const rows = await safeRpcCall<{ rows: unknown[] }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.history', {
+    sessionId,
+    segmentSessionId: sessionId,
+  }))
+  if (rows.ok && rows.value.rows.length > 0) return false
+  const init = await safeRpcCall<{ empty: boolean; prompt?: string; claimToken?: string }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', { sessionId }))
+  if (!init.ok || init.value.empty || !init.value.prompt) return false
+  const claimToken = init.value.claimToken
+  const releaseClaim = async () => {
+    try {
+      await safeRpcCall(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', {
+        sessionId,
+        release: true,
+        ...(claimToken ? { claimToken } : {}),
+      }))
+    } catch { /* best effort */ }
+  }
+  const ref = ctx.sessions.retain(sessionId, { source: 'workspaceOperation' })
+  let prompted: RpcResult<{ accepted: true }> | undefined
+  let promptError: unknown
+  let threw = false
+  let renewRejected = false
+  let renewFailed = false
+  try {
+    const { session: face } = await ref.ready
+    if (claimToken) {
+      const renewed = await safeRpcCall<{ empty?: boolean; renewed?: boolean }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', {
+        sessionId,
+        renew: true,
+        claimToken,
+      }))
+      if (!renewed.ok) {
+        renewFailed = true
+      } else if (renewed.value.renewed !== true) {
+        renewRejected = true
+      }
+    }
+    if (!renewFailed && !renewRejected) {
+      prompted = await face.prompt([{ type: 'text', text: init.value.prompt }], 'queue')
+    }
+  } catch (error) {
+    threw = true
+    promptError = error
+  } finally {
+    ref.release()
+  }
+  if (threw) {
+    await releaseClaim()
+    throw promptError
+  }
+  if (renewRejected) {
+    return false
+  }
+  if (renewFailed || !prompted?.ok) {
+    await releaseClaim()
+    return false
+  }
+  const confirmed = await safeRpcCall<{ empty: boolean; confirmed?: boolean }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', {
+    sessionId,
+    confirm: true,
+    ...(claimToken ? { claimToken } : {}),
+  }))
+  return confirmed.ok && confirmed.value.confirmed === true
+}
+
 // Workspace registration, intent and import recovery share one request lifetime.
 export function useRootWorkspaces({
   ctx, workspaces, selectedWorkspace, currentWorkspace, session, fileSession,
@@ -198,21 +264,9 @@ export function useRootWorkspaces({
     if (!workspaceOpenGate.isCurrent(pending.ticket)) return
     await ctx.uiWorkspace.openSession(chatSessionId)
     if (!workspaceOpenGate.isCurrent(pending.ticket)) return
-    /* 未初始化且无消息的作品补发一次隐藏概况提示。 */
+    /* 未初始化且无消息的作品补发一次隐藏概况提示，prompt 受理后再确认持久化。 */
     if (botState.ok && !botState.value.initialized) {
-      const rows = await safeRpcCall<{ rows: unknown[] }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.history', { sessionId: chatSessionId, segmentSessionId: chatSessionId }))
-      if (!rows.ok || !rows.value.rows.length) {
-        const init = await safeRpcCall<{ empty: boolean; prompt?: string }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', { sessionId: chatSessionId }))
-        if (init.ok && !init.value.empty && init.value.prompt) {
-          const ref = ctx.sessions.retain(chatSessionId, { source: 'workspaceOperation' })
-          try {
-            const { session: face } = await ref.ready
-            await face.prompt([{ type: 'text', text: init.value.prompt }], 'queue')
-          } finally {
-            ref.release()
-          }
-        }
-      }
+      await initializeBotSegment(ctx, chatSessionId)
     }
     pendingWorkspaceOpen.current = null
     setPath(initialPath ?? '')

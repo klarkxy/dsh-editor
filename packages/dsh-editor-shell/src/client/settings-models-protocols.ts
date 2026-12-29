@@ -7,6 +7,37 @@ export const GEMINI_PROTOCOL = 'google-generative-ai'
 
 export const GEMINI_REASONING_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 
+/**
+ * Protocols that offer `supportsLongCacheRetention` in `@deepseek-ai/dsh-llm-pi-ai`.
+ * Protocols outside this set (e.g. `google-generative-ai`, `google-vertex`,
+ * `bedrock-converse-stream`, `mistral-conversations`) must not default to
+ * `cacheRetention: 'long'`.
+ */
+export const LONG_CACHE_RETENTION_PROTOCOLS: ReadonlySet<string> = new Set([
+  'openai-completions',
+  'openai-responses',
+  'azure-openai-responses',
+  'openai-codex-responses',
+  'anthropic-messages',
+])
+
+export function protocolSupportsLongCacheRetention(protocol: string | undefined): boolean {
+  return protocol !== undefined && LONG_CACHE_RETENTION_PROTOCOLS.has(protocol)
+}
+
+/** Normalize `LlmConfigurableProvider.baseURLEnv` (0.4.0-rc.1 `readonly string[]` or legacy `string`) for display. */
+export function formatBaseUrlEnv(value: string | readonly string[] | undefined): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed.length > 0 ? trimmed : undefined
+  }
+  if (!Array.isArray(value)) return undefined
+  const items = value
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter((item) => item.length > 0)
+  return items.length > 0 ? items.join(', ') : undefined
+}
+
 /** Known protocol associations for built-in pi-ai providers whose declared `api` lives inside pi-ai's catalog. */
 export const BUILTIN_PROVIDER_PROTOCOLS: Readonly<Record<string, string>> = {
   google: GEMINI_PROTOCOL,

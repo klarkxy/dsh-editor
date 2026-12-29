@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PROFILE_DEPLOY_ALGORITHM, PROFILE_MARKER, ProfileCollisionError, deployOwnedProfile, deployProfile, resolveDshHome, type ProfileDeployIdentity } from '../src/profile.js';
+import { AUXILIARY_MODEL_REENABLE_MIGRATION, PROFILE_DEPLOY_ALGORITHM, PROFILE_MARKER, ProfileCollisionError, deployOwnedProfile, deployProfile, resolveDshHome, type ProfileDeployIdentity } from '../src/profile.js';
 import { sanitizeHostLockedPluginOverrides } from '../src/user-plugins.js';
 import { syncPresetDeclarations as syncDesktopPresetDeclarations } from '../src/preset-config.js';
 
@@ -97,6 +97,119 @@ describe('profile deployment', () => {
   it('keeps the conversation domain enabled for the custom chat projection', async () => {
     const patch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
     expect(patch).not.toMatch(/- id: ui-conversation\s+disabled: true/)
+  })
+  it('enables core auxiliary-model and session-title slot while keeping unused rows and removed ids out', async () => {
+    const patch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
+    expect(patch).not.toMatch(/- id: auxiliary-model\r?\n\s+disabled: true/)
+    expect(patch).not.toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
+    for (const disabledId of [
+      'ui-settings-models',
+      'auxiliary-model-timeline-report',
+      'auxiliary-model-translation',
+      'auxiliary-model-auto-review',
+      'session-search-sqlite',
+    ]) {
+      expect(patch).toMatch(new RegExp(`- id: ${disabledId}\\r?\\n\\s+disabled: true`))
+    }
+    for (const removedId of ['ui-settings-plugin-inventory', 'ui-workflow-run', 'ui-settings-plugins']) {
+      expect(patch).not.toContain(`- id: ${removedId}`)
+    }
+  })
+  it('migrates a configVersion 2 profile patch against the shipped template without reviving retired or legacy-disabled rows', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-desktop-upgrade-patch-'))
+    try {
+      const template = join(root, 'template')
+      const existing = join(root, 'profiles', 'dsh-editor')
+      await mkdir(template, { recursive: true })
+      await mkdir(existing, { recursive: true })
+      const shippedPatch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
+      await writeFile(join(template, 'package.json'), JSON.stringify({ name: 'dsh-editor-profile', dsh: { profile: { bundles: [] } } }))
+      await writeFile(join(template, 'cordis.patch.yml'), shippedPatch)
+      await writeFile(join(existing, PROFILE_MARKER), JSON.stringify({ app: 'dsh-editor', schema: 1, configVersion: 2 }))
+      await writeFile(join(existing, 'package.json'), JSON.stringify({ name: 'dsh-editor-profile', dsh: { profile: { bundles: [] } } }))
+      await writeFile(join(existing, 'cordis.patch.yml'), [
+        '- id: ui-settings-plugin-inventory',
+        '  disabled: true',
+        '- id: ui-workflow-run',
+        '  disabled: true',
+        '- id: ui-settings-plugins',
+        '  disabled: true',
+        '- id: auxiliary-model',
+        '  disabled: true',
+        '- id: auxiliary-model-session-title',
+        '  disabled: true',
+        '  config:',
+        '    maxTitleLength: 42',
+        '- id: custom-author-entry',
+        '  config:',
+        '    keep: true',
+        '',
+      ].join('\n'))
+      const installed = await deployProfile(root, template)
+      const merged = await readFile(join(installed, 'cordis.patch.yml'), 'utf8')
+      expect(merged).not.toContain('ui-settings-plugin-inventory')
+      expect(merged).not.toContain('ui-workflow-run')
+      expect(merged).not.toContain('ui-settings-plugins')
+      expect(merged).not.toMatch(/- id: auxiliary-model\r?\n\s+disabled: true/)
+      expect(merged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+config:\r?\n\s+maxTitleLength: 42/)
+      expect(merged).not.toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
+      expect(merged).toMatch(/- id: custom-author-entry\r?\n\s+config:\r?\n\s+keep: true/)
+      const upgradedMarker = JSON.parse(await readFile(join(installed, PROFILE_MARKER), 'utf8')) as { appliedMigrations?: string[] }
+      expect(upgradedMarker.appliedMigrations).toContain(AUXILIARY_MODEL_REENABLE_MIGRATION)
+
+      // Subsequent redeploy after the one-shot migration must preserve manual disabled: true.
+      await writeFile(join(installed, 'cordis.patch.yml'), [
+        '- id: ui-settings-plugins',
+        '  disabled: true',
+        '- id: auxiliary-model-session-title',
+        '  disabled: true',
+        '  config:',
+        '    maxTitleLength: 42',
+        '- id: custom-author-entry',
+        '  config:',
+        '    keep: true',
+        '',
+      ].join('\n'))
+      const redeployed = await deployOwnedProfile(root, template, undefined, deployIdentity({ profileSha256: 'v2' }))
+      const redeployedMerged = await readFile(join(redeployed.path, 'cordis.patch.yml'), 'utf8')
+      expect(redeployedMerged).not.toContain('ui-settings-plugins')
+      expect(redeployedMerged).toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true\r?\n\s+config:\r?\n\s+maxTitleLength: 42/)
+      const redeployedMarker = JSON.parse(await readFile(join(redeployed.path, PROFILE_MARKER), 'utf8')) as { appliedMigrations?: string[] }
+      expect(redeployedMarker.appliedMigrations).toContain(AUXILIARY_MODEL_REENABLE_MIGRATION)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('records the auxiliary-model migration on fresh deploy and preserves later manual disabled: true', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-desktop-fresh-aux-'))
+    try {
+      const template = join(root, 'template')
+      await mkdir(template, { recursive: true })
+      const shippedPatch = await readFile(join(import.meta.dirname, '..', 'resources', 'profile', 'cordis.patch.yml'), 'utf8')
+      await writeFile(join(template, 'package.json'), JSON.stringify({ name: 'dsh-editor-profile', dsh: { profile: { bundles: [] } } }))
+      await writeFile(join(template, 'cordis.patch.yml'), shippedPatch)
+
+      const first = await deployOwnedProfile(root, template, undefined, deployIdentity({ profileSha256: 'fresh-v1' }))
+      const firstMarker = JSON.parse(await readFile(join(first.path, PROFILE_MARKER), 'utf8')) as { appliedMigrations?: string[] }
+      expect(firstMarker.appliedMigrations).toContain(AUXILIARY_MODEL_REENABLE_MIGRATION)
+
+      await writeFile(join(first.path, 'cordis.patch.yml'), [
+        '- id: auxiliary-model-session-title',
+        '  disabled: true',
+        '- id: ui-bot',
+        '  config:',
+        '    idleRecapMinutes: 15.5',
+        '    cacheTtlMinutes: 3',
+        '',
+      ].join('\n'))
+      const second = await deployOwnedProfile(root, template, undefined, deployIdentity({ profileSha256: 'fresh-v2' }))
+      const secondPatch = await readFile(join(second.path, 'cordis.patch.yml'), 'utf8')
+      expect(secondPatch).toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
+      expect(secondPatch).toMatch(/idleRecapMinutes:\s*15\r?\n/)
+      expect(secondPatch).toMatch(/cacheTtlMinutes:\s*60\r?\n/)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
   it('honors DSH_HOME and otherwise isolates desktop state from the default DSH home', () => {
     expect(resolveDshHome({ DSH_HOME: 'D:/custom' }, 'D:/Users/example')).toBe('D:/custom')

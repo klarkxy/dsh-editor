@@ -973,6 +973,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
             {referencePreviewPath ? <ReferencePreview
               ctx={ctx}
               sessionId={fileSession.sessionId}
+              workspaceRoot={currentWorkspace?.path ?? sessions.byId[fileSession.sessionId]?.cwd}
               path={referencePreviewPath}
               hasManuscript={Boolean(path)}
               onClose={() => setReferencePreviewPath(null)} /> : null}

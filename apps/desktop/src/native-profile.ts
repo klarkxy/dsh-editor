@@ -4,7 +4,7 @@ import { copyFile, cp, lstat, mkdir, readFile, readdir, readlink, rm, stat, syml
 import { constants, existsSync } from 'node:fs'
 import { dirname, isAbsolute, join, posix, relative, resolve as resolvePath, sep, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { isMap, isSeq, parseDocument, YAMLMap, YAMLSeq, type ParsedNode } from 'yaml'
+import { isMap, isNode, isScalar, isSeq, parseDocument, visit, YAMLMap, YAMLSeq, type Node, type ParsedNode } from 'yaml'
 import { resolveBundledPackageManager, type BundledPackageManager } from './package-manager.js'
 
 export const NATIVE_PLUGIN_MIGRATION_MARKER = '.dsh-editor-native-plugins-migrated'
@@ -23,6 +23,21 @@ export const BUNDLED_PACKAGES_DIR = join('bundled-packages', 'node_modules')
 export const RUNTIME_LINKS_DIR = join('runtime-links', 'node_modules')
 const NATIVE_OWNED_FILES = ['pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'compatibility.json'] as const
 const MANAGED_PATCH_MARK = 'managed-by: dsh-editor-plugins'
+// Upstream UI entries removed from the shipped profile template (and ui-plugin-manager,
+// which lives in base.patch.yml). Drop them when merging legacy user patches.
+const REMOVED_LEGACY_PATCH_IDS: ReadonlySet<string> = new Set([
+  'ui-plugin-manager',
+  'ui-settings-plugin-inventory',
+  'ui-workflow-run',
+  'ui-settings-plugins',
+])
+// Template entries that older desktop versions shipped as `disabled: true` and
+// current versions re-enable by omission. Strip the legacy `disabled: true`
+// override while preserving any extra user configuration keys.
+const UNDISABLED_LEGACY_PATCH_IDS: ReadonlySet<string> = new Set([
+  'auxiliary-model',
+  'auxiliary-model-session-title',
+])
 const HOME_PLUGIN_FILES = ['dsh-plugins.json', 'cordis.patch.yml', NATIVE_PLUGIN_MIGRATION_MARKER] as const
 const NATIVE_MIGRATION_MARKER_BODY = `${JSON.stringify({ app: 'dsh-editor', schema: 1 })}\n`
 
@@ -238,7 +253,83 @@ export function mergeNativeManifest(
   }
 }
 
-export function mergeProfilePatch(templateText: string, previousText: string | undefined): string {
+export type MergeProfilePatchOptions = {
+  /** Strip legacy `disabled: true` on auxiliary-model entries during one-shot upgrade. Defaults to `true`. */
+  cleanupLegacyAuxiliaryDisabled?: boolean
+}
+
+function normalizeLegacyPatchItem(id: string, item: unknown, cleanupLegacyAuxiliaryDisabled: boolean): ParsedNode | undefined {
+  if (!cleanupLegacyAuxiliaryDisabled || !UNDISABLED_LEGACY_PATCH_IDS.has(id) || !isMap(item)) return cloneYamlNode(item)
+  if (item.get('disabled') !== true) return cloneYamlNode(item)
+  const cloned = cloneYamlNode(item)
+  if (!isMap(cloned)) return cloned
+  cloned.delete('disabled')
+  const hasExtraKeys = cloned.items.some((pair) => {
+    const key = isScalar(pair.key) ? pair.key.value : pair.key
+    return key !== 'id'
+  })
+  return hasExtraKeys ? cloned : undefined
+}
+
+function preserveDroppedAnchors(previousSeq: YAMLSeq, merged: YAMLSeq<ParsedNode>): void {
+  const previousAnchors = new Map<string, ParsedNode>()
+  visit(previousSeq, {
+    Node(_key, node) {
+      if (node && typeof node === 'object' && 'anchor' in node && typeof node.anchor === 'string' && node.anchor) {
+        previousAnchors.set(node.anchor, node as ParsedNode)
+      }
+    },
+  })
+  if (previousAnchors.size === 0) return
+
+  const definedAnchors = new Set<string>()
+  visit(merged, {
+    Node(_key, node) {
+      if (node && typeof node === 'object' && 'anchor' in node && typeof node.anchor === 'string' && node.anchor) {
+        definedAnchors.add(node.anchor)
+      }
+    },
+  })
+
+  const resolveInNode = (root: Node): void => {
+    visit(root, {
+      Alias(_key, node) {
+        const name = node.source
+        if (definedAnchors.has(name)) return
+        const target = previousAnchors.get(name)
+        if (!target) return
+        const replacement = cloneYamlNode(target)
+        if (isNode(replacement)) {
+          replacement.anchor = name
+          definedAnchors.add(name)
+        }
+        visit(replacement, {
+          Node(_k, child) {
+            if (child === replacement) return
+            if (child && typeof child === 'object' && 'anchor' in child && typeof child.anchor === 'string' && child.anchor) {
+              if (definedAnchors.has(child.anchor)) {
+                child.anchor = undefined
+              } else {
+                definedAnchors.add(child.anchor)
+              }
+            }
+          },
+        })
+        resolveInNode(replacement)
+        return replacement
+      },
+    })
+  }
+
+  resolveInNode(merged)
+}
+
+export function mergeProfilePatch(
+  templateText: string,
+  previousText: string | undefined,
+  options: MergeProfilePatchOptions = {},
+): string {
+  const cleanupLegacyAuxiliaryDisabled = options.cleanupLegacyAuxiliaryDisabled ?? true
   const templateDoc = parseDocument(templateText)
   const previousDoc = parseDocument(previousText ?? '[]\n')
   const templateSeq = isSeq(templateDoc.contents) ? templateDoc.contents : new YAMLSeq()
@@ -257,14 +348,20 @@ export function mergeProfilePatch(templateText: string, previousText: string | u
     if (id) {
       seen.add(id)
       const previous = previousById.get(id)
-      merged.add(cloneYamlNode(previous && !CORE_PATCH_IDS.has(id) ? previous : item))
+      if (previous && !CORE_PATCH_IDS.has(id)) {
+        merged.add(normalizeLegacyPatchItem(id, previous, cleanupLegacyAuxiliaryDisabled) ?? cloneYamlNode(item))
+      } else {
+        merged.add(cloneYamlNode(item))
+      }
     } else merged.add(cloneYamlNode(item))
   }
   for (const item of previousSeq.items) {
     const id = mappingId(item)
-    if (!id || seen.has(id) || id === 'ui-plugin-manager' || HOST_LOCKED_PLUGIN_IDS.has(id)) continue
-    merged.add(cloneYamlNode(item))
+    if (!id || seen.has(id) || REMOVED_LEGACY_PATCH_IDS.has(id) || HOST_LOCKED_PLUGIN_IDS.has(id)) continue
+    const normalized = normalizeLegacyPatchItem(id, item, cleanupLegacyAuxiliaryDisabled)
+    if (normalized) merged.add(normalized)
   }
+  preserveDroppedAnchors(previousSeq, merged)
   const output = previousText !== undefined ? previousDoc : templateDoc
   output.contents = merged as typeof output.contents
   if (!output.commentBefore && previousDoc.commentBefore) output.commentBefore = previousDoc.commentBefore
@@ -655,7 +752,7 @@ export async function ensureNativeWorkspace(profileDir: string): Promise<void> {
 export async function preserveNativeProfileState(
   previous: string,
   stage: string,
-  options: { mergePatch?: boolean; runtimeNodeModules?: string } = {},
+  options: { mergePatch?: boolean; cleanupLegacyAuxiliaryDisabled?: boolean; runtimeNodeModules?: string } = {},
 ): Promise<PreserveNativeProfileResult> {
   const templateManifest = await readJsonFile<ProfileManifest>(join(stage, 'package.json')) ?? {}
   const templateBaseline = await readNativeBaseline(stage) ?? asStringRecord(templateManifest.dependencies)
@@ -685,7 +782,13 @@ export async function preserveNativeProfileState(
   try { templatePatch = await readFile(join(stage, 'cordis.patch.yml'), 'utf8') } catch { /* staged template may omit it */ }
   try { previousPatch = await readFile(join(previous, 'cordis.patch.yml'), 'utf8') } catch { previousPatch = undefined }
   if (previousPatch !== undefined && options.mergePatch !== false) {
-    await writeFile(join(stage, 'cordis.patch.yml'), mergeProfilePatch(templatePatch, previousPatch), 'utf8')
+    await writeFile(
+      join(stage, 'cordis.patch.yml'),
+      mergeProfilePatch(templatePatch, previousPatch, {
+        cleanupLegacyAuxiliaryDisabled: options.cleanupLegacyAuxiliaryDisabled,
+      }),
+      'utf8',
+    )
   }
   for (const file of ['.editor-writing-migrated', 'cordis.patch.before-dsh-0.1.7.yml']) {
     await copyIfPresent(join(previous, file), join(stage, file))

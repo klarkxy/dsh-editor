@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { answerApproval, answerQuestions, blocksText, chatRows, internalIndexTurnActive, isLegacyProposalResult, parseAuthorProposal, parseProposalMarker, partialView, pendingRows, send, stop, toolResultRow, turnFailureCopy, visibleRunningCalls } from './adapter.ts'
+import { answerApproval, answerQuestions, blocksText, chatRows, internalIndexTurnActive, isLegacyProposalResult, parseAuthorProposal, parseProposalMarker, partialView, pendingRows, readModels, resumeQueue, send, stop, toolResultRow, turnFailureCopy, updateQueue, visibleRunningCalls } from './adapter.ts'
 import { compileProjectContext, compileProjectContextV2 } from 'dsh-editor-workbench/contracts'
 import { buildNovelIndexPrompt } from './novel-index.ts'
 
@@ -239,14 +239,53 @@ describe('DSH snapshot adapter', () => {
       { id: 'assistant:3', seq: 3, role: 'assistant', text: '索引已建好。', detail: undefined },
     ])
   })
-  it('does not start another connection to send or cancel', async () => {
-    const prompt = vi.fn().mockResolvedValue({ ok: true })
-    const cancel = vi.fn().mockResolvedValue({ ok: true })
+  it('does not start another connection to send or cancel, and supports steer mode and queue controls', async () => {
+    const prompt = vi.fn().mockResolvedValue({ ok: true, value: { accepted: true } })
+    const cancel = vi.fn().mockResolvedValue({ ok: true, value: { accepted: true } })
     const session = { prompt, cancel } as never
     await send(session, '  问剧情  ')
+    await send(session, '插话修正', 'steer')
     await stop(session)
-    expect(prompt).toHaveBeenCalledWith([{ type: 'text', text: '问剧情' }], 'queue')
+    expect(prompt).toHaveBeenNthCalledWith(1, [{ type: 'text', text: '问剧情' }], 'queue')
+    expect(prompt).toHaveBeenNthCalledWith(2, [{ type: 'text', text: '插话修正' }], 'steer')
     expect(cancel).toHaveBeenCalledTimes(1)
+
+    const remoteUpdateQueue = vi.fn().mockResolvedValue({ ok: true, value: { accepted: true } })
+    const remoteResumeQueue = vi.fn().mockResolvedValue({ ok: true, value: { accepted: true } })
+    const remote = { selectModel: vi.fn(), updateQueue: remoteUpdateQueue, resumeQueue: remoteResumeQueue }
+    await expect(updateQueue(remote, 's1', 'item-1', { kind: 'steer' })).resolves.toEqual({ ok: true, value: { accepted: true } })
+    expect(remoteUpdateQueue).toHaveBeenCalledWith({ sessionId: 's1', itemId: 'item-1', action: { kind: 'steer' } })
+    await expect(resumeQueue(remote, 's1')).resolves.toEqual({ ok: true, value: { accepted: true } })
+    expect(remoteResumeQueue).toHaveBeenCalledWith({ sessionId: 's1' })
+    await expect(updateQueue({ selectModel: vi.fn() }, 's1', 'item-1', { kind: 'remove' })).resolves.toMatchObject({ ok: false })
+    await expect(resumeQueue({ selectModel: vi.fn() }, 's1')).resolves.toMatchObject({ ok: false })
+  })
+  it('reads model catalog through remote.models.catalog() and preserves provider failures', async () => {
+    const catalog = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        default: { provider: 'deepseek', model: 'deepseek-chat' },
+        routableProviders: ['deepseek'],
+        groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }],
+        failures: [{ id: 'openai', name: 'OpenAI', message: 'missing key' }],
+      },
+    })
+    const session = {
+      sessionId: 's1',
+      projections: { faceOf: () => ({ getSnapshot: () => ({ next: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' } }) }) },
+    } as never
+    const viaRoot = await readModels({ models: { catalog } }, session)
+    expect(viaRoot).toEqual({
+      ok: true,
+      value: {
+        current: { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' },
+        groups: [{ id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] }],
+        failures: [{ id: 'openai', name: 'OpenAI', message: 'missing key' }],
+      },
+    })
+    const viaModels = await readModels({ catalog }, session)
+    expect(viaModels.ok).toBe(true)
+    expect(catalog).toHaveBeenCalledTimes(2)
   })
   it('projects a canonical V2 message without exposing source text in the UI receipt', async () => {
     const compiled = await compileProjectContextV2('写港口冲突', async () => ({ ok: true as const, value: { text: '固定秘密', version: 'v1' } }), {

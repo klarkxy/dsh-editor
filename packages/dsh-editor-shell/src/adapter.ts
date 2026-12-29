@@ -4,6 +4,8 @@ import type {
   ChatTranscript,
   ConversationNode,
   EditorRemote,
+  ModelCatalog,
+  QueueAction,
   QuestionResponsePayload,
   RpcResult,
   SessionFace,
@@ -146,6 +148,11 @@ export type PendingQuestion = {
 export type PendingInteraction = PendingApproval | PendingQuestion
 
 export type SessionRemote = EditorRemote['session']
+export type ModelsRemote = EditorRemote['models']
+export type ModelCatalogRemote =
+  | Pick<EditorRemote, 'models'>
+  | ModelsRemote
+  | (SessionRemote & { readonly modelCatalog?: () => Promise<RpcResult<ModelCatalog>> })
 
 export function stripReasoningText(text: string): string {
   return text
@@ -392,10 +399,36 @@ export function pendingRows(pending: readonly PendingInteraction[]): ChatRow[] {
 }
 
 /** Thin behavior adapter: delegates to the existing runtime session, never a second stream. */
-export async function send(session: SessionFace, text: string): Promise<RpcResult<{ accepted: true }> | undefined> {
+export async function send(
+  session: SessionFace,
+  text: string,
+  mode: 'queue' | 'steer' = 'queue',
+): Promise<RpcResult<{ accepted: true }> | undefined> {
   const trimmed = text.trim()
   if (!trimmed) return undefined
-  return session.prompt([{ type: 'text', text: trimmed } satisfies PromptContentPart], 'queue')
+  return session.prompt([{ type: 'text', text: trimmed } satisfies PromptContentPart], mode)
+}
+
+export async function updateQueue(
+  remote: SessionRemote,
+  sessionId: SessionId,
+  itemId: string,
+  action: QueueAction,
+): Promise<RpcResult<{ accepted: true }>> {
+  if (typeof remote.updateQueue !== 'function') {
+    return { ok: false, error: { code: 'unavailable', message: 'Queue updates are unavailable.' } }
+  }
+  return remote.updateQueue({ sessionId, itemId, action })
+}
+
+export async function resumeQueue(
+  remote: SessionRemote,
+  sessionId: SessionId,
+): Promise<RpcResult<{ accepted: true }>> {
+  if (typeof remote.resumeQueue !== 'function') {
+    return { ok: false, error: { code: 'unavailable', message: 'Queue resume is unavailable.' } }
+  }
+  return remote.resumeQueue({ sessionId })
 }
 
 
@@ -434,10 +467,21 @@ export async function answerQuestions(
   return wait.respond({ ok: true, value })
 }
 
-export async function readModels(remote: SessionRemote, session: SessionFace): Promise<RpcResult<SessionModels>> {
-  const catalog = await remote.modelCatalog()
+/**
+ * Read the runtime model catalog via `remote.models.catalog()` (or `remote.catalog()`),
+ * combined with the live session's `modelSelection` projection.
+ * Preferred call shape: `readModels(ctx.remote, session)` or `readModels(ctx.remote.models, session)`.
+ */
+export async function readModels(remote: ModelCatalogRemote, session: SessionFace): Promise<RpcResult<SessionModels>> {
+  const catalog = 'models' in remote && typeof remote.models?.catalog === 'function'
+    ? await remote.models.catalog()
+    : 'catalog' in remote && typeof remote.catalog === 'function'
+      ? await remote.catalog()
+      : 'modelCatalog' in remote && typeof remote.modelCatalog === 'function'
+        ? await remote.modelCatalog()
+        : { ok: false as const, error: { code: 'unavailable', message: 'Model catalog unavailable.' } }
   if (!catalog.ok) return catalog
-  const current = modelSelectionOf(session.projections.faceOf('modelSelection').getSnapshot())
+  const current = modelSelectionOf(session.projections?.faceOf('modelSelection')?.getSnapshot())
   return { ok: true, value: catalogToSessionModels(catalog.value, current) }
 }
 

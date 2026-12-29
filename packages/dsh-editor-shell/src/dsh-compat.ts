@@ -25,20 +25,51 @@ export type ModelSelection = {
   reasoningEffort?: string
 }
 
+export type ModelCatalogFailure = {
+  readonly id: string
+  readonly name: string
+  readonly message: string
+}
+
 export type ModelCatalogModel = {
-  id: string
-  name: string
-  reasoning?: { efforts: readonly { id: string; name: string }[]; defaultEffort?: string }
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  readonly reasoning?: {
+    readonly efforts: readonly { readonly id: string; readonly name: string; readonly description?: string }[]
+    readonly defaultEffort?: string
+  }
+  readonly badge?: unknown
 }
 
 export type ModelCatalog = {
-  default: ModelSelection
-  groups: readonly { id: string; name: string; models: readonly ModelCatalogModel[] }[]
+  readonly default: ModelSelection
+  readonly routableProviders?: readonly string[]
+  readonly groups: readonly { readonly id: string; readonly name: string; readonly models: readonly ModelCatalogModel[] }[]
+  readonly failures?: readonly ModelCatalogFailure[]
+  readonly auxiliarySlots?: readonly unknown[]
+  readonly auxiliaryAutomatic?: ModelSelection | 'primary' | null
 }
 
 export type SessionModels = {
   current: ModelSelection
   groups: ModelCatalog['groups']
+  failures?: readonly ModelCatalogFailure[]
+}
+
+export type QueueAction =
+  | { readonly kind: 'edit'; readonly content: readonly { readonly type: 'text'; readonly text: string }[] }
+  | { readonly kind: 'remove' }
+  | { readonly kind: 'steer' }
+
+export type SessionUpdateQueueRequest = {
+  readonly sessionId: SessionId
+  readonly itemId: string
+  readonly action: QueueAction
+}
+
+export type SessionResumeQueueRequest = {
+  readonly sessionId: SessionId
 }
 
 export type PendingSubmission = {
@@ -176,7 +207,7 @@ export type LlmProviderInfo = {
   active?: boolean
   declared?: boolean
   defaultBaseURL?: string
-  baseURLEnv?: string
+  baseURLEnv?: string | readonly string[]
   nativeAuth?: LlmNativeAuth
   error?: string
   [key: string]: unknown
@@ -189,7 +220,7 @@ export type ConfigurableProviderView = {
   active?: boolean
   declared?: boolean
   defaultBaseURL?: string
-  baseURLEnv?: string
+  baseURLEnv?: string | readonly string[]
   nativeAuth?: LlmNativeAuth
   error?: string
   settingsNs: string
@@ -255,6 +286,12 @@ export type OfficeKitGeneration = string
 /** Foreground preview vs speculative background conversion priority. */
 export type OfficeKitPriority = 'foreground' | 'background'
 
+/** File or directory coordinates on the local filesystem or an execution host (`@deepseek-ai/dsh-api-workspace-files`). */
+export type WorkspaceLocation = {
+  readonly hostId?: string
+  readonly path: string
+}
+
 /** Complete workspace byte slice returned by `workspaceFiles.readBytes`. */
 export type WorkspaceFileBytes = {
   readonly absolutePath: string
@@ -272,14 +309,32 @@ export type RenderedDocumentBytes = WorkspaceFileBytes & {
 }
 
 /* @deepseek-ai/dsh-mcp-manager (0.4.0-rc.1) remote `mcpManager` namespace. */
+export type McpAuthorizationReason = 'missing' | 'expired' | 'binding' | 'rejected' | 'scope'
+
+export type McpOAuthAttemptView = {
+  id: string
+  phase: 'starting' | 'waiting-browser' | 'exchanging' | 'committing' | 'authorized' | 'cancelled' | 'failed'
+  authorizationUrl?: string
+  lastError?: string
+  [key: string]: unknown
+}
+
 export type McpCloseResult = {
   closeConfirmed: boolean
   cleanupError?: string
 }
 
+export type McpWaitingAuthorizationStatus = {
+  state: 'waiting-authorization'
+  reason?: McpAuthorizationReason
+  lastError?: string
+}
+
+/** Runtime connection state for an MCP server. */
 export type McpConnectionStatus =
   | { state: 'closed'; result: McpCloseResult }
   | { state: 'waiting-credentials'; lastError: string }
+  | McpWaitingAuthorizationStatus
   | { state: 'connecting'; attempt: number }
   | { state: 'connected'; toolCount: number; connectedAt: number }
   | {
@@ -302,6 +357,7 @@ export type McpManagedServerStatus =
   | { state: 'failed'; reason: 'cleanup'; result: McpCloseResult }
 
 export type McpManagedServerView = {
+  authorization?: McpOAuthAttemptView
   name: string
   configured: boolean
   status: McpManagedServerStatus
@@ -360,9 +416,14 @@ export type ConnectionHandle = {
 
 export type EditorRemote = {
   $on(event: string, listener: () => void): unknown
+  models: {
+    catalog(): Promise<RpcResult<ModelCatalog>>
+    initializeDefaultModel?(): Promise<RpcResult<void>>
+  }
   session: {
-    modelCatalog(): Promise<RpcResult<ModelCatalog>>
     selectModel(request: { sessionId: SessionId } & ModelSelection): Promise<RpcResult<{ selected: ModelSelection }>>
+    updateQueue?(request: SessionUpdateQueueRequest): Promise<RpcResult<{ accepted: true }>>
+    resumeQueue?(request: SessionResumeQueueRequest): Promise<RpcResult<{ accepted: true }>>
   }
   settings: {
     mutate(ns: string, ops: readonly SettingsPathOpView[], expectedRevision: number): Promise<RpcResult<SettingsNamespaceView>>
@@ -411,7 +472,7 @@ export type EditorRemote = {
   workspaceFiles?: {
     readBytes(
       workspaceFileScopeId: SessionId,
-      path: string,
+      location: WorkspaceLocation,
       options: { readonly range?: { readonly offset?: number; readonly length?: number }; readonly baseFile?: string },
       signal?: AbortSignal,
     ): Promise<RpcResult<WorkspaceFileBytes>>
@@ -560,7 +621,11 @@ export type QuestionResponsePayload = {
 }
 
 export function catalogToSessionModels(catalog: ModelCatalog, current?: ModelSelection | null): SessionModels {
-  return { current: current ?? catalog.default, groups: catalog.groups }
+  return {
+    current: current ?? catalog.default,
+    groups: catalog.groups,
+    ...(catalog.failures && catalog.failures.length > 0 ? { failures: catalog.failures } : {}),
+  }
 }
 
 export function modelSelectionOf(value: unknown): ModelSelection | undefined {

@@ -54,7 +54,8 @@
 
 | 行 | 所属 | 处置 | 依据 |
 | --- | --- | --- | --- |
-| `auxiliary-model`、`auxiliary-model-session-title`、`auxiliary-model-timeline-report`、`auxiliary-model-translation`、`auxiliary-model-auto-review` | dsh-base | `disabled: true` | Editor 自有写作/补全/改写模型路由，且已隐藏 `ui-settings-models`；`settings-controller` 对 `auxiliaryModel` 为可选读取（`ctx.get`）。 |
+| `auxiliary-model`、`auxiliary-model-session-title` | dsh-base | 保留上游默认（升级后复核启用） | 初次升级曾保守禁用；复核 `dsh-auxiliary-model` 与 `dsh-session-title-first-prompt-llm` / `dsh-current-title` 后重新启用，避免缺省偏好行告警并支持按需公共插件通过原生 `bindSlot` 解析辅助模型。`ui-settings-models` 仍保持禁用。 |
+| `auxiliary-model-timeline-report`、`auxiliary-model-translation`、`auxiliary-model-auto-review` | dsh-base | `disabled: true` | 对应内置任务未进入写作台，继续禁用。 |
 | `session-search-sqlite` | dsh-base / dsh-web-app | `disabled: true` | 面向官方侧栏会话全文检索（web-app 开启后台 `warmup: true`）；Editor 已禁 `ui-workspace` 并使用自有作品搜索，`session-controller` 仅可选读取。 |
 | `cli-account`、`upstream-skills` | dsh-base | `disabled: true` | 面向外部编码 CLI 账号与上游 CLI 技能注册，不进入写作工作区；无保留组件依赖。 |
 | `desktop-product-telemetry`、`product-analytics` | dsh-web-app | `disabled: true` | 上游在 `profileContext.name === 'desktop'` 时默认启用并上报为 `deepseek-harness-desktop`，第三方写作应用不应上报官方桌面遥测；保留的 `ui-conversation`/`ui-chat`/`ui-settings-account` 均通过 `ctx.get('productAnalytics')?.track(...)` 可选调用。 |
@@ -93,5 +94,17 @@
 - `git diff --check`：退出码 0，无空白/冲突标记错误；全部修改与新增文件已核实为纯 LF 行尾且零 emoji。
 
 已知待后续跟进项（非 `release.yml` 发版门禁套件）：
-- `e2e/settings-lifecycle.mjs` 静态提取 `@deepseek-ai/dsh-client-modules/lib/client.js` 中的 `removeOwnedStyles` / `claimStyles` / `untaggedStyles`，三者在 `0.4.0-rc.1` 已被移除或重构，需后续按新样式管理实现重写该测试。
 - `e2e/writing-models.mjs` 钉住的外部插件旧版本（`current-title@0.1.7` / `mood@0.1.6` / `recap@0.1.7` / `zhihu@0.1.10`）仍依赖 `@klarkxy/dsh-plugin-kit@0.1.0`，在 `0.4.0-rc.1` 上会命中同源 `requestRejection` 503，后续运行该套件前需同步升级至适配 `0.4.0-rc.1` 的新版。
+
+## 0.4.0-rc.1 升级后审计修复
+
+在首轮 `0.4.0-rc.1` 升级之后，对照已安装的上游包 `.d.ts` 与运行时实现完成复核，并收敛以下契约差异：
+
+- **模型目录与转发事件**：`session/modelCatalog` 已从 `@deepseek-ai/dsh-api-session-controller` 移除并迁移至 `@deepseek-ai/dsh-api-settings-controller` 的 `models/catalog`（需要 Cordis 注入 `remote:models`）；`@deepseek-ai/dsh-api-remotes` 转发事件包含 `llm/models-updated`、`credentials/record-updated` 与 `auxiliary-model/changed`。
+- **工作区文件与 Office 预览**：`workspaceFiles/readBytes` 首个业务参数为 `WorkspaceLocation` 对象（`{ path, hostId? }`），拒绝裸字符串；`officeKit/render` 强制要求绝对路径（`Office path must be absolute.`）。
+- **MCP 授权等待状态**：`@deepseek-ai/dsh-mcp-client` 的 `McpConnectionStatus` 新增 `state: 'waiting-authorization'`。
+- **LLM 流式分块装配**：`bot/summary.ts` 对齐 `@deepseek-ai/dsh-llm` 的 `StreamChunk` 与 `BlockAssembler` 契约，避免将 `reasoning-delta` 混入正文或遗漏 `tool-call-delta` / `finish.reason` 错误与截断分支。
+- **Profile 与辅助模型收敛**：`apps/desktop/resources/profile/cordis.patch.yml` 重新启用核心 `auxiliary-model` 与 `auxiliary-model-session-title`（`dsh-session-title-first-prompt-llm` 与按需插件 `dsh-current-title` 均通过 `bindSessionTitleModel` 依赖该偏好行，否则触发缺省行告警）；保留 `ui-settings-models`、`auxiliary-model-timeline-report`、`auxiliary-model-translation`、`auxiliary-model-auto-review` 与 `session-search-sqlite` 禁用，并移除 3 条上游已下线的 ID（`ui-settings-plugin-inventory`、`ui-workflow-run`、`ui-settings-plugins`）。
+- **`cacheRetention` 迁移收紧**：`apps/desktop/src/settings-migration.ts` 的 `migratePiAiCacheRetention` 改为仅对上游 `@deepseek-ai/dsh-llm-pi-ai` `COMPAT_GATES` 声明 `supportsLongCacheRetention` 的协议（`openai-completions`、`openai-responses`、`azure-openai-responses`、`openai-codex-responses`、`anthropic-messages`）及对应省略 `api` 的内置 provider 回填 `'long'`，不再向 Gemini（`google-generative-ai`、`google-vertex`）等不支持协议盲目写入；用户显式配置的 `cacheRetention` 一律保留。
+- **`session-search-sqlite` `cjk_fts` 说明**：`0.4.0-rc.1` 已支持 CJK bigram/unigram 匹配（`cjk_fts`），不再受早期 `unicode61` 分词限制；但按[产品原则](product-principles.md)「不引入后台索引」边界，仍保持禁用。
+- **上游契约回归测试与 E2E 更新**：新增 `scripts/dsh-remote-contract.spec.mjs`，直接加载已安装 `@deepseek-ai/*` 制品校验 `API_REMOTE_FORWARDED_EVENTS`、`models/catalog`、`session/updateQueue`、`session/resumeQueue`、`workspaceFiles/readBytes`、`officeKit/render`、`waiting-authorization`、`BlockAssembler` 与 `supportsLongCacheRetention` 契约；同步将 `e2e/settings-lifecycle.mjs` 从已移除的 `dsh-client-modules` 命令式样式提取迁移为校验 `dsh-client-ui-renderer` 的 `DocumentStyles`（`data-plugin` / `data-path`）归属行为。

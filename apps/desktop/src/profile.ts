@@ -1,5 +1,5 @@
 import { syncPresetDeclarations } from './preset-config.js'
-import { migratePiAiCacheRetention, migrateWritingSettings } from './settings-migration.js'
+import { migratePiAiCacheRetention, migrateUiBotSettings, migrateWritingSettings } from './settings-migration.js'
 import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import {
   BUNDLED_PACKAGES_DIR,
@@ -30,8 +30,18 @@ import { randomUUID } from 'node:crypto'
 
 export const PROFILE_NAME = 'dsh-editor'
 export const PROFILE_MARKER = '.dsh-editor-owner.json'
+/** One-shot migration marker recorded once legacy auxiliary-model disables are stripped. */
+export const AUXILIARY_MODEL_REENABLE_MIGRATION = 'auxiliary-model-reenable-v1'
 /** Bump when skip-path invariants change so old stamps restage. */
 export const PROFILE_DEPLOY_ALGORITHM = 4
+
+type OwnerMarker = {
+  app?: unknown
+  schema?: unknown
+  configVersion?: unknown
+  appliedMigrations?: unknown
+  deploy?: unknown
+}
 
 export interface ProfileDeployIdentity {
   algorithm: number
@@ -66,12 +76,17 @@ export function resolveDshHome(env: NodeJS.ProcessEnv, homeDirectory: string): s
   return env.DSH_HOME?.trim() || join(homeDirectory, '.dsh-editor')
 }
 
-async function readOwnerMarker(profilePath: string): Promise<{ app?: unknown; schema?: unknown; configVersion?: unknown; deploy?: unknown } | undefined> {
+async function readOwnerMarker(profilePath: string): Promise<OwnerMarker | undefined> {
   try {
-    return JSON.parse(await readFile(join(profilePath, PROFILE_MARKER), 'utf8')) as { app?: unknown; schema?: unknown; deploy?: unknown }
+    return JSON.parse(await readFile(join(profilePath, PROFILE_MARKER), 'utf8')) as OwnerMarker
   } catch {
     return undefined
   }
+}
+
+function readAppliedMigrations(marker: OwnerMarker | undefined): string[] {
+  if (!Array.isArray(marker?.appliedMigrations)) return []
+  return marker.appliedMigrations.filter((item): item is string => typeof item === 'string' && item.length > 0)
 }
 
 async function isOwnedProfile(profilePath: string): Promise<boolean> {
@@ -89,10 +104,19 @@ function deployStamp(identity: ProfileDeployIdentity): ProfileDeployIdentity {
   }
 }
 
-async function writeOwnerMarker(profilePath: string, deploy?: ProfileDeployIdentity): Promise<void> {
-  const marker = deploy
-    ? { app: 'dsh-editor', schema: 1, configVersion: 2, deploy: deployStamp(deploy) }
-    : { app: 'dsh-editor', schema: 1, configVersion: 2 }
+async function writeOwnerMarker(
+  profilePath: string,
+  deploy?: ProfileDeployIdentity,
+  appliedMigrations?: readonly string[],
+): Promise<void> {
+  const migrations = appliedMigrations && appliedMigrations.length > 0 ? [...appliedMigrations] : undefined
+  const marker = {
+    app: 'dsh-editor',
+    schema: 1,
+    configVersion: 2,
+    ...(migrations ? { appliedMigrations: migrations } : {}),
+    ...(deploy ? { deploy: deployStamp(deploy) } : {}),
+  }
   await writeFile(join(profilePath, PROFILE_MARKER), `${JSON.stringify(marker)}\n`, 'utf8')
 }
 
@@ -250,7 +274,7 @@ async function replaceOwnedProfile(
   runtimeNodeModules: string | undefined,
   options: ProfileDeployOptions = {},
   deploy?: ProfileDeployIdentity,
-): Promise<string | undefined> {
+): Promise<{ backup?: string; appliedMigrations: string[] }> {
   const nonce = randomUUID()
   const stage = join(profiles, `.${PROFILE_NAME}.stage-${nonce}`)
   const backup = join(profiles, `.${PROFILE_NAME}.backup-${nonce}`)
@@ -259,6 +283,11 @@ async function replaceOwnedProfile(
   try {
     await stageProfileTree(template, stage, runtimeNodeModules)
     const previousMarker = await readOwnerMarker(target)
+    const previousMigrations = readAppliedMigrations(previousMarker)
+    const cleanupLegacyAuxiliaryDisabled = !previousMigrations.includes(AUXILIARY_MODEL_REENABLE_MIGRATION)
+    const appliedMigrations = cleanupLegacyAuxiliaryDisabled
+      ? [...previousMigrations, AUXILIARY_MODEL_REENABLE_MIGRATION]
+      : previousMigrations
     const hasUserConfig = previousMarker?.configVersion === 2 || existsSync(join(target, '.editor-writing-migrated'))
       || existsSync(join(target, 'node_modules', PROFILE_CONFIG_PACKAGE, 'package.json'))
       || existsSync(join(target, 'profile-config', 'package.json'))
@@ -267,6 +296,7 @@ async function replaceOwnedProfile(
     }
     const preserved = await preserveNativeProfileState(target, stage, {
       mergePatch: hasUserConfig,
+      cleanupLegacyAuxiliaryDisabled,
       runtimeNodeModules,
     })
     const canReconcile = Boolean(options.runPluginCommand || runtimeNodeModules)
@@ -284,7 +314,7 @@ async function replaceOwnedProfile(
         runPluginCommand: options.runPluginCommand,
       })
     }
-    await writeOwnerMarker(stage)
+    await writeOwnerMarker(stage, undefined, appliedMigrations)
     if (existsSync(target)) {
       await renameDirectory(target, backup)
       backedUp = true
@@ -301,7 +331,10 @@ async function replaceOwnedProfile(
       throw error
     }
     await retargetInternalLinkTargets(target, stage, target)
-    return backedUp && existsSync(backup) ? backup : undefined
+    return {
+      backup: backedUp && existsSync(backup) ? backup : undefined,
+      appliedMigrations,
+    }
   } catch (error) {
     try {
       if (swapped && existsSync(target)) await rm(target, { recursive: true, force: true })
@@ -337,17 +370,23 @@ export async function deployOwnedProfile(
     await ensureDirectory(target)
     if (existsSync(target) && !(await isOwnedProfile(target))) throw new ProfileCollisionError(target)
     reused = Boolean(deploy && existsSync(target) && await canReuseProfile(target, template, runtimeNodeModules, deploy))
-    if (!reused) backup = await replaceOwnedProfile(profiles, target, template, runtimeNodeModules, options, deploy)
+    let appliedMigrations = readAppliedMigrations(await readOwnerMarker(target))
+    if (!reused) {
+      const replaced = await replaceOwnedProfile(profiles, target, template, runtimeNodeModules, options, deploy)
+      backup = replaced.backup
+      appliedMigrations = replaced.appliedMigrations
+    }
     await deployAgentPresets(home, template, presetSwaps)
     await restoreUserPlugins(home, target, bundled)
     await syncPresetDeclarations(home, target)
     await migrateWritingSettings(home, target)
     await migratePiAiCacheRetention(target)
+    await migrateUiBotSettings(target, home)
     await ensureNativeWorkspace(target)
     if (!(await nativeMigrationComplete(home))) {
       await writeNativeMigrationMarker(home, options?.writeFile ?? writeFile)
     }
-    if (deploy) await writeOwnerMarker(target, deploy)
+    if (deploy) await writeOwnerMarker(target, deploy, appliedMigrations)
     await commitPresetSwaps(presetSwaps)
     if (backup && existsSync(backup)) await rm(backup, { recursive: true, force: true })
   } catch (error) {
