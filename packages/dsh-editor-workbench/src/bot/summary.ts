@@ -26,7 +26,11 @@ const INSTRUCTION_TOKENS = estimateTokens(BOT_SUMMARY_INSTRUCTION) + 8
 
 type LlmHost = {
   stream(options: GenerateOptions<string>): AsyncIterable<StreamChunk>
-  resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo | undefined>
+  resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<(LlmResolvedModelInfo & { maxOutputTokens?: number }) | undefined>
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
 }
 
 type ProjectionRegistryHost = {
@@ -124,6 +128,7 @@ export async function summarizeSession(ctx: Context, session: Session, signal?: 
     reasoningEffort?: ReasoningEffortId
     temperature?: number
     maxTokens?: number
+    maxOutputTokens?: number
     stop?: readonly string[]
   }
   const provider = typeof config.provider === 'string' ? config.provider.trim() : ''
@@ -151,13 +156,24 @@ export async function summarizeSession(ctx: Context, session: Session, signal?: 
   ) ? routedEffort : undefined
 
   const tools: readonly ToolSchema[] | undefined = header?.tools
-  const contextWindow = session.requestContext?.()?.contextWindow ?? info?.context?.contextWindow
-  let maxTokens = typeof config.maxTokens === 'number' && config.maxTokens > 0 ? config.maxTokens : undefined
-  if (maxTokens !== undefined && typeof contextWindow === 'number' && contextWindow > 0) {
+  let requestContextWindow: number | undefined
+  try {
+    requestContextWindow = positiveNumber(session.requestContext?.()?.contextWindow)
+  } catch {
+    requestContextWindow = undefined
+  }
+  const contextWindow = requestContextWindow ?? positiveNumber(info?.context?.contextWindow)
+  const configuredCap = positiveNumber(config.maxTokens) ?? positiveNumber(config.maxOutputTokens)
+  const modelDefaultCap = positiveNumber(info?.maxOutputTokens) ?? positiveNumber(info?.defaultMaxTokens)
+  let maxTokens = configuredCap
+  if (contextWindow !== undefined) {
     const inputTokens = estimatePrefixTokens(ctx, session, messages, tools) + INSTRUCTION_TOKENS
-    const fitted = fittedOutputCap(maxTokens, contextWindow, inputTokens)
+    const targetCap = configuredCap ?? modelDefaultCap ?? contextWindow
+    const fitted = fittedOutputCap(targetCap, contextWindow, inputTokens)
     if (fitted < MIN_SUMMARY_OUTPUT_TOKENS) return undefined
-    maxTokens = fitted
+    if (configuredCap !== undefined || modelDefaultCap !== undefined || fitted < MARGIN_TOKENS) {
+      maxTokens = fitted
+    }
   }
 
   const toolHistory: ToolHistory | undefined = typeof session.toolHistory === 'function' ? session.toolHistory() : undefined

@@ -2,18 +2,19 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { normalizeAuthorPreferences } from '../contracts.ts'
+import {
+  BOT_SETTINGS_DEFAULTS,
+  BOT_SETTINGS_NAMESPACE,
+  decodeBotSettings,
+  type BotSettings,
+} from '../contracts/bot-settings.ts'
 import { promptFingerprint } from './freeze.ts'
 
-export const BOT_SETTINGS_NAMESPACE = 'ui-bot'
-
-export type BotSettings = {
-  idleRecapMinutes: number
-  cacheTtlMinutes: number
-}
-
-export const BOT_SETTINGS_DEFAULTS: BotSettings = {
-  idleRecapMinutes: 15,
-  cacheTtlMinutes: 60,
+export {
+  BOT_SETTINGS_DEFAULTS,
+  BOT_SETTINGS_NAMESPACE,
+  decodeBotSettings,
+  type BotSettings,
 }
 
 type SettingsService = { describe(): Array<{ ns: string; value: unknown }> }
@@ -26,21 +27,6 @@ export function optionalService<T>(ctx: Context, name: string): T | undefined {
   const getter = (ctx as { get?: (key: string) => unknown }).get
   if (typeof getter === 'function') return getter.call(ctx, name) as T | undefined
   return (ctx as unknown as Record<string, unknown>)[name] as T | undefined
-}
-
-/** Decode raw `ui-bot` namespace values; invalid fields fall back to defaults. */
-export function decodeBotSettings(value: unknown): BotSettings {
-  const raw = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
-  const idle = raw.idleRecapMinutes
-  const ttl = raw.cacheTtlMinutes
-  return {
-    idleRecapMinutes: typeof idle === 'number' && Number.isInteger(idle) && idle >= 0 && idle <= 240
-      ? idle
-      : BOT_SETTINGS_DEFAULTS.idleRecapMinutes,
-    cacheTtlMinutes: typeof ttl === 'number' && Number.isInteger(ttl) && ttl >= 0 && ttl <= 1440
-      ? ttl
-      : BOT_SETTINGS_DEFAULTS.cacheTtlMinutes,
-  }
 }
 
 /** Read the host `ui-bot` settings namespace, falling back to defaults. */

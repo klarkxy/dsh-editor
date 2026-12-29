@@ -91,37 +91,50 @@ function hasPendingUserQuestions(ctx: Context, sessionId: string): boolean {
   }
 }
 
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+export function subtractOutputReserve(contextWindow: number | undefined, outputCap: number | undefined): number | undefined {
+  const window = positiveNumber(contextWindow)
+  if (window === undefined) return undefined
+  const cap = positiveNumber(outputCap)
+  const reserve = cap !== undefined && cap < window ? cap : 0
+  const usable = window - reserve
+  return usable > 0 ? usable : undefined
+}
+
 async function usableWindowForRoute(ctx: Context, provider: string, model: string, explicitOutputCap?: number): Promise<number | undefined> {
   const llm = optionalService<AgentsHost['llm']>(ctx, 'llm')
   if (!llm?.resolveModelInfo || !provider || !model) return undefined
   const info = await llm.resolveModelInfo(provider, model).catch(() => undefined)
-  const window = info?.context?.contextWindow
-  if (!window || window <= 0) return undefined
-  const outputCap = explicitOutputCap ?? info?.maxOutputTokens ?? info?.defaultMaxTokens ?? 0
-  const usable = window - (outputCap > 0 && outputCap < window ? outputCap : 0)
-  return usable > 0 ? usable : undefined
+  const window = positiveNumber(info?.context?.contextWindow)
+  const outputCap = positiveNumber(explicitOutputCap) ?? positiveNumber(info?.maxOutputTokens) ?? positiveNumber(info?.defaultMaxTokens)
+  return subtractOutputReserve(window, outputCap)
 }
 
-async function usableWindow(ctx: Context, session: Session): Promise<number | undefined> {
+export async function usableWindow(ctx: Context, session: Session, knownContextWindow?: number): Promise<number | undefined> {
   const header = session.requestHeader?.()
   const config = (header?.config ?? {}) as { provider?: string; model?: string; maxTokens?: number; maxOutputTokens?: number }
   const route = activeModelRoute(ctx, session)
-  const explicitCap = config.maxOutputTokens ?? config.maxTokens
-  const requestContext = session.requestContext?.() as { contextWindow?: number } | undefined
-  let window = requestContext?.contextWindow
+  const explicitCap = positiveNumber(config.maxOutputTokens) ?? positiveNumber(config.maxTokens)
+  let requestContext: { contextWindow?: number } | undefined
+  try {
+    requestContext = session.requestContext?.() as { contextWindow?: number } | undefined
+  } catch {
+    requestContext = undefined
+  }
+  let window = positiveNumber(knownContextWindow) ?? positiveNumber(requestContext?.contextWindow)
   let defaultMaxTokens: number | undefined
-  if ((!window || window <= 0) && route) {
+  if ((window === undefined || explicitCap === undefined) && route) {
     const llm = optionalService<AgentsHost['llm']>(ctx, 'llm')
     if (llm?.resolveModelInfo) {
       const info = await llm.resolveModelInfo(route.provider, route.model).catch(() => undefined)
-      window = info?.context?.contextWindow
-      defaultMaxTokens = info?.maxOutputTokens ?? info?.defaultMaxTokens
+      if (window === undefined) window = positiveNumber(info?.context?.contextWindow)
+      defaultMaxTokens = positiveNumber(info?.maxOutputTokens) ?? positiveNumber(info?.defaultMaxTokens)
     }
   }
-  if (!window || window <= 0) return undefined
-  const outputCap = explicitCap ?? defaultMaxTokens ?? 0
-  const usable = window - (outputCap > 0 && outputCap < window ? outputCap : 0)
-  return usable > 0 ? usable : undefined
+  return subtractOutputReserve(window, explicitCap ?? defaultMaxTokens)
 }
 
 async function workRootOf(ctx: Context, sessionId: string): Promise<string | undefined> {

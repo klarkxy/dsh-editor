@@ -38,6 +38,13 @@ export {
 } from './memory/author-memory.ts'
 
 export {
+  BOT_SETTINGS_DEFAULTS,
+  BOT_SETTINGS_NAMESPACE,
+  decodeBotSettings,
+  type BotSettings,
+} from './contracts/bot-settings.ts'
+
+export {
   BOT_INIT_SENTINEL,
   WORKBENCH_RPC_CHANNEL,
   type BotCheckResult,

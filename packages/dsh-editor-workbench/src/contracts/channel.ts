@@ -130,7 +130,7 @@ export type WorkbenchRequestMap = {
   'bot.prepareHandoff': { sessionId: string }
   'bot.attach': { sessionId: string; fromSessionId?: string; reason?: string; targetModel?: { provider: string; model: string } }
   'bot.history': { sessionId: string; segmentSessionId: string }
-  'bot.initialize': { sessionId: string; confirm?: boolean }
+  'bot.initialize': { sessionId: string; confirm?: boolean; release?: boolean; claimToken?: string }
 }
 
 export type WorkbenchResponseMap = {
@@ -179,7 +179,7 @@ export type WorkbenchResponseMap = {
   'bot.prepareHandoff': { recap: BotRecap } | { skipped: 'busy' | 'no-new-content' | 'failed' }
   'bot.attach': { handoffMode?: BotHandoffMode }
   'bot.history': { rows: BotHistoryRow[]; missing?: boolean }
-  'bot.initialize': { empty: true } | { empty: false; prompt: string } | { empty: false; confirmed: true }
+  'bot.initialize': { empty: true } | { empty: false; prompt: string; claimToken: string } | { empty: false; confirmed: true } | { empty: false; released: true }
 }
 
 export const BOT_INIT_SENTINEL = '【DSH Editor 作品概况】'

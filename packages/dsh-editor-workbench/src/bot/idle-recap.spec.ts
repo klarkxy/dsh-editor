@@ -1,12 +1,16 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
 import type { Message, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_INIT_SENTINEL } from '../contracts/channel.ts'
-import { IdleRecapRunner, isSubagentSession } from './idle-recap.ts'
-import { emptyBotState, loadBotState, saveBotState } from './state.ts'
+import { HandoffCoordinator } from './handoff-coordinator.ts'
+import { IdleRecapRunner, isEligibleWritingSession, isSubagentSession } from './idle-recap.ts'
+import { installBotRuntime } from './rpc-index.ts'
+import { botHandlers, type BotRpcDeps } from './rpc.ts'
+import { emptyBotState, loadBotState, saveBotState, updateBotState } from './state.ts'
 import type { SessionEventLike } from './transcript.ts'
 
 function userEvent(seq: number, text: string): SessionEventLike {
@@ -59,6 +63,7 @@ describe('IdleRecapRunner', () => {
   })
 
   it('arms one debounced timer on turn/end (completed/max-tokens) and persists recap + handoff to bot.json', async () => {
+    vi.setSystemTime(1_000_000)
     const summarize = vi.fn(async () => ({
       recap: '完成了大纲修订',
       handoff: '继续第三章',
@@ -74,7 +79,6 @@ describe('IdleRecapRunner', () => {
       readEvents: async () => events,
       loadedSession: () => live,
       summarize,
-      now: () => 123456,
     })
 
     runner.onSessionEvent(live, turnEndEvent(3, 'completed'))
@@ -87,17 +91,18 @@ describe('IdleRecapRunner', () => {
     await runner.flushInflight('s1')
 
     expect(summarize).toHaveBeenCalledTimes(1)
+    const expectedCreatedAt = 1_000_000 + 15 * 60_000
     const saved = await loadBotState(root)
     expect(saved.handoff).toEqual({
       sessionId: 's1',
       coversThroughSeq: 2,
       summary: '继续第三章',
-      createdAt: 123456,
+      createdAt: expectedCreatedAt,
       provider: 'anthropic',
       model: 'claude-test',
     })
     expect(saved.recaps).toEqual([
-      { sessionId: 's1', afterSeq: 2, text: '完成了大纲修订', createdAt: 123456 },
+      { sessionId: 's1', afterSeq: 2, text: '完成了大纲修订', createdAt: expectedCreatedAt },
     ])
 
     // Monotonic guard: duplicate turn/end at same seq does not re-arm
@@ -249,5 +254,357 @@ describe('IdleRecapRunner', () => {
       expect(state.initialized).toBe(true)
     })
     runner.dispose()
+  })
+
+  it('requires an explicit writing agentPreset and skips missing, undefined, or non-string presets', () => {
+    expect(isEligibleWritingSession({ id: 's1' })).toBe(false)
+    expect(isEligibleWritingSession({ id: 's1', header: {} })).toBe(false)
+    expect(isEligibleWritingSession({ id: 's1', header: { agentPreset: undefined } })).toBe(false)
+    expect(isEligibleWritingSession({ id: 's1', header: { agentPreset: null } })).toBe(false)
+    expect(isEligibleWritingSession({ id: 's1', header: { agentPreset: 42 } })).toBe(false)
+    expect(isEligibleWritingSession({ id: 's1', header: { agentPreset: '' } })).toBe(false)
+    expect(isEligibleWritingSession({ id: 's1', header: { agentPreset: 'other-preset' } })).toBe(false)
+    expect(isEligibleWritingSession({ id: 's1', header: { agentPreset: 'dsh-editor-writing' } })).toBe(true)
+
+    const runner = new IdleRecapRunner({
+      readSettings: () => ({ idleRecapMinutes: 15, cacheTtlMinutes: 60 }),
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => [],
+      loadedSession: () => undefined,
+      summarize: async () => undefined,
+    })
+    runner.onSessionEvent({ id: 's-no-header' }, turnEndEvent(1, 'completed'))
+    runner.onSessionEvent({ id: 's-undef-preset', header: {} }, turnEndEvent(2, 'completed'))
+    runner.onSessionEvent({ id: 's-num-preset', header: { agentPreset: 123 } }, turnEndEvent(3, 'completed'))
+    expect(runner.hasArmedTimer('s-no-header')).toBe(false)
+    expect(runner.hasArmedTimer('s-undef-preset')).toBe(false)
+    expect(runner.hasArmedTimer('s-num-preset')).toBe(false)
+    runner.dispose()
+  })
+
+  it('reschedules pending timers on ui-bot settings update and skips when cache TTL expired before LLM', async () => {
+    vi.setSystemTime(1_000_000)
+    let settings = { idleRecapMinutes: 15, cacheTtlMinutes: 60 }
+    const summarize = vi.fn(async () => ({
+      recap: '回顾',
+      handoff: '交接',
+      provider: 'p',
+      model: 'm',
+    }))
+    const events: SessionEventLike[] = [userEvent(1, '写一章'), assistantEvent(2, '完成'), turnEndEvent(3, 'completed')]
+    const live = makeLiveSession('s1')
+    const runner = new IdleRecapRunner({
+      readSettings: () => settings,
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => events,
+      loadedSession: () => live,
+      summarize,
+    })
+
+    // Arm at t=0 for 15 min
+    runner.onSessionEvent(live, turnEndEvent(3, 'completed'))
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    // Unrelated namespace update must not alter the armed timer
+    runner.onSettingsUpdated('ui-limit-break')
+    expect(runner.hasArmedTimer('s1')).toBe(true)
+
+    // Raise idleRecapMinutes to 20 -> remaining delay is 15 min from t=5m (fires at t=20m)
+    settings = { idleRecapMinutes: 20, cacheTtlMinutes: 60 }
+    runner.onSettingsUpdated('ui-bot')
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    expect(summarize).not.toHaveBeenCalled()
+
+    // Shorten idleRecapMinutes to 10 at t=15m -> elapsed(15m) >= 10m and < 60m -> fires immediately on next tick
+    settings = { idleRecapMinutes: 10, cacheTtlMinutes: 60 }
+    runner.onSettingsUpdated('ui-bot')
+    await vi.advanceTimersByTimeAsync(0)
+    await runner.flushInflight('s1')
+    expect(summarize).toHaveBeenCalledTimes(1)
+
+    // Next turn: simulate clock jump past cacheTtlMinutes before firing -> must skip cold LLM call
+    let clock = 5_000_000
+    const expiredRunner = new IdleRecapRunner({
+      readSettings: () => ({ idleRecapMinutes: 10, cacheTtlMinutes: 30 }),
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => [userEvent(4, '新轮'), assistantEvent(5, '回复'), turnEndEvent(6, 'completed')],
+      loadedSession: () => live,
+      summarize,
+      now: () => clock,
+    })
+    expiredRunner.onSessionEvent(live, turnEndEvent(6, 'completed'))
+    // Jump clock 35 minutes (> 30m TTL) while timer fires at 10m
+    clock += 35 * 60_000
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await expiredRunner.flushInflight('s1')
+    expect(summarize).toHaveBeenCalledTimes(1)
+
+    // Disable idle recap via settings update -> cancels pending timer
+    settings = { idleRecapMinutes: 10, cacheTtlMinutes: 60 }
+    runner.onSessionEvent(live, turnEndEvent(7, 'completed'))
+    expect(runner.hasArmedTimer('s1')).toBe(true)
+    settings = { idleRecapMinutes: 30, cacheTtlMinutes: 30 }
+    runner.onSettingsUpdated('ui-bot')
+    expect(runner.hasArmedTimer('s1')).toBe(false)
+
+    runner.dispose()
+    expiredRunner.dispose()
+  })
+
+  it('deduplicates overlapping IdleRecapRunner and bot.prepareHandoff calls via shared HandoffCoordinator', async () => {
+    vi.setSystemTime(2_000_000)
+    let resolveLlm!: () => void
+    const llmStarted = new Promise<void>((resolve) => {
+      resolveLlm = resolve
+    })
+    let releaseLlm!: (value: { recap: string; handoff: string; provider: string; model: string }) => void
+    const llmGate = new Promise<{ recap: string; handoff: string; provider: string; model: string }>((resolve) => {
+      releaseLlm = resolve
+    })
+
+    const llmCalls = vi.fn()
+    const stream = vi.fn(() => {
+      llmCalls()
+      resolveLlm()
+      return {
+        [Symbol.asyncIterator]() {
+          let step = 0
+          return {
+            async next() {
+              if (step === 0) {
+                step++
+                const res = await llmGate
+                return { value: { type: 'text-delta', index: 0, text: `<recap>${res.recap}</recap><handoff>${res.handoff}</handoff>` }, done: false }
+              }
+              if (step === 1) {
+                step++
+                return { value: { type: 'finish', reason: { kind: 'stop' } }, done: false }
+              }
+              return { value: undefined, done: true }
+            },
+          }
+        },
+      }
+    })
+
+    const coordinator = new HandoffCoordinator()
+    const events: SessionEventLike[] = [userEvent(1, '写第二章'), assistantEvent(2, '写好了'), turnEndEvent(5, 'completed')]
+    const live = {
+      id: 's1' as SessionId,
+      header: { agentPreset: 'dsh-editor-writing' },
+      requestHeader: () => ({ config: { provider: 'p', model: 'm' } }),
+      deriveMessages: () => [{ role: 'user', content: [{ type: 'text', text: '写第二章' }] } as Message],
+    } as unknown as Session
+
+    const ctx = { llm: { stream } } as unknown as Context
+    const runner = new IdleRecapRunner({
+      readSettings: () => ({ idleRecapMinutes: 1, cacheTtlMinutes: 60 }),
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => events,
+      loadedSession: () => live,
+      summarize: async () => {
+        llmCalls()
+        resolveLlm()
+        return await llmGate
+      },
+      coordinator,
+    })
+
+    const deps: BotRpcDeps = {
+      readEvents: async () => events,
+      liveSession: async () => ({ session: live, release: () => undefined }),
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'fp' }),
+      hasTurns: () => true,
+      handoffCoordinator: coordinator,
+      onHandoffPrepared: (id, msgSeq, evSeq) => runner.recordRpcPrepared(id, msgSeq, evSeq),
+    }
+    const handlers = botHandlers(ctx, deps)
+
+    // Start idle recap first
+    runner.onSessionEvent(live, turnEndEvent(5, 'completed'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    await llmStarted
+    expect(llmCalls).toHaveBeenCalledTimes(1)
+
+    // Overlapping bot.prepareHandoff joins the exact same in-flight LLM call
+    const rpcPromise = handlers['bot.prepareHandoff']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+
+    releaseLlm({ recap: '共享回顾', handoff: '共享交接', provider: 'p', model: 'm' })
+    const [rpcResult] = await Promise.all([rpcPromise, runner.flushInflight('s1')])
+
+    expect(llmCalls).toHaveBeenCalledTimes(1)
+    expect(stream).not.toHaveBeenCalled()
+    expect(rpcResult).toMatchObject({ recap: { sessionId: 's1', afterSeq: 2, text: '共享回顾' } })
+
+    const saved = await loadBotState(root)
+    // coversThroughSeq & afterSeq stay at lastMessageSeq (2), distinct from turnEnd.seq (5)
+    expect(saved.handoff?.coversThroughSeq).toBe(2)
+    expect(saved.recaps).toHaveLength(1)
+    expect(saved.recaps[0]?.afterSeq).toBe(2)
+    runner.dispose()
+  })
+
+  it('re-checks disposed/aborted inside updateBotState lock and skips recordPrepared when aborted before commit', async () => {
+    vi.setSystemTime(3_000_000)
+    let releaseSummary!: (value: { recap: string; handoff: string; provider: string; model: string }) => void
+    let summaryEntered!: () => void
+    const summaryStarted = new Promise<void>((resolve) => { summaryEntered = resolve })
+    const summarize = vi.fn(() => {
+      summaryEntered()
+      return new Promise<{ recap: string; handoff: string; provider: string; model: string }>((resolve) => {
+        releaseSummary = resolve
+      })
+    })
+    const events: SessionEventLike[] = [userEvent(1, '写一段'), assistantEvent(2, '好'), turnEndEvent(3, 'completed')]
+    const live = makeLiveSession('s1')
+    const runner = new IdleRecapRunner({
+      readSettings: () => ({ idleRecapMinutes: 1, cacheTtlMinutes: 60 }),
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => events,
+      loadedSession: () => live,
+      summarize,
+    })
+
+    runner.onSessionEvent(live, turnEndEvent(3, 'completed'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    await summaryStarted
+
+    // Hold the bot.json mutex before the summary resolves so executeIdleRecap blocks waiting for updateBotState
+    let releaseLock!: () => void
+    let lockAcquired!: () => void
+    const lockHeld = new Promise<void>((resolve) => { lockAcquired = resolve })
+    const lockTask = updateBotState(root, async () => {
+      lockAcquired()
+      await new Promise<void>((resolve) => { releaseLock = resolve })
+    })
+    await lockHeld
+
+    // Summary finishes and queues on updateBotState
+    releaseSummary({ recap: '不应写入', handoff: '不应写入', provider: 'p', model: 'm' })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Cancel while waiting for the updateBotState lock
+    runner.cancel('s1')
+    releaseLock()
+    await lockTask
+    await runner.flushInflight('s1')
+    // Drain the state lock queue so the aborted callback has settled before assertions
+    await updateBotState(root, () => undefined)
+
+    // State must NOT have been mutated
+    const saved = await loadBotState(root)
+    expect(saved.handoff).toBeUndefined()
+    expect(saved.recaps).toEqual([])
+
+    // recordPrepared was NOT called, so re-arming with the same turn/end seq (3) still works!
+    runner.onSessionEvent(live, turnEndEvent(3, 'completed'))
+    expect(runner.hasArmedTimer('s1')).toBe(true)
+    runner.dispose()
+  })
+
+  it('installBotRuntime subscribes to settings/document-updated to reschedule pending idle recaps', async () => {
+    vi.setSystemTime(4_000_000)
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>()
+    const cleanups: Array<() => void> = []
+    let botSettings = { idleRecapMinutes: 15, cacheTtlMinutes: 60 }
+    const stream = vi.fn(() => ({
+      [Symbol.asyncIterator]() {
+        let step = 0
+        return {
+          async next() {
+            if (step === 0) {
+              step++
+              return { value: { type: 'text-delta', index: 0, text: '<recap>热更新回顾</recap><handoff>热更新交接</handoff>' }, done: false }
+            }
+            if (step === 1) {
+              step++
+              return { value: { type: 'finish', reason: { kind: 'stop' } }, done: false }
+            }
+            return { value: undefined, done: true }
+          },
+        }
+      },
+    }))
+    const events: SessionEventLike[] = [userEvent(1, '正文'), assistantEvent(2, '回复'), turnEndEvent(3, 'completed')]
+    const live = {
+      id: 's1' as SessionId,
+      header: { cwd: root, agentPreset: 'dsh-editor-writing' },
+      requestHeader: () => ({ config: { provider: 'p', model: 'm' } }),
+      deriveMessages: () => [{ role: 'user', content: [{ type: 'text', text: '正文' }] } as Message],
+    } as unknown as Session
+    const ctx = {
+      settings: { describe: () => [{ ns: 'ui-bot', value: botSettings }] },
+      agents: { get: () => ({ status: 'idle' }) },
+      sessions: { get: (id: string) => (id === 's1' ? live : undefined) },
+      sessionQuery: { readSession: async () => ({ events }) },
+      workspaceRegistry: {
+        resolveByPath: async () => ({ path: root, sessionIds: ['s1'] }),
+      },
+      sandboxPolicy: {
+        resolve: () => ({ mode: 'workspace-write', workspaceRoot: root, sessionId: 's1' }),
+      },
+      fs: {
+        resolve: async () => ({ targetKey: root, displayPath: root }),
+        contains: () => true,
+        stat: async () => ({ type: 'directory', version: 'v1' }),
+      },
+      llm: { stream },
+      on(name: string, fn: (...args: unknown[]) => void) {
+        const list = listeners.get(name) ?? []
+        list.push(fn)
+        listeners.set(name, list)
+        return () => {
+          const current = listeners.get(name)
+          if (current) listeners.set(name, current.filter((item) => item !== fn))
+        }
+      },
+      effect(setup: () => (() => void) | void) {
+        const dispose = setup()
+        if (typeof dispose === 'function') cleanups.push(dispose)
+      },
+    } as unknown as Context
+
+    installBotRuntime(ctx)
+    try {
+      expect(listeners.has('settings/document-updated')).toBe(true)
+      for (const fn of listeners.get('session/event') ?? []) {
+        fn(live, turnEndEvent(3, 'completed'))
+      }
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(stream).not.toHaveBeenCalled()
+
+      // Raise idleRecapMinutes to 20 -> remaining delay extends so t=15m does NOT fire
+      botSettings = { idleRecapMinutes: 20, cacheTtlMinutes: 60 }
+      for (const fn of listeners.get('settings/document-updated') ?? []) {
+        fn('ui-bot', 2)
+      }
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect(stream).not.toHaveBeenCalled()
+
+      // Lower idleRecapMinutes to 10 -> elapsed(15m) >= 10m and < 60m -> fires on next tick
+      botSettings = { idleRecapMinutes: 10, cacheTtlMinutes: 60 }
+      for (const fn of listeners.get('settings/document-updated') ?? []) {
+        fn('ui-bot', 3)
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.waitFor(async () => {
+        expect(stream).toHaveBeenCalledTimes(1)
+        const saved = await loadBotState(root)
+        expect(saved.handoff?.summary).toBe('热更新交接')
+        expect(saved.recaps[0]?.text).toBe('热更新回顾')
+      })
+    } finally {
+      for (const dispose of cleanups) dispose()
+    }
   })
 })

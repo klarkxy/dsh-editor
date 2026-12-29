@@ -2,10 +2,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { BOT_INIT_SENTINEL } from '../contracts/channel.ts'
 import { isWritingAgentPreset } from '../host-guard.ts'
-import { readBotSettings, shouldScheduleIdleRecap, type BotSettings } from './prefs.ts'
-import { loadBotState, updateBotState, type BotRecap } from './state.ts'
-import { hasUnansweredToolCall, summarizeSession, type BotSummaryResult } from './summary.ts'
-import { transcriptRows, type SessionEventLike } from './transcript.ts'
+import { HandoffCoordinator } from './handoff-coordinator.ts'
+import { BOT_SETTINGS_NAMESPACE, readBotSettings, shouldScheduleIdleRecap, type BotSettings } from './prefs.ts'
+import { loadBotState, updateBotState } from './state.ts'
+import { summarizeSession, type BotSummaryResult } from './summary.ts'
+import type { SessionEventLike } from './transcript.ts'
 
 const MAX_PREPARED_ENTRIES = 200
 
@@ -36,11 +37,10 @@ export function isSubagentSession(session: unknown): boolean {
   return Boolean(header.parentSession) && !humanFork
 }
 
-function isEligibleWritingSession(session: unknown): boolean {
+export function isEligibleWritingSession(session: unknown): boolean {
   if (isSubagentSession(session)) return false
   const preset = (session as SubagentSessionLike | null | undefined)?.header?.agentPreset
-  if (typeof preset === 'string' && !isWritingAgentPreset(preset)) return false
-  return true
+  return typeof preset === 'string' && isWritingAgentPreset(preset)
 }
 
 function isInitSentinelUserMessage(event: SessionEventLike): boolean {
@@ -72,11 +72,13 @@ export interface IdleRecapRunnerDeps {
   readEvents(sessionId: string): Promise<SessionEventLike[]>
   loadedSession(sessionId: string): Session | undefined
   summarize(session: Session, signal: AbortSignal): Promise<BotSummaryResult | undefined>
+  coordinator?: HandoffCoordinator
   now?: () => number
 }
 
 interface ArmedTimer {
   readonly seq: number
+  readonly turnEndedAt: number
   readonly handle: ReturnType<typeof setTimeout>
 }
 
@@ -89,25 +91,29 @@ interface InflightRecap {
 /**
  * Host-side debounced `turn/end` warm-KV-cache idle recap runner.
  *
- * - Listens to `session/event` for top-level human writing sessions (`!isSubagentSession`).
+ * - Listens to `session/event` for top-level human writing sessions (`isEligibleWritingSession`).
  * - On `turn/end` (`completed` or `max-tokens`), arms ONE debounced timer for
- *   `ui-bot.idleRecapMinutes` (when valid within `cacheTtlMinutes`).
+ *   `ui-bot.idleRecapMinutes` (when valid within `cacheTtlMinutes`) and tracks `turnEndedAt`.
+ * - On `settings/document-updated` for `ui-bot`, reschedules pending timers from `turnEndedAt`.
  * - On `turn/start`, `user/message`, `agent/disposed`, `session/disposed`, or
  *   plugin dispose, cancels the timer and aborts any in-flight recap immediately.
- * - On fire, re-checks idle state, pending interactions, unanswered tool calls,
- *   and monotonic `(sessionId, seq)` before making a single warm-prefix
- *   `summarizeSession` call and persisting atomically to `.dsh-editor/bot.json`.
+ * - On fire, re-checks idle window / cache TTL expiry, idle state, pending
+ *   interactions, unanswered tool calls, and shares the unified `HandoffCoordinator`
+ *   with `bot.prepareHandoff` so overlapping calls never double-invoke the model.
  */
 export class IdleRecapRunner {
   private readonly deps: IdleRecapRunnerDeps
+  private readonly coordinator: HandoffCoordinator
   private readonly timers = new Map<string, ArmedTimer>()
   private readonly inflight = new Map<string, InflightRecap>()
-  private readonly lastPreparedSeq = new Map<string, number>()
+  private readonly lastPreparedTurnEndSeq = new Map<string, number>()
+  private readonly lastPreparedMessageSeq = new Map<string, number>()
   private readonly pausedBySession = new Map<string, Set<string>>()
   private disposed = false
 
   constructor(deps: IdleRecapRunnerDeps) {
     this.deps = deps
+    this.coordinator = deps.coordinator ?? new HandoffCoordinator()
   }
 
   hasPausedWait(sessionId: string): boolean {
@@ -122,14 +128,40 @@ export class IdleRecapRunner {
     return this.inflight.has(sessionId)
   }
 
-  /** Record a seq already persisted (e.g. via `bot.prepareHandoff` RPC). */
-  recordPrepared(sessionId: string, seq: number): void {
-    const prev = this.lastPreparedSeq.get(sessionId)
-    if (prev === undefined || seq > prev) {
-      setBounded(this.lastPreparedSeq, sessionId, seq)
+  /**
+   * Record coverage already persisted to `.dsh-editor/bot.json`.
+   * Keeps transcript `messageSeq` (`coversThroughSeq`) distinct from `turnEndSeq`.
+   */
+  recordPrepared(sessionId: string, messageSeq: number, turnEndSeq?: number): void {
+    const prevMsg = this.lastPreparedMessageSeq.get(sessionId)
+    if (prevMsg === undefined || messageSeq > prevMsg) {
+      setBounded(this.lastPreparedMessageSeq, sessionId, messageSeq)
+    }
+    if (turnEndSeq !== undefined) {
+      const prevTurnEnd = this.lastPreparedTurnEndSeq.get(sessionId)
+      if (prevTurnEnd === undefined || turnEndSeq > prevTurnEnd) {
+        setBounded(this.lastPreparedTurnEndSeq, sessionId, turnEndSeq)
+      }
+      const armed = this.timers.get(sessionId)
+      if (armed && armed.seq <= turnEndSeq) {
+        clearTimeout(armed.handle)
+        this.timers.delete(sessionId)
+      }
+    }
+  }
+
+  /**
+   * Record that `bot.prepareHandoff` committed `coversThroughSeq` (observed at `lastEventSeq`).
+   * Updates `lastPreparedMessageSeq` without polluting `lastPreparedTurnEndSeq`, and
+   * disarms any pending timer whose `turn/end` seq was already covered by that observation.
+   */
+  recordRpcPrepared(sessionId: string, coversThroughSeq: number, lastEventSeq?: number): void {
+    const prevMsg = this.lastPreparedMessageSeq.get(sessionId)
+    if (prevMsg === undefined || coversThroughSeq > prevMsg) {
+      setBounded(this.lastPreparedMessageSeq, sessionId, coversThroughSeq)
     }
     const armed = this.timers.get(sessionId)
-    if (armed && armed.seq <= seq) {
+    if (armed && lastEventSeq !== undefined && armed.seq <= lastEventSeq) {
       clearTimeout(armed.handle)
       this.timers.delete(sessionId)
     }
@@ -146,6 +178,32 @@ export class IdleRecapRunner {
     if (running) {
       this.inflight.delete(sessionId)
       running.controller.abort()
+    }
+    this.coordinator.cancel(sessionId)
+  }
+
+  /** Reschedule or cancel pending idle timers when `ui-bot` settings change. */
+  readonly onSettingsUpdated = (ns?: string): void => {
+    if (this.disposed) return
+    if (ns !== undefined && ns !== BOT_SETTINGS_NAMESPACE) return
+    const settings = this.deps.readSettings()
+    if (!shouldScheduleIdleRecap(settings)) {
+      for (const armed of this.timers.values()) clearTimeout(armed.handle)
+      this.timers.clear()
+      return
+    }
+    const now = (this.deps.now ?? Date.now)()
+    const targetDelayMs = settings.idleRecapMinutes * 60_000
+    const ttlMs = settings.cacheTtlMinutes > 0 ? settings.cacheTtlMinutes * 60_000 : undefined
+    for (const [sessionId, armed] of [...this.timers.entries()]) {
+      clearTimeout(armed.handle)
+      this.timers.delete(sessionId)
+      const elapsed = Math.max(0, now - armed.turnEndedAt)
+      if (ttlMs !== undefined && elapsed >= ttlMs) {
+        continue
+      }
+      const remainingMs = Math.max(0, targetDelayMs - elapsed)
+      this.armTimerOnly(sessionId, armed.seq, remainingMs, armed.turnEndedAt)
     }
   }
 
@@ -176,10 +234,11 @@ export class IdleRecapRunner {
       this.cancel(sessionId)
       return
     }
-    const prevPrepared = this.lastPreparedSeq.get(sessionId)
-    if (prevPrepared !== undefined && event.seq <= prevPrepared) return
+    const prevTurnEnd = this.lastPreparedTurnEndSeq.get(sessionId)
+    if (prevTurnEnd !== undefined && event.seq <= prevTurnEnd) return
 
-    this.arm(sessionId, event.seq, settings.idleRecapMinutes * 60_000)
+    const turnEndedAt = (this.deps.now ?? Date.now)()
+    this.arm(sessionId, event.seq, settings.idleRecapMinutes * 60_000, turnEndedAt)
   }
 
   readonly onAgentPaused = (payload: { agent?: { id?: string; session?: { id?: unknown } }; id?: unknown }): void => {
@@ -242,15 +301,25 @@ export class IdleRecapRunner {
     return Boolean(this.deps.hasPendingInteractions?.(sessionId))
   }
 
-  private arm(sessionId: string, seq: number, delayMs: number): void {
+  private arm(sessionId: string, seq: number, delayMs: number, turnEndedAt: number): void {
     this.cancel(sessionId)
+    this.armTimerOnly(sessionId, seq, delayMs, turnEndedAt)
+  }
+
+  private armTimerOnly(sessionId: string, seq: number, delayMs: number, turnEndedAt: number): void {
+    const prev = this.timers.get(sessionId)
+    if (prev) {
+      clearTimeout(prev.handle)
+      this.timers.delete(sessionId)
+    }
     const entry: ArmedTimer = {
       seq,
+      turnEndedAt,
       handle: setTimeout(() => {
         if (this.timers.get(sessionId) !== entry) return
         this.timers.delete(sessionId)
-        this.startRun(sessionId, seq)
-      }, delayMs),
+        this.startRun(sessionId, seq, turnEndedAt)
+      }, Math.max(0, delayMs)),
     }
     if (typeof (entry.handle as { unref?: () => void }).unref === 'function') {
       (entry.handle as { unref: () => void }).unref()
@@ -258,7 +327,7 @@ export class IdleRecapRunner {
     this.timers.set(sessionId, entry)
   }
 
-  private startRun(sessionId: string, turnEndSeq: number): void {
+  private startRun(sessionId: string, turnEndSeq: number, turnEndedAt: number): void {
     if (this.disposed) return
     const controller = new AbortController()
     const record: InflightRecap = {
@@ -266,7 +335,7 @@ export class IdleRecapRunner {
       controller,
       done: Promise.resolve(),
     }
-    const work = this.executeIdleRecap(sessionId, turnEndSeq, controller.signal)
+    const work = this.executeIdleRecap(sessionId, turnEndSeq, turnEndedAt, controller.signal)
       .catch(() => undefined)
       .finally(() => {
         if (this.inflight.get(sessionId) === record) this.inflight.delete(sessionId)
@@ -275,71 +344,75 @@ export class IdleRecapRunner {
     this.inflight.set(sessionId, record)
   }
 
-  private async executeIdleRecap(sessionId: string, turnEndSeq: number, signal: AbortSignal): Promise<void> {
-    if (this.disposed || signal.aborted) return
+  /**
+   * Re-verify the idle window and cache TTL right before running or invoking the LLM.
+   * If `idleRecapMinutes` increased so the delay has not elapsed yet (and cache has
+   * not expired), reschedules the remaining delay from `turnEndedAt` and returns false.
+   */
+  private evaluateTimingWindow(
+    sessionId: string,
+    turnEndSeq: number,
+    turnEndedAt: number,
+    signal: AbortSignal,
+  ): boolean {
+    if (this.disposed || signal.aborted) return false
     const settings = this.deps.readSettings()
-    if (!shouldScheduleIdleRecap(settings)) return
+    if (!shouldScheduleIdleRecap(settings)) return false
+    const now = (this.deps.now ?? Date.now)()
+    const elapsed = now - turnEndedAt
+    const ttlMs = settings.cacheTtlMinutes > 0 ? settings.cacheTtlMinutes * 60_000 : undefined
+    if (ttlMs !== undefined && elapsed >= ttlMs) {
+      return false
+    }
+    const minDelayMs = settings.idleRecapMinutes * 60_000
+    if (elapsed < minDelayMs) {
+      const remainingMs = Math.max(0, minDelayMs - Math.max(0, elapsed))
+      this.armTimerOnly(sessionId, turnEndSeq, remainingMs, turnEndedAt)
+      return false
+    }
+    return true
+  }
 
-    const prevPrepared = this.lastPreparedSeq.get(sessionId)
-    if (prevPrepared !== undefined && turnEndSeq <= prevPrepared) return
-    if (await this.deps.sessionRunning(sessionId) || this.hasPending(sessionId)) return
+  private async executeIdleRecap(
+    sessionId: string,
+    turnEndSeq: number,
+    turnEndedAt: number,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.evaluateTimingWindow(sessionId, turnEndSeq, turnEndedAt, signal)) return
+
+    const prevTurnEnd = this.lastPreparedTurnEndSeq.get(sessionId)
+    if (prevTurnEnd !== undefined && turnEndSeq <= prevTurnEnd) return
 
     const root = await this.deps.workRoot(sessionId)
     if (!root || this.disposed || signal.aborted) return
 
-    const events = await this.deps.readEvents(sessionId)
-    if (this.disposed || signal.aborted) return
-    if (events.some((event) => event.seq > turnEndSeq && (event.type === 'turn/start' || event.type === 'user/message'))) {
-      return
-    }
-    const rows = transcriptRows(events)
-    const lastMsgSeq = rows.at(-1)?.seq
-    if (lastMsgSeq === undefined) return
-
-    const prior = await loadBotState(root)
-    if (this.disposed || signal.aborted) return
-    if (prior.current && prior.current !== sessionId) return
-    if (prior.handoff && prior.handoff.sessionId === sessionId && prior.handoff.coversThroughSeq >= lastMsgSeq) {
-      this.recordPrepared(sessionId, Math.max(turnEndSeq, lastMsgSeq))
-      return
-    }
-
-    if (await this.deps.sessionRunning(sessionId) || this.hasPending(sessionId)) return
-
-    const live = this.deps.loadedSession(sessionId)
-    if (!live || !isEligibleWritingSession(live)) return
-    let messages: ReturnType<Session['deriveMessages']>
-    try {
-      messages = live.deriveMessages()
-    } catch {
-      return
-    }
-    if (!Array.isArray(messages) || messages.length === 0 || hasUnansweredToolCall(messages)) return
-
-    const summary = await this.deps.summarize(live, signal)
-    if (!summary || this.disposed || signal.aborted) return
-    if (await this.deps.sessionRunning(sessionId) || this.hasPending(sessionId)) return
-
-    const createdAt = (this.deps.now ?? Date.now)()
-    const recap: BotRecap = { sessionId, afterSeq: lastMsgSeq, text: summary.recap, createdAt }
-    const saved = await updateBotState(root, (state) => {
-      if (state.current && state.current !== sessionId) return false
-      if (state.handoff && state.handoff.sessionId === sessionId && state.handoff.coversThroughSeq >= lastMsgSeq) {
-        return false
-      }
-      state.handoff = {
-        sessionId,
-        coversThroughSeq: lastMsgSeq,
-        summary: summary.handoff,
-        createdAt,
-        provider: summary.provider,
-        model: summary.model,
-      }
-      state.recaps = [...state.recaps, recap].slice(-50)
-      return true
+    const outcome = await this.coordinator.prepare({
+      sessionId,
+      root,
+      signal,
+      isDisposed: () => this.disposed,
+      turnEndSeq,
+      beforeSummarize: (session) => (
+        isEligibleWritingSession(session)
+        && this.evaluateTimingWindow(sessionId, turnEndSeq, turnEndedAt, signal)
+      ),
+      acquireSession: async () => {
+        const live = this.deps.loadedSession(sessionId)
+        if (!live || !isEligibleWritingSession(live)) return undefined
+        return { session: live, release: () => undefined }
+      },
+      sessionRunning: (id) => this.deps.sessionRunning(id),
+      hasPendingInteractions: (id) => this.hasPending(id),
+      readEvents: (id) => this.deps.readEvents(id),
+      summarize: (session, s) => this.deps.summarize(session, s),
+      now: this.deps.now,
     })
-    if (saved) {
-      this.recordPrepared(sessionId, Math.max(turnEndSeq, lastMsgSeq))
+
+    if (outcome.status === 'committed') {
+      this.recordPrepared(sessionId, outcome.coversThroughSeq, turnEndSeq)
+    } else if (outcome.status === 'already-covered' && !this.disposed && !signal.aborted) {
+      this.recordPrepared(sessionId, outcome.coversThroughSeq, turnEndSeq)
     }
   }
 
@@ -366,6 +439,7 @@ export function createIdleRecapRunner(
     workRoot(sessionId: string): Promise<string | undefined>
     readEvents(sessionId: string): Promise<SessionEventLike[]>
     loadedSession(sessionId: string): Session | undefined
+    coordinator?: HandoffCoordinator
   },
 ): IdleRecapRunner {
   return new IdleRecapRunner({
@@ -376,5 +450,6 @@ export function createIdleRecapRunner(
     readEvents: (sessionId) => deps.readEvents(sessionId),
     loadedSession: (sessionId) => deps.loadedSession(sessionId),
     summarize: (session, signal) => summarizeSession(ctx, session, signal),
+    coordinator: deps.coordinator,
   })
 }

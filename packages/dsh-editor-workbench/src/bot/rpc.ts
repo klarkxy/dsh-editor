@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { listDir, readTextFile, type WorkspaceFileContext } from 'dsh-manuscript/host-api'
@@ -8,9 +9,19 @@ import { loadBotState, segmentOf, updateBotState, type BotRecap, type BotSegment
 import { transcriptDisplayRows, transcriptRows, type SessionEventLike } from './transcript.ts'
 import { buildHandoff } from './pipeline.ts'
 import { buildInitDigest, buildInitPrompt } from './digest.ts'
-import { hasUnansweredToolCall, summarizeSession } from './summary.ts'
+import { summarizeSession } from './summary.ts'
 import { discardFrozenPrompt } from './freeze.ts'
 import { optionalService } from './prefs.ts'
+import { usableWindow } from './deps.ts'
+import { HandoffCoordinator } from './handoff-coordinator.ts'
+
+const INIT_CLAIM_TTL_MS = 60_000
+
+type InitClaim = {
+  token: string
+  sessionId: string
+  expiresAt: number
+}
 
 export type ContextPressureSnapshot = {
   readonly pressureTokens?: number
@@ -44,8 +55,10 @@ export type BotRpcDeps = {
   /** Usable window for an explicit `(provider, model)` route when known. */
   usableWindowForModel?(provider: string, model: string): Promise<number | undefined>
   /** Coordination hooks for the host-side debounced idle recap runner. */
-  onHandoffPrepared?(sessionId: string, seq: number): void
+  handoffCoordinator?: HandoffCoordinator
+  onHandoffPrepared?(sessionId: string, coversThroughSeq: number, lastEventSeq?: number): void
   onSessionRolledOver?(fromSessionId: string): void
+  now?: () => number
 }
 
 async function listVisiblePaths(files: WorkspaceFileContext): Promise<string[]> {
@@ -114,8 +127,8 @@ async function measureRatio(ctx: Context, deps: BotRpcDeps, session: Session): P
   try {
     const pressure = deps.contextPressure?.(session)
     if (typeof pressure?.projectedTokens === 'number' && Number.isFinite(pressure.projectedTokens)) {
-      const window = typeof pressure.contextWindow === 'number' && pressure.contextWindow > 0
-        ? pressure.contextWindow
+      const window = typeof pressure.contextWindow === 'number' && Number.isFinite(pressure.contextWindow) && pressure.contextWindow > 0
+        ? await usableWindow(ctx, session, pressure.contextWindow)
         : await deps.usableWindow?.(session)
       if (window && window > 0) return pressure.projectedTokens / window
     }
@@ -149,6 +162,18 @@ function parseTargetModel(raw: unknown): { provider: string; model: string } | u
 
 export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
   const visible = (files: WorkspaceFileContext) => listVisiblePaths(files)
+  const coordinator = deps.handoffCoordinator ?? new HandoffCoordinator()
+  const initClaims = new Map<string, InitClaim>()
+  const now = () => deps.now?.() ?? Date.now()
+  const activeClaim = (root: string): InitClaim | undefined => {
+    const existing = initClaims.get(root)
+    if (!existing) return undefined
+    if (existing.expiresAt <= now()) {
+      initClaims.delete(root)
+      return undefined
+    }
+    return existing
+  }
   return {
     'bot.state': {
       async run({ body, access, files }) {
@@ -200,55 +225,34 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
     },
     'bot.prepareHandoff': {
       /* Not a workspace mutation: the LLM summary must not hold the work write lock.
-       * The short bot-state update re-checks the precondition inside the mutex. */
+       * Shared with IdleRecapRunner through HandoffCoordinator so overlapping calls
+       * deduplicate the LLM request and re-check segment/running state inside the mutex. */
       async run({ body, access, signal }) {
         const sessionId = str(body, 'sessionId')
         const root = access.workspace.path
-        if (await deps.sessionRunning(sessionId) || deps.hasPendingInteractions?.(sessionId)) {
-          return { skipped: 'busy' as const }
+        const outcome = await coordinator.prepare({
+          sessionId,
+          root,
+          signal,
+          acquireSession: () => deps.liveSession(sessionId),
+          sessionRunning: (id) => deps.sessionRunning(id),
+          hasPendingInteractions: deps.hasPendingInteractions,
+          readEvents: (id) => deps.readEvents(id),
+          summarize: (session, s) => summarizeSession(ctx, session, s),
+          now: deps.now,
+        })
+        if (outcome.status === 'committed') {
+          deps.onHandoffPrepared?.(sessionId, outcome.coversThroughSeq, outcome.lastEventSeq)
+          return { recap: outcome.recap }
         }
-        const rows = transcriptRows(await deps.readEvents(sessionId))
-        if (await deps.sessionRunning(sessionId) || deps.hasPendingInteractions?.(sessionId)) {
-          return { skipped: 'busy' as const }
-        }
-        const lastSeq = rows.at(-1)?.seq
-        const prior = await loadBotState(root)
-        if (lastSeq === undefined || (prior.handoff && prior.handoff.sessionId === sessionId && prior.handoff.coversThroughSeq >= lastSeq)) {
+        if (outcome.status === 'already-covered') {
           return { skipped: 'no-new-content' as const }
         }
-        const held = await deps.liveSession(sessionId)
-        if (!held) return { skipped: 'failed' as const }
-        let summary: Awaited<ReturnType<typeof summarizeSession>>
-        try {
-          if (await deps.sessionRunning(sessionId) || deps.hasPendingInteractions?.(sessionId)) {
-            return { skipped: 'busy' as const }
-          }
-          let messages: ReturnType<Session['deriveMessages']>
-          try {
-            messages = held.session.deriveMessages()
-          } catch {
-            return { skipped: 'failed' as const }
-          }
-          if (!Array.isArray(messages) || messages.length === 0) return { skipped: 'failed' as const }
-          if (hasUnansweredToolCall(messages)) return { skipped: 'busy' as const }
-          summary = await summarizeSession(ctx, held.session, signal)
-        } finally {
-          held.release()
+        if (outcome.reason === 'busy') return { skipped: 'busy' as const }
+        if (outcome.reason === 'no-new-content' || outcome.reason === 'stale-segment') {
+          return { skipped: 'no-new-content' as const }
         }
-        if (!summary) return { skipped: 'failed' as const }
-        const recap: BotRecap = { sessionId, afterSeq: lastSeq, text: summary.recap, createdAt: Date.now() }
-        const committed = await updateBotState(root, (state) => {
-          if (state.handoff && state.handoff.sessionId === sessionId && state.handoff.coversThroughSeq >= lastSeq) {
-            return { skipped: 'no-new-content' as const }
-          }
-          state.handoff = { sessionId, coversThroughSeq: lastSeq, summary: summary.handoff, createdAt: recap.createdAt, provider: summary.provider, model: summary.model }
-          state.recaps = [...state.recaps, recap].slice(-50)
-          return { recap }
-        })
-        if (committed && typeof committed === 'object' && 'recap' in committed) {
-          deps.onHandoffPrepared?.(sessionId, lastSeq)
-        }
-        return committed
+        return { skipped: 'failed' as const }
       },
     },
     'bot.attach': {
@@ -281,15 +285,15 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
                 state.recaps = state.recaps.filter((recap) => recap.sessionId !== prior)
               }
             }
-            if (!segmentOf(state, sessionId)) state.segments.push({ sessionId, startedAt: Date.now(), reason: 'first' })
+            if (!segmentOf(state, sessionId)) state.segments.push({ sessionId, startedAt: now(), reason: 'first' })
             state.current = sessionId
             return { handoffMode: undefined }
           })
         }
-        deps.onSessionRolledOver?.(fromSessionId)
         const reason = reasonRaw as BotSegment['reason']
         const prior = await loadBotState(root)
         const rows = transcriptRows(await deps.readEvents(fromSessionId))
+        const lastSeq = rows.at(-1)?.seq
 
         let targetUsableWindow: number | undefined
         if (deps.usableWindow) {
@@ -311,6 +315,17 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           state: prior,
           targetUsableWindow,
           summarize: async () => {
+            const inflight = coordinator.getInflight(fromSessionId)
+            if (inflight && lastSeq !== undefined && inflight.coversThroughSeq >= lastSeq) {
+              const reused = await inflight.promise
+              if (reused.status === 'committed') return reused.handoffSummary
+              if (reused.status === 'already-covered') {
+                const latest = await loadBotState(root)
+                if (latest.handoff?.sessionId === fromSessionId && latest.handoff.coversThroughSeq >= lastSeq) {
+                  return latest.handoff.summary
+                }
+              }
+            }
             const held = await deps.liveSession(fromSessionId)
             if (!held) return undefined
             try {
@@ -322,14 +337,14 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
         })
         /* A frozen prompt snapshot taken before the attach must not shadow the handoff. */
         if (!(await deps.hasTurns(sessionId))) discardFrozenPrompt(sessionId)
-        return await updateBotState(root, (state) => {
+        const attached = await updateBotState(root, (state) => {
           /* Another attach already moved past this source — don't append twice. */
           if (state.current === sessionId && segmentOf(state, sessionId)) {
             return { handoffMode: segmentOf(state, sessionId)?.handoffMode }
           }
           state.segments.push({
             sessionId,
-            startedAt: Date.now(),
+            startedAt: now(),
             reason,
             handoffMode: built.mode,
             ...(built.text ? { handoffText: built.text } : {}),
@@ -339,6 +354,9 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           if (state.handoff?.sessionId === fromSessionId) delete state.handoff
           return { handoffMode: built.mode }
         })
+        /* Only cancel the source segment's idle recap after the new segment commit succeeds. */
+        deps.onSessionRolledOver?.(fromSessionId)
+        return attached
       },
     },
     'bot.history': {
@@ -362,44 +380,87 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
         const root = access.workspace.path
         const sessionId = str(body, 'sessionId')
         const confirm = body.confirm === true
+        const release = body.release === true
+        const claimToken = typeof body.claimToken === 'string' && body.claimToken ? body.claimToken : undefined
+
+        if (release) {
+          const existing = activeClaim(root)
+          if (existing && (claimToken !== undefined ? existing.token === claimToken : existing.sessionId === sessionId)) {
+            initClaims.delete(root)
+          }
+          return { empty: false as const, released: true as const }
+        }
+
         if (confirm) {
+          const existing = activeClaim(root)
+          const conflicting = existing !== undefined
+            && (claimToken !== undefined ? existing.token !== claimToken : existing.sessionId !== sessionId)
+          if (conflicting) {
+            return { empty: true as const }
+          }
           await updateBotState(root, (state) => {
             state.initialized = true
           })
+          if (existing) initClaims.delete(root)
           return { empty: false as const, confirmed: true as const }
         }
-        const state = await loadBotState(root)
-        if (state.initialized) return { empty: true as const }
 
-        /* Idempotency guard: if the init sentinel prompt already reached the session log
-           (e.g. crash/disconnect after prompt admission before confirm), mark initialized. */
-        if (sessionId) {
-          try {
-            const events = await deps.readEvents(sessionId)
-            if (hasInitSentinelEvent(events)) {
-              await updateBotState(root, (current) => {
-                current.initialized = true
-              })
-              return { empty: true as const }
-            }
-          } catch {
-            /* unreadable/new session: proceed with directory inspection */
-          }
-        }
-
-        const paths = await visible(files)
-        const docs = paths.filter((path) => /\.(md|txt)$/i.test(path) && !/^(?:.+\/)?AGENTS\.md$/i.test(path))
-        if (!docs.length) {
-          await updateBotState(root, (current) => {
-            current.initialized = true
-          })
+        if (activeClaim(root)) {
           return { empty: true as const }
         }
-        /* Do NOT persist initialized = true yet: the caller must confirm via
-           `bot.initialize({ sessionId, confirm: true })` once `face.prompt(...)`
-           succeeds (or host observes the BOT_INIT_SENTINEL user/message event). */
-        const digest = await buildInitDigest({ readText: async (path) => (await readTextFile(files, path)).text }, paths)
-        return { empty: false as const, prompt: buildInitPrompt(digest) }
+
+        /* Reserve the per-work claim synchronously before any async I/O so two
+           concurrent windows never receive duplicate initialization prompts. */
+        const token = randomUUID()
+        const claim: InitClaim = { token, sessionId, expiresAt: now() + INIT_CLAIM_TTL_MS }
+        initClaims.set(root, claim)
+        const releaseOwnClaim = () => {
+          if (initClaims.get(root) === claim) initClaims.delete(root)
+        }
+
+        try {
+          const state = await loadBotState(root)
+          if (state.initialized) {
+            releaseOwnClaim()
+            return { empty: true as const }
+          }
+
+          /* Idempotency guard: if the init sentinel prompt already reached the session log
+             (e.g. crash/disconnect after prompt admission before confirm), mark initialized. */
+          if (sessionId) {
+            try {
+              const events = await deps.readEvents(sessionId)
+              if (hasInitSentinelEvent(events)) {
+                await updateBotState(root, (current) => {
+                  current.initialized = true
+                })
+                releaseOwnClaim()
+                return { empty: true as const }
+              }
+            } catch {
+              /* unreadable/new session: proceed with directory inspection */
+            }
+          }
+
+          const paths = await visible(files)
+          const docs = paths.filter((path) => /\.(md|txt)$/i.test(path) && !/^(?:.+\/)?AGENTS\.md$/i.test(path))
+          if (!docs.length) {
+            await updateBotState(root, (current) => {
+              current.initialized = true
+            })
+            releaseOwnClaim()
+            return { empty: true as const }
+          }
+          /* Do NOT persist initialized = true yet: the caller must confirm via
+             `bot.initialize({ sessionId, confirm: true, claimToken })` once
+             `face.prompt(...)` succeeds (or release on failure so it can retry). */
+          const digest = await buildInitDigest({ readText: async (path) => (await readTextFile(files, path)).text }, paths)
+          claim.expiresAt = now() + INIT_CLAIM_TTL_MS
+          return { empty: false as const, prompt: buildInitPrompt(digest), claimToken: token }
+        } catch (error) {
+          releaseOwnClaim()
+          throw error
+        }
       },
     },
   }

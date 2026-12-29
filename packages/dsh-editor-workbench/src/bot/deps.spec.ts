@@ -1,7 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { createBotRpcDeps } from './deps.ts'
-import { createBotToolDeps } from './deps.ts'
+import { createBotRpcDeps, createBotToolDeps, usableWindow } from './deps.ts'
 import { inject as workbenchInject } from '../index.ts'
 import { inject as toolsInject } from '../tools/tools.ts'
 import type { BotRpcDeps } from './rpc.ts'
@@ -132,5 +131,38 @@ describe('bot runtime deps', () => {
     expect(await deps.supportsInHistoryPromptUpdate!(fakeSession)).toBe(true)
     expect(await deps.usableWindow!(fakeSession)).toBe(56_000)
     expect(await deps.usableWindowForModel!('deepseek', 'deepseek-chat')).toBe(56_000)
+  })
+
+  it('resolves model default output reserve even when requestContext already supplies contextWindow', async () => {
+    const resolveModelInfo = vi.fn(async () => ({
+      provider: 'anthropic',
+      id: 'claude-test',
+      name: 'Claude',
+      context: { contextWindow: 64_000 },
+      defaultMaxTokens: 8_192,
+    }))
+    const ctx = { llm: { resolveModelInfo } } as unknown as Context
+    const session = {
+      id: 's-ctx-only',
+      requestHeader: () => ({ config: { provider: 'anthropic', model: 'claude-test' } }),
+      requestContext: () => ({ contextWindow: 128_000 }),
+    } as never
+
+    // Keeps requestContext.contextWindow (128_000) while deducting resolved defaultMaxTokens (8_192).
+    expect(await usableWindow(ctx, session)).toBe(119_808)
+    expect(resolveModelInfo).toHaveBeenCalledTimes(1)
+
+    // Deducts output reserve from an explicit knownContextWindow (e.g. contextPressure.contextWindow).
+    expect(await usableWindow(ctx, session, 100_000)).toBe(91_808)
+    expect(resolveModelInfo).toHaveBeenCalledTimes(2)
+
+    // Skips resolveModelInfo when both contextWindow and explicit maxTokens are already known.
+    const sessionWithCap = {
+      id: 's-both',
+      requestHeader: () => ({ config: { provider: 'anthropic', model: 'claude-test', maxTokens: 4_096 } }),
+      requestContext: () => ({ contextWindow: 128_000 }),
+    } as never
+    expect(await usableWindow(ctx, sessionWithCap)).toBe(123_904)
+    expect(resolveModelInfo).toHaveBeenCalledTimes(2)
   })
 })

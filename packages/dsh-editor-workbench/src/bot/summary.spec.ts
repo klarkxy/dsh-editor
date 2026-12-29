@@ -314,4 +314,77 @@ describe('summarizeSession with BlockAssembler', () => {
     expect(capturedMaxTokens!).toBeLessThan(16384)
     expect(capturedMaxTokens!).toBeGreaterThan(256)
   })
+
+  it('enforces the 256-token minimum headroom check and fits output cap even when config.maxTokens is omitted', async () => {
+    const streamSpy = vi.fn()
+    // 1. Nearly full context window with config.maxTokens omitted -> must skip LLM call
+    const fullCtx = {
+      sessionProjections: {
+        getProjections: () => ({ values: { contextPressure: { projectedTokens: 127_800, contextWindow: 128_000 } } }),
+      },
+      llm: {
+        resolveModelInfo: async () => ({
+          provider: 'anthropic',
+          id: 'claude-test',
+          name: 'Claude Test',
+          context: { contextWindow: 128_000 },
+        }),
+        stream: streamSpy,
+      },
+    } as unknown as Context
+    const fullSession = fakeSession({ contextWindow: 128_000 })
+    expect(await summarizeSession(fullCtx, fullSession)).toBeUndefined()
+    expect(streamSpy).not.toHaveBeenCalled()
+
+    // 2. config.maxTokens omitted, model has defaultMaxTokens=8192, tight window -> fits below 8192
+    let capturedWithDefault: number | undefined
+    const tightDefaultCtx = {
+      sessionProjections: {
+        getProjections: () => ({ values: { contextPressure: { projectedTokens: 124_000, contextWindow: 128_000 } } }),
+      },
+      llm: {
+        resolveModelInfo: async () => ({
+          provider: 'anthropic',
+          id: 'claude-test',
+          name: 'Claude Test',
+          context: { contextWindow: 128_000 },
+          defaultMaxTokens: 8192,
+        }),
+        stream(options: GenerateOptions<string>) {
+          capturedWithDefault = options.maxTokens
+          return asyncChunks([
+            { type: 'text-delta', index: 0, text: '<recap>r</recap><handoff>h</handoff>' },
+            { type: 'finish', reason: { kind: 'stop' } },
+          ])
+        },
+      },
+    } as unknown as Context
+    const resDefault = await summarizeSession(tightDefaultCtx, fakeSession({ contextWindow: 128_000 }))
+    expect(resDefault?.handoff).toBe('h')
+    expect(capturedWithDefault).toBeDefined()
+    expect(capturedWithDefault!).toBeLessThan(4000)
+    expect(capturedWithDefault!).toBeGreaterThanOrEqual(256)
+
+    // 3. Both config.maxTokens and defaultMaxTokens omitted, tight headroom -> caps to fitted headroom
+    let capturedNoDefault: number | undefined
+    const tightNoDefaultCtx = {
+      sessionProjections: {
+        getProjections: () => ({ values: { contextPressure: { projectedTokens: 124_000, contextWindow: 128_000 } } }),
+      },
+      llm: {
+        stream(options: GenerateOptions<string>) {
+          capturedNoDefault = options.maxTokens
+          return asyncChunks([
+            { type: 'text-delta', index: 0, text: '<recap>r</recap><handoff>h</handoff>' },
+            { type: 'finish', reason: { kind: 'stop' } },
+          ])
+        },
+      },
+    } as unknown as Context
+    const resNoDefault = await summarizeSession(tightNoDefaultCtx, fakeSession({ contextWindow: 128_000 }))
+    expect(resNoDefault?.handoff).toBe('h')
+    expect(capturedNoDefault).toBeDefined()
+    expect(capturedNoDefault!).toBeLessThan(4000)
+    expect(capturedNoDefault!).toBeGreaterThanOrEqual(256)
+  })
 })

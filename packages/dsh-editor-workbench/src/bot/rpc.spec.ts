@@ -182,40 +182,292 @@ describe('bot RPC upgrades (contextPressure, in-history, prepareHandoff, targetU
     expect(estimateTokens(seg!.handoffText!)).toBeLessThan(1500)
   })
 
-  it('bot.initialize does not poison initialized=true before confirm:true and is idempotent on retry or sentinel', async () => {
+  it('bot.check deducts output reserve when contextPressure supplies contextWindow', async () => {
+    const resolveModelInfo = vi.fn(async () => ({
+      provider: 'p',
+      id: 'm',
+      name: 'M',
+      context: { contextWindow: 100_000 },
+      defaultMaxTokens: 20_000,
+    }))
+    const ctx = { llm: { resolveModelInfo } } as unknown as Context
+    const sessionDefaultCap = liveSessionStub('s1')
+    const deps: BotRpcDeps = {
+      readEvents: async () => [userEvent(1, 'hello')],
+      liveSession: async () => ({ session: sessionDefaultCap, release: () => undefined }),
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'fp', stored: 'fp' }),
+      hasTurns: () => true,
+      contextPressure: () => ({ projectedTokens: 60_000, contextWindow: 100_000 }),
+    }
+    const handlers = botHandlers(ctx, deps)
+    const fromModelDefault = await handlers['bot.check']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+    } as never) as { ratio?: number }
+    // 60_000 / (100_000 - 20_000) = 0.75 (not raw 0.6)
+    expect(fromModelDefault.ratio).toBeCloseTo(0.75)
+    expect(resolveModelInfo).toHaveBeenCalledTimes(1)
+
+    const sessionExplicitCap = {
+      id: 's1' as SessionId,
+      requestHeader: () => ({ config: { provider: 'p', model: 'm', maxTokens: 25_000 } }),
+      deriveMessages: () => [{ role: 'user', content: [{ type: 'text', text: 'hi' }] } as Message],
+    } as unknown as Session
+    deps.liveSession = async () => ({ session: sessionExplicitCap, release: () => undefined })
+    const fromExplicit = await handlers['bot.check']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+    } as never) as { ratio?: number }
+    // 60_000 / (100_000 - 25_000) = 0.8
+    expect(fromExplicit.ratio).toBeCloseTo(0.8)
+  })
+
+  it('bot.prepareHandoff rejects stale segments and post-summary busy transitions without overwriting newer handoffs', async () => {
+    const initial = emptyBotState()
+    initial.current = 's2'
+    initial.segments.push(
+      { sessionId: 's1', startedAt: 1, reason: 'first' },
+      { sessionId: 's2', startedAt: 2, reason: 'context-full' },
+    )
+    initial.handoff = { sessionId: 's2', coversThroughSeq: 10, summary: '新段交接', createdAt: 200, provider: 'p', model: 'm' }
+    await saveBotState(root, initial)
+
+    const stream = vi.fn()
+    const deps: BotRpcDeps = {
+      readEvents: async () => [userEvent(1, '旧段消息'), assistantEvent(2, '旧段回复')],
+      liveSession: async () => ({ session: liveSessionStub('s1'), release: () => undefined }),
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: () => true,
+    }
+    const handlers = botHandlers({ llm: { stream } } as unknown as Context, deps)
+    const stalePrecheck = await handlers['bot.prepareHandoff']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(stalePrecheck).toEqual({ skipped: 'no-new-content' })
+    expect(stream).not.toHaveBeenCalled()
+    expect((await loadBotState(root)).handoff?.summary).toBe('新段交接')
+
+    // Mid-flight rollover race: s1 is current at start, but s2 becomes current while summary runs
+    const s1State = emptyBotState()
+    s1State.current = 's1'
+    s1State.segments.push({ sessionId: 's1', startedAt: 1, reason: 'first' })
+    await saveBotState(root, s1State)
+
+    const racingCtx = {
+      llm: {
+        stream: () => ({
+          [Symbol.asyncIterator]() {
+            let step = 0
+            return {
+              async next() {
+                if (step === 0) {
+                  step++
+                  // Roll over to s2 with its own handoff while s1 is summarizing
+                  const newer = emptyBotState()
+                  newer.current = 's2'
+                  newer.segments.push(
+                    { sessionId: 's1', startedAt: 1, reason: 'first' },
+                    { sessionId: 's2', startedAt: 2, reason: 'model-switch' },
+                  )
+                  newer.handoff = { sessionId: 's2', coversThroughSeq: 4, summary: '新段交接不可覆盖', createdAt: 500, provider: 'p', model: 'm' }
+                  await saveBotState(root, newer)
+                  return { value: { type: 'text-delta', index: 0, text: '<recap>旧回顾</recap><handoff>旧交接</handoff>' }, done: false }
+                }
+                if (step === 1) {
+                  step++
+                  return { value: { type: 'finish', reason: { kind: 'stop' } }, done: false }
+                }
+                return { value: undefined, done: true }
+              },
+            }
+          },
+        }),
+      },
+    } as unknown as Context
+    const racingHandlers = botHandlers(racingCtx, deps)
+    const staleMidFlight = await racingHandlers['bot.prepareHandoff']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(staleMidFlight).toEqual({ skipped: 'no-new-content' })
+    const afterRace = await loadBotState(root)
+    expect(afterRace.handoff?.sessionId).toBe('s2')
+    expect(afterRace.handoff?.summary).toBe('新段交接不可覆盖')
+    expect(afterRace.recaps).toEqual([])
+
+    // Post-summary busy race: session becomes running during LLM summary
+    await saveBotState(root, s1State)
+    let running = false
+    const busyDeps: BotRpcDeps = {
+      ...deps,
+      sessionRunning: () => running,
+    }
+    const busyCtx = {
+      llm: {
+        stream: () => ({
+          [Symbol.asyncIterator]() {
+            let step = 0
+            return {
+              async next() {
+                if (step === 0) {
+                  step++
+                  running = true
+                  return { value: { type: 'text-delta', index: 0, text: '<recap>r</recap><handoff>h</handoff>' }, done: false }
+                }
+                if (step === 1) {
+                  step++
+                  return { value: { type: 'finish', reason: { kind: 'stop' } }, done: false }
+                }
+                return { value: undefined, done: true }
+              },
+            }
+          },
+        }),
+      },
+    } as unknown as Context
+    const busyResult = await botHandlers(busyCtx, busyDeps)['bot.prepareHandoff']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(busyResult).toEqual({ skipped: 'busy' })
+    expect((await loadBotState(root)).handoff).toBeUndefined()
+  })
+
+  it('bot.attach only cancels source idle recap after the new segment commit succeeds', async () => {
+    const state = emptyBotState()
+    state.current = 's1'
+    state.segments.push({ sessionId: 's1', startedAt: 1, reason: 'first' })
+    await saveBotState(root, state)
+
+    const onSessionRolledOver = vi.fn()
+    let failRead = true
+    const deps: BotRpcDeps = {
+      readEvents: async () => {
+        if (failRead) throw new Error('transient read error')
+        return [userEvent(1, 'hello'), assistantEvent(2, 'world')]
+      },
+      liveSession: async () => undefined,
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: () => false,
+      onSessionRolledOver,
+    }
+    const handlers = botHandlers({} as Context, deps)
+
+    // Attach fails before commit -> source idle recap must NOT be cancelled
+    await expect(handlers['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'context-full' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)).rejects.toThrow('transient read error')
+    expect(onSessionRolledOver).not.toHaveBeenCalled()
+
+    // Attach succeeds -> source idle recap IS cancelled after commit
+    failRead = false
+    await handlers['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'context-full' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(onSessionRolledOver).toHaveBeenCalledTimes(1)
+    expect(onSessionRolledOver).toHaveBeenCalledWith('s1')
+    expect((await loadBotState(root)).current).toBe('s2')
+  })
+
+  it('bot.initialize coordinates per-work claims with claimToken, release, 60s expiry, confirm, and sentinel self-healing', async () => {
     const files = createMemoryContext({ '正文/001.md': '# 第一章\n开篇内容' })
     let sessionEvents: SessionEventLike[] = []
+    let clock = 10_000
     const deps: BotRpcDeps = {
       readEvents: async () => sessionEvents,
       liveSession: async () => undefined,
       sessionRunning: () => false,
       promptFingerprint: () => ({ current: 'x' }),
       hasTurns: () => false,
+      now: () => clock,
     }
     const handlers = botHandlers({} as Context, deps)
 
-    // First call returns prompt but keeps initialized=false
+    // Step 1: returns prompt + claimToken and keeps initialized=false
     const first = await handlers['bot.initialize']!.run({
       body: { sessionId: 's1' },
       access: { workspace: { path: root } },
       files,
-    } as never) as { empty: boolean; prompt?: string }
+    } as never) as { empty: boolean; prompt?: string; claimToken?: string }
     expect(first.empty).toBe(false)
     expect(first.prompt).toContain(BOT_INIT_SENTINEL)
+    expect(typeof first.claimToken).toBe('string')
+    expect(first.claimToken!.length).toBeGreaterThan(0)
     expect((await loadBotState(root)).initialized).toBe(false)
 
-    // Transient client failure -> second call still returns prompt (not poisoned!)
+    // Concurrent second window while claim is active -> receives empty:true (no duplicate prompt!)
+    const concurrent = await handlers['bot.initialize']!.run({
+      body: { sessionId: 's2' },
+      access: { workspace: { path: root } },
+      files,
+    } as never)
+    expect(concurrent).toEqual({ empty: true })
+
+    // Release with wrong claimToken must NOT release the active claim
+    const wrongRelease = await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1', release: true, claimToken: 'wrong-token' },
+      access: { workspace: { path: root } },
+      files,
+    } as never)
+    expect(wrongRelease).toEqual({ empty: false, released: true })
+    expect(await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      files,
+    } as never)).toEqual({ empty: true })
+
+    // Confirm with wrong claimToken must NOT confirm or clear active claim
+    const wrongConfirm = await handlers['bot.initialize']!.run({
+      body: { sessionId: 's2', confirm: true, claimToken: 'wrong-token' },
+      access: { workspace: { path: root } },
+      files,
+    } as never)
+    expect(wrongConfirm).toEqual({ empty: true })
+    expect((await loadBotState(root)).initialized).toBe(false)
+
+    // Release with matching claimToken frees the work for clean retry
+    const released = await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1', release: true, claimToken: first.claimToken },
+      access: { workspace: { path: root } },
+      files,
+    } as never)
+    expect(released).toEqual({ empty: false, released: true })
+
     const retry = await handlers['bot.initialize']!.run({
       body: { sessionId: 's1' },
       access: { workspace: { path: root } },
       files,
-    } as never) as { empty: boolean; prompt?: string }
+    } as never) as { empty: boolean; prompt?: string; claimToken?: string }
     expect(retry.empty).toBe(false)
     expect(retry.prompt).toContain(BOT_INIT_SENTINEL)
+    expect(retry.claimToken).toBeTruthy()
+    expect(retry.claimToken).not.toBe(first.claimToken)
 
-    // Confirm after prompt admission -> sets initialized=true
+    // After 60s TTL expiry, stale claim expires and a new attempt can claim
+    clock += 60_000
+    const afterExpiry = await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      files,
+    } as never) as { empty: boolean; prompt?: string; claimToken?: string }
+    expect(afterExpiry.empty).toBe(false)
+    expect(afterExpiry.claimToken).toBeTruthy()
+    expect(afterExpiry.claimToken).not.toBe(retry.claimToken)
+
+    // Confirm with matching claimToken marks initialized=true and clears claim
     const confirmed = await handlers['bot.initialize']!.run({
-      body: { sessionId: 's1', confirm: true },
+      body: { sessionId: 's1', confirm: true, claimToken: afterExpiry.claimToken },
       access: { workspace: { path: root } },
       files,
     } as never)
