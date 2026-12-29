@@ -2,7 +2,7 @@ import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ScrollArea, Text } from '../ui/index.ts'
-import { ChatHistory } from './chat-history.tsx'
+import { ChatHistory, ChatQueueSection } from './chat-history.tsx'
 import { ChatImportControl } from './chat-import-dialog.tsx'
 import { ChatEntry, ChatProcessBlock, ChatProcessStack, ChatRowView, ChatStepItem, PendingCard } from './chat-cards.tsx'
 import { ChatSecretText } from './chat-secret-text.tsx'
@@ -159,5 +159,48 @@ describe('ChatHistory boundary', () => {
       workspaceId: 'ws-1' as WorkspaceId,
       ctx: { remote: refused } as ShellContext,
     }))).filter((element) => element.type === ChatImportControl)).toHaveLength(0)
+  })
+
+  it('renders durable inbox queue controls and resume button when remote queue APIs exist', () => {
+    const updateQueue = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+    const resumeQueue = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+    const token = `ghp_${'a1b2c3'.repeat(6)}`
+    const durableQueued = [
+      { id: 'msg-1', placement: 'queued' as const, text: `继续处理 ${token}`, editable: true },
+    ]
+    const durableSteering = [
+      { id: 'msg-2', placement: 'steering' as const, text: '先核对人物名字', editable: true },
+    ]
+    const htmlRunning = renderToStaticMarkup(ChatHistory(props({
+      ctx: { remote: { session: { updateQueue, resumeQueue } } as unknown as EditorRemote } as ShellContext,
+      snapshot: { ...props().snapshot, running: true },
+      durableQueued,
+      durableSteering,
+    })))
+    expect(htmlRunning).not.toContain(token)
+    expect(htmlRunning).toContain('排队中')
+    expect(htmlRunning).toContain('编辑')
+    expect(htmlRunning).toContain('插队发送')
+    expect(htmlRunning).toContain('移除')
+    expect(htmlRunning).toContain('正在转向')
+    expect(htmlRunning).not.toContain('继续发送')
+
+    const htmlIdle = renderToStaticMarkup(ChatHistory(props({
+      ctx: { remote: { session: { updateQueue, resumeQueue } } as unknown as EditorRemote } as ShellContext,
+      snapshot: { ...props().snapshot, running: false },
+      durableQueued,
+    })))
+    expect(htmlIdle).toContain('继续发送')
+
+    /* Without remote queue APIs, actions stay hidden cleanly. */
+    const htmlUnavailable = renderToStaticMarkup(ChatHistory(props({
+      ctx: { remote: { session: {} } as unknown as EditorRemote } as ShellContext,
+      snapshot: { ...props().snapshot, running: false },
+      durableQueued,
+    })))
+    expect(htmlUnavailable).toContain('排队中')
+    expect(htmlUnavailable).not.toContain('dsh-chat-queue-edit')
+    expect(htmlUnavailable).not.toContain('dsh-chat-queue-resume')
+    expect(ChatQueueSection).toBeTypeOf('function')
   })
 })

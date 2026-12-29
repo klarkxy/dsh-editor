@@ -1,6 +1,6 @@
 /*
  * 搭档对话的宿主设置半侧：命名空间 ui-bot 记录闲置回顾与缓存有效期，
- * 客户端经设置 scope 读取；当前只注册与解码，不驱动行为。
+ * 宿主侧闲置回顾与客户端换段逻辑共同经设置 scope 读取。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'

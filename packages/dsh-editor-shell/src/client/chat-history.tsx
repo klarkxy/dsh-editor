@@ -1,9 +1,9 @@
-import { Fragment, type MutableRefObject, type ReactNode, type RefObject } from 'react'
-import { Box, Button, Flex, ScrollArea, Text } from '../ui/index.ts'
-import { Notice } from '../ui/index.ts'
-import { loadOlder, turnFailureCopy, WRITING_PROPOSE_TOOL_NAME, type PendingInteraction, type partialView } from '../adapter.ts'
+import { Fragment, useEffect, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { Box, Button, Flex, Input, isImeEvent, Notice, ScrollArea, Text } from '../ui/index.ts'
+import { loadOlder, resumeQueue, turnFailureCopy, updateQueue, WRITING_PROPOSE_TOOL_NAME, type PendingInteraction, type partialView } from '../adapter.ts'
 import { WRITING_CHANGE_TOOL_NAME } from 'dsh-editor-workbench/contracts'
-import type { ChatTranscript, SessionFace, SessionId, SessionLifecycle, WorkspaceId } from '../dsh-compat.ts'
+import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle, WorkspaceId } from '../dsh-compat.ts'
+import type { DurableQueueItem } from '../model/submission-policy.ts'
 import type { ProjectContextReceiptBundle } from 'dsh-editor-workbench/contracts'
 import type { ShellMessageCardContext, ShellMessageCardRegistry } from '../seats.ts'
 import { t, type Locale } from '../i18n/index.ts'
@@ -44,6 +44,8 @@ type ChatHistoryProps = {
   hasPartial: boolean
   visibleCalls: NonNullable<ChatTranscript['runningCalls']>
   queuedSubmissions: SessionLifecycle['pendingSubmissions']
+  durableQueued?: readonly DurableQueueItem[]
+  durableSteering?: readonly DurableQueueItem[]
   pendingItems: PendingInteraction[]
   outgoing: ChatOutgoing | null
   outgoingIsCanonical: boolean
@@ -60,11 +62,220 @@ type ChatHistoryProps = {
   stitched?: ReactNode
 }
 
+export function ChatQueueSection({
+  ctx,
+  sessionId,
+  running,
+  durableQueued,
+  durableSteering,
+  isNewMessage,
+}: {
+  ctx: ShellContext
+  sessionId: SessionId
+  running: boolean
+  durableQueued: readonly DurableQueueItem[]
+  durableSteering: readonly DurableQueueItem[]
+  isNewMessage(id: string): boolean
+}) {
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [resuming, setResuming] = useState(false)
+  const [queueError, setQueueError] = useState('')
+  const sessionRemote = ctx.remote?.session
+  const canUpdateQueue = typeof sessionRemote?.updateQueue === 'function'
+  const canResumeQueue = typeof sessionRemote?.resumeQueue === 'function'
+
+  useEffect(() => {
+    setEditing(null)
+    setBusyId(null)
+    setResuming(false)
+    setQueueError('')
+  }, [sessionId])
+
+  useEffect(() => {
+    if (!editing || busyId === editing.id) return
+    if (!durableQueued.some((item) => item.id === editing.id)) setEditing(null)
+  }, [durableQueued, editing, busyId])
+
+  useEffect(() => {
+    if (durableQueued.length === 0 && durableSteering.length === 0) setQueueError('')
+  }, [durableQueued.length, durableSteering.length])
+
+  const runUpdate = async (itemId: string, action: QueueAction, onSucceeded?: () => void) => {
+    if (!sessionRemote || busyId !== null) return
+    setBusyId(itemId)
+    setQueueError('')
+    try {
+      const result = await updateQueue(sessionRemote, sessionId, itemId, action)
+      if (!result.ok) {
+        setQueueError(t('chat.queueActionFailed'))
+        return
+      }
+      onSucceeded?.()
+    } catch {
+      setQueueError(t('chat.queueActionFailed'))
+    } finally {
+      setBusyId((current) => current === itemId ? null : current)
+    }
+  }
+
+  const saveEdit = async () => {
+    if (!editing) return
+    const next = editing.text.trim()
+    if (!next) return
+    await runUpdate(
+      editing.id,
+      { kind: 'edit', content: [{ type: 'text', text: next }] },
+      () => setEditing(null),
+    )
+  }
+
+  const handleResume = async () => {
+    if (!sessionRemote || resuming || busyId !== null) return
+    setResuming(true)
+    setQueueError('')
+    try {
+      const result = await resumeQueue(sessionRemote, sessionId)
+      if (!result.ok) setQueueError(t('chat.queueActionFailed'))
+    } catch {
+      setQueueError(t('chat.queueActionFailed'))
+    } finally {
+      setResuming(false)
+    }
+  }
+
+  return (
+    <Fragment>
+      {durableQueued.map((item) => {
+        const isEditing = editing?.id === item.id
+        return (
+          <ChatEntry
+            className="chat-row notice"
+            key={`inbox-queue:${item.id}`}
+            enter={isNewMessage(`inbox-queue:${item.id}`)}>
+            {isEditing ? (
+              <Flex direction="column" gap="2">
+                <Input
+                  size="sm"
+                  value={editing.text}
+                  disabled={busyId !== null}
+                  aria-label={t('chat.queueEdit')}
+                  data-testid="dsh-chat-queue-input"
+                  onChange={(value) => setEditing((current) => current ? { ...current, text: value } : null)}
+                  onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setEditing(null)
+                      return
+                    }
+                    if (event.key === 'Enter' && !isImeEvent({ isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })) {
+                      event.preventDefault()
+                      void saveEdit()
+                    }
+                  }} />
+                <Flex align="center" justify="end" gap="1" wrap="wrap">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="dsh-chat-queue-save"
+                    disabled={busyId !== null || !editing.text.trim()}
+                    onClick={() => void saveEdit()}>
+                    {t('chat.queueEditSave')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="dsh-chat-queue-cancel"
+                    disabled={busyId !== null}
+                    onClick={() => setEditing(null)}>
+                    {t('common.cancel')}
+                  </Button>
+                </Flex>
+              </Flex>
+            ) : (
+              <Fragment>
+                <Text size="2" as="p">
+                  <ChatSecretText text={item.text} />
+                </Text>
+                <Flex align="center" justify="between" gap="2" wrap="wrap" mt="1">
+                  <Text size="1" color="gray">
+                    {t('chat.queuePending')}
+                  </Text>
+                  {canUpdateQueue ? (
+                    <Flex align="center" gap="1" wrap="wrap">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="dsh-chat-queue-edit"
+                        disabled={busyId !== null || !item.editable}
+                        onClick={() => setEditing({ id: item.id, text: item.text })}>
+                        {t('chat.queueEdit')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="dsh-chat-queue-steer"
+                        disabled={busyId !== null || !running}
+                        onClick={() => void runUpdate(item.id, { kind: 'steer' })}>
+                        {t('chat.queueSteerNow')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="dsh-chat-queue-remove"
+                        disabled={busyId !== null}
+                        onClick={() => void runUpdate(item.id, { kind: 'remove' })}>
+                        {t('chat.queueRemove')}
+                      </Button>
+                    </Flex>
+                  ) : null}
+                </Flex>
+              </Fragment>
+            )}
+          </ChatEntry>
+        )
+      })}
+      {!running && durableQueued.length > 0 && canResumeQueue ? (
+        <Flex align="center" justify="end" gap="2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            data-testid="dsh-chat-queue-resume"
+            disabled={resuming || busyId !== null}
+            onClick={() => void handleResume()}>
+            {t('chat.queueResume')}
+          </Button>
+        </Flex>
+      ) : null}
+      {durableSteering.map((item) => (
+        <ChatEntry
+          className="chat-row notice"
+          key={`inbox-steer:${item.id}`}
+          enter={isNewMessage(`inbox-steer:${item.id}`)}>
+          <Text size="2" as="p">
+            <ChatSecretText text={item.text} />
+          </Text>
+          <Text size="1" color="gray">
+            {t('chat.steering')}
+          </Text>
+        </ChatEntry>
+      ))}
+      {queueError ? <Notice tone="danger" title={queueError} /> : null}
+    </Fragment>
+  )
+}
+
 /** Render the transcript without owning its subscription or scroll-follow lifetime. */
 export function ChatHistory({
   ctx, session, locale, hidden, renderSlot, snapshot, historyRef, bottomPinnedRef, historyBlocks,
   messageCards, messageCardTick, messageCardContext, handleApplied, isNewMessage, partial,
-  hasPartial, visibleCalls, queuedSubmissions, pendingItems, outgoing, outgoingIsCanonical,
+  hasPartial, visibleCalls, queuedSubmissions, durableQueued, durableSteering, pendingItems, outgoing, outgoingIsCanonical,
   hasTurnError, turnSeqByRowId, workspaceId, workspaceTitle, onOpenImportedSession, importRemote, empty, stitched,
 }: ChatHistoryProps) {
   const liveOpen = snapshot.running
@@ -191,6 +402,15 @@ export function ChatHistory({
             </Text>
           </ChatEntry>
             : null}
+          {(durableQueued?.length || durableSteering?.length) ? (
+            <ChatQueueSection
+              ctx={ctx}
+              sessionId={session.sessionId}
+              running={snapshot.running}
+              durableQueued={durableQueued ?? []}
+              durableSteering={durableSteering ?? []}
+              isNewMessage={isNewMessage} />
+          ) : null}
           {queuedSubmissions.map((item) => <ChatEntry
             className="chat-row notice"
             key={`queue:${item.requestId}`}

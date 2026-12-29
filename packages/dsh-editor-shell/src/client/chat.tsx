@@ -22,6 +22,7 @@ import {
   readModels,
   selectModel } from '../adapter.ts'
 import type {
+  ObservableSource,
   SessionFace,
   SessionId,
   WorkspaceId,
@@ -37,9 +38,19 @@ import {
   canSubmitComposer,
   composerSubmitBlock,
   safeRpcCall,
-  shouldSubmitComposer,
   type ShellContext,
 } from './shared.ts'
+import {
+  composerSubmitGesture,
+  CONVERSATION_SETTINGS_NAMESPACE,
+  decodeBusyEnterBehavior,
+  DEFAULT_BUSY_ENTER_BEHAVIOR,
+  parseInboxQueue,
+  resolveSubmitMode,
+  type BusyEnterBehavior,
+  type ComposerSubmitGesture,
+} from '../model/submission-policy.ts'
+import { isImeEvent } from '../ui/ime.ts'
 import { CrossIcon, SendIcon, StopIcon } from '../ui/icons.tsx'
 import './chat.styles.ts'
 import {
@@ -108,6 +119,41 @@ import {
   prependQuoteToDraft,
   readAssistantSelection,
 } from '../model/chat-quotes.ts'
+const NOOP_SUBSCRIBE = () => () => {}
+const UNDEFINED_SNAPSHOT = () => undefined
+const EMPTY_INBOX_SOURCE: ObservableSource<unknown> = {
+  getSnapshot: UNDEFINED_SNAPSHOT,
+  subscribe: NOOP_SUBSCRIBE,
+}
+
+export function inboxProjectionSource(session: Pick<SessionFace, 'projections'> | undefined): ObservableSource<unknown> {
+  try {
+    const face = session?.projections?.faceOf?.('inbox')
+    if (face && typeof face.getSnapshot === 'function' && typeof face.subscribe === 'function') {
+      return face
+    }
+  } catch {
+    /* Hosts or test doubles without inbox projection degrade cleanly. */
+  }
+  return EMPTY_INBOX_SOURCE
+}
+
+export function useBusyEnterPreference(ctx: ShellContext): BusyEnterBehavior {
+  const scope = useMemo(
+    () => ctx.configForms?.get<{ busyEnter?: unknown }>(CONVERSATION_SETTINGS_NAMESPACE),
+    [ctx],
+  )
+  const snapshot = useSyncExternalStore(
+    scope ? scope.subscribe.bind(scope) : NOOP_SUBSCRIBE,
+    scope ? scope.getSnapshot.bind(scope) : UNDEFINED_SNAPSHOT,
+    UNDEFINED_SNAPSHOT,
+  )
+  if (!snapshot || (snapshot.status !== undefined && snapshot.status !== 'ready')) {
+    return DEFAULT_BUSY_ENTER_BEHAVIOR
+  }
+  return decodeBusyEnterBehavior(snapshot.value)
+}
+
 export async function settleConversationStop(input: {
   cancel(): Promise<unknown>
   releaseOutgoing(): void
@@ -150,10 +196,14 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   }, [session])
   const lifecycle = useObservable(sessionSource) as ChatLifecycle
   const snapshot = lifecycle
-  const queuedSubmissions = useMemo(
-    () => snapshot.pendingSubmissions.filter((item) => item.placement === 'queued' || item.placement === 'steering'),
-    [snapshot.pendingSubmissions],
+  const inboxSource = useMemo(() => inboxProjectionSource(session), [session])
+  const rawInbox = useObservable(inboxSource)
+  const { durableQueued, durableSteering, pendingEchoes: queuedSubmissions } = useMemo(
+    () => parseInboxQueue(rawInbox, snapshot.pendingSubmissions),
+    [rawInbox, snapshot.pendingSubmissions],
   )
+  const busyEnter = useBusyEnterPreference(ctx)
+  const pendingSubmitGestureRef = useRef<ComposerSubmitGesture>('enter')
   const chatSource = useMemo(() => conversationChatSource(ctx, session.sessionId), [ctx, session.sessionId])
   const chat = useObservable(chatSource)
   const transcript = chat?.legacy ?? EMPTY_TRANSCRIPT
@@ -332,7 +382,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     prevRunningForScroll.current = snapshot.running
     if (!el || !bottomPinnedRef.current) return
     el.scrollTop = el.scrollHeight
-  }, [rows, partial, outgoing, visibleCalls, queuedSubmissions, pendingItems, snapshot.running])
+  }, [rows, partial, outgoing, visibleCalls, durableQueued, durableSteering, queuedSubmissions, pendingItems, snapshot.running])
   const historyPrimed = useRef(false)
   const primedEmpty = useRef(false)
   const initialMessageIds = useRef(new Set<string>())
@@ -368,7 +418,15 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const initTurnActive = snapshot.running
     && transcript.nodes.some((node) => node.kind === 'user' && blocksText(((node as { content?: readonly unknown[] }).content ?? []) as readonly unknown[]).startsWith(BOT_INIT_SENTINEL))
     && !rows.some((row) => row.role === 'assistant')
-  const currentRecap = bot.state?.current ? recapForSegment(bot.state, bot.state.current, lastUserAt || undefined)?.text : undefined
+  const currentRecap = (() => {
+    if (!bot.state) return undefined
+    const segmentId = bot.state.current ?? session.sessionId
+    const latest = bot.state.latestRecap
+    if (latest && latest.sessionId === segmentId) {
+      if (!lastUserAt || latest.createdAt > lastUserAt) return latest.text
+    }
+    return bot.state.current ? recapForSegment(bot.state, bot.state.current, lastUserAt || undefined)?.text : undefined
+  })()
   const messageCardContext = useMemo<ShellMessageCardContext>(() => ({
     sessionId: session.sessionId,
     locale,
@@ -386,6 +444,8 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const showEmptyHistory = rows.length === 0
     && !outgoing
     && !snapshot.running
+    && durableQueued.length === 0
+    && durableSteering.length === 0
     && queuedSubmissions.length === 0
     && visibleCalls.length === 0
     && !partial.text
@@ -440,7 +500,11 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   }, [outgoingIsCanonical])
   const submit = (event: FormEvent) => {
     event.preventDefault()
+    const gesture = pendingSubmitGestureRef.current
+    pendingSubmitGestureRef.current = 'enter'
     if (!composerCanSubmit || voiceActive || !nativeInputReady) return
+    const wasRunning = snapshot.running
+    const mode = resolveSubmitMode(busyEnter, wasRunning, gesture, false) ?? 'queue'
     const value = draft.trim()
     bottomPinnedRef.current = true
     setOutgoing({ text: value, state: 'sending', afterRows: rows.length })
@@ -453,18 +517,23 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         const ref = ctx.sessions.retain(rolledId, { source: 'workspaceOperation' })
         try {
           const { session: face } = await ref.ready
-          return await send(face, value)
+          return await send(face, value, 'queue')
         } finally {
           ref.release()
         }
       }
-      return await send(session, value)
+      return await send(session, value, mode)
     })().then((result) => {
       if (!result || !result.ok) {
         setOutgoing((current) => current?.text === value ? { ...current, state: 'failed' } : current)
         /* 失败时把草稿还给输入框,避免瞬时故障丢掉整段文字。 */
         setDraft((current) => current || value)
         setNote(t('chat.sendFailedRetry'))
+        return
+      }
+      /* 忙碌期间的排队/插话由宿主 inbox 投影接管，避免把排队项渲染成第二条正在回复的气泡。 */
+      if (wasRunning) {
+        setOutgoing((current) => current?.text === value ? null : current)
         return
       }
       setOutgoing((current) => current?.text === value ? { ...current, state: 'accepted' } : current)
@@ -658,7 +727,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         historyBlocks={historyBlocks} messageCards={messageCards} messageCardTick={messageCardTick}
         messageCardContext={messageCardContext} handleApplied={handleApplied} isNewMessage={isNewMessage}
         partial={partial} hasPartial={Boolean(transcript.partial)} visibleCalls={visibleCalls}
-        queuedSubmissions={queuedSubmissions} pendingItems={pendingItems} outgoing={outgoing}
+        queuedSubmissions={queuedSubmissions} durableQueued={durableQueued} durableSteering={durableSteering} pendingItems={pendingItems} outgoing={outgoing}
         outgoingIsCanonical={outgoingIsCanonical} hasTurnError={hasTurnError}
         turnSeqByRowId={turnSeqByRowId}
         workspaceId={workspaceId}
@@ -720,8 +789,21 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
           disabled={!nativeInputReady || voiceActive}
           onChange={setDraft}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) => {
-            if (!shouldSubmitComposer({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })) return
+            const composing = isImeEvent({ isComposing: event.nativeEvent.isComposing, keyCode: event.nativeEvent.keyCode })
+            const gesture = composerSubmitGesture({
+              key: event.key,
+              shiftKey: event.shiftKey,
+              altKey: event.altKey,
+              ctrlKey: event.ctrlKey,
+              metaKey: event.metaKey,
+              repeat: event.repeat,
+              isComposing: event.nativeEvent.isComposing,
+              keyCode: event.nativeEvent.keyCode,
+            })
+            if (!gesture || composing) return
+            if (resolveSubmitMode(busyEnter, snapshot.running, gesture, composing) === null) return
             event.preventDefault()
+            pendingSubmitGestureRef.current = gesture
             event.currentTarget.form?.requestSubmit()
           }}
           placeholder={composerPlaceholder}
@@ -752,11 +834,15 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
               disabled={snapshot.running || bot.rolling}
               onStateChange={setModelState}
               onSelectModel={async (provider, model, reasoningEffort) => {
-                const read = await readModels(ctx.remote.session, session)
+                const read = await readModels(ctx.remote, session)
                 const current = read.ok ? read.value.current : undefined
                 const differs = !current || current.provider !== provider || current.model !== model
-                if (differs && rows.length > 0) { await bot.rollover('model-switch', { provider, model, reasoningEffort }) }
-                else await selectModel(ctx.remote.session, session.sessionId, provider, model, reasoningEffort)
+                if (differs && rows.length > 0) {
+                  const ok = await bot.rollover('model-switch', { provider, model, reasoningEffort })
+                  return { ok }
+                }
+                const selected = await selectModel(ctx.remote.session, session.sessionId, provider, model, reasoningEffort)
+                return { ok: selected.ok }
               }} />
           </Box>
           <OfficialInputActivity ctx={ctx} sessionId={session.sessionId} locked={!connected || hidden}

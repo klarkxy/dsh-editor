@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { WorkspaceView } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
-import { collectWorkspaceFiles, connectUsableWorkspaceSession, verifyRelocatedWorkspaceSession, verifyWorkspaceSession } from './root-workspaces.tsx'
+import { collectWorkspaceFiles, connectUsableWorkspaceSession, initializeBotSegment, verifyRelocatedWorkspaceSession, verifyWorkspaceSession } from './root-workspaces.tsx'
 
 const live = { ok: true, value: { entries: [] } }
 const missing = { ok: false, error: { code: 'session-not-found' } }
@@ -86,5 +86,76 @@ describe('workspace manuscript census', () => {
     const call = vi.fn(async () => ({ ok: true, value: { entries: [{ name: 'AGENTS.md', type: 'file' }] } }))
     await expect(verifyRelocatedWorkspaceSession(context(call).ctx, 'file-session')).rejects.toThrow('no readable manuscript')
     expect(call).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('initializeBotSegment two-step confirmation', () => {
+  it('confirms bot.initialize only after face.prompt succeeds and releases the session ref', async () => {
+    const call = vi.fn(async (_channel: string, endpoint: string, body: Record<string, unknown>) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize' && body.confirm === true) return { ok: true, value: { empty: false, confirmed: true } }
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示' } }
+      return { ok: true, value: {} }
+    })
+    const prompt = vi.fn(async () => ({ ok: true as const, value: { accepted: true as const } }))
+    const release = vi.fn()
+    const retain = vi.fn(() => ({
+      ready: Promise.resolve({ session: { prompt } }),
+      release,
+    }))
+    const ctx = {
+      connection: { rpc: { call } },
+      sessions: { retain },
+    } as unknown as ShellContext
+
+    await expect(initializeBotSegment(ctx, 's-1')).resolves.toBe(true)
+    expect(prompt).toHaveBeenCalledWith([{ type: 'text', text: '作品概况提示' }], 'queue')
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(call).toHaveBeenCalledWith('/dsh-editor-workbench', 'bot.initialize', { sessionId: 's-1', confirm: true })
+  })
+
+  it('does not confirm bot.initialize when face.prompt fails or rejects', async () => {
+    const call = vi.fn(async (_channel: string, endpoint: string) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: false, prompt: '作品概况提示' } }
+      return { ok: true, value: {} }
+    })
+    const prompt = vi.fn(async () => ({ ok: false as const, error: { code: 'busy', message: 'busy' } }))
+    const release = vi.fn()
+    const retain = vi.fn(() => ({
+      ready: Promise.resolve({ session: { prompt } }),
+      release,
+    }))
+    const ctx = {
+      connection: { rpc: { call } },
+      sessions: { retain },
+    } as unknown as ShellContext
+
+    await expect(initializeBotSegment(ctx, 's-1')).resolves.toBe(false)
+    expect(release).toHaveBeenCalledTimes(1)
+    expect(call.mock.calls.some(([, endpoint, body]) => endpoint === 'bot.initialize' && (body as { confirm?: boolean }).confirm === true)).toBe(false)
+
+    prompt.mockRejectedValueOnce(new Error('network'))
+    await expect(initializeBotSegment(ctx, 's-1')).rejects.toThrow('network')
+    expect(release).toHaveBeenCalledTimes(2)
+    expect(call.mock.calls.some(([, endpoint, body]) => endpoint === 'bot.initialize' && (body as { confirm?: boolean }).confirm === true)).toBe(false)
+  })
+
+  it('skips initialization when the segment already has rows or the work is empty', async () => {
+    const callWithRows = vi.fn(async (_channel: string, endpoint: string) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [{ seq: 1 }] } }
+      return { ok: true, value: {} }
+    })
+    const retain = vi.fn()
+    await expect(initializeBotSegment({ connection: { rpc: { call: callWithRows } }, sessions: { retain } } as unknown as ShellContext, 's-1')).resolves.toBe(false)
+    expect(retain).not.toHaveBeenCalled()
+
+    const callEmpty = vi.fn(async (_channel: string, endpoint: string) => {
+      if (endpoint === 'bot.history') return { ok: true, value: { rows: [] } }
+      if (endpoint === 'bot.initialize') return { ok: true, value: { empty: true } }
+      return { ok: true, value: {} }
+    })
+    await expect(initializeBotSegment({ connection: { rpc: { call: callEmpty } }, sessions: { retain } } as unknown as ShellContext, 's-1')).resolves.toBe(false)
+    expect(retain).not.toHaveBeenCalled()
   })
 })

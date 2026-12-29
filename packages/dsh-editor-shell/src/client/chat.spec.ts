@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { parseAuthorProposal } from '../adapter.ts'
-import { buildExpectedVersions, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, unwrapWorkbenchPrepared } from './chat.tsx'
+import { buildExpectedVersions, inboxProjectionSource, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, unwrapWorkbenchPrepared } from './chat.tsx'
 
 describe('chat proposal V2 compatibility', () => {
   it('builds expected versions for V2 kinds the same way as V1 file ops', () => {
@@ -165,6 +165,17 @@ describe('settleConversationStop', () => {
     })
     expect(released).toHaveBeenCalledOnce()
   })
+})
 
+describe('inboxProjectionSource', () => {
+  it('reads session.projections.faceOf(inbox) and degrades cleanly when absent', () => {
+    const face = { getSnapshot: () => ({ 'next-turn': [], 'next-step': [] }), subscribe: () => () => {} }
+    const session = { projections: { faceOf: vi.fn(() => face) } }
+    expect(inboxProjectionSource(session as never)).toBe(face)
+    expect(session.projections.faceOf).toHaveBeenCalledWith('inbox')
 
+    const fallback = inboxProjectionSource(undefined)
+    expect(fallback.getSnapshot()).toBeUndefined()
+    expect(inboxProjectionSource({ projections: { faceOf: () => { throw new Error('missing') } } } as never).getSnapshot()).toBeUndefined()
+  })
 })

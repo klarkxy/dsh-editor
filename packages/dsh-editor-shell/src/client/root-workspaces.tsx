@@ -107,6 +107,30 @@ export async function verifyRelocatedWorkspaceSession(ctx: ShellContext, session
   return initialPath
 }
 
+export async function initializeBotSegment(ctx: ShellContext, sessionId: SessionId): Promise<boolean> {
+  const rows = await safeRpcCall<{ rows: unknown[] }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.history', {
+    sessionId,
+    segmentSessionId: sessionId,
+  }))
+  if (rows.ok && rows.value.rows.length > 0) return false
+  const init = await safeRpcCall<{ empty: boolean; prompt?: string }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', { sessionId }))
+  if (!init.ok || init.value.empty || !init.value.prompt) return false
+  const ref = ctx.sessions.retain(sessionId, { source: 'workspaceOperation' })
+  let prompted: RpcResult<{ accepted: true }> | undefined
+  try {
+    const { session: face } = await ref.ready
+    prompted = await face.prompt([{ type: 'text', text: init.value.prompt }], 'queue')
+  } finally {
+    ref.release()
+  }
+  if (!prompted?.ok) return false
+  const confirmed = await safeRpcCall<{ empty: boolean; confirmed?: boolean }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', {
+    sessionId,
+    confirm: true,
+  }))
+  return confirmed.ok
+}
+
 // Workspace registration, intent and import recovery share one request lifetime.
 export function useRootWorkspaces({
   ctx, workspaces, selectedWorkspace, currentWorkspace, session, fileSession,
@@ -198,21 +222,9 @@ export function useRootWorkspaces({
     if (!workspaceOpenGate.isCurrent(pending.ticket)) return
     await ctx.uiWorkspace.openSession(chatSessionId)
     if (!workspaceOpenGate.isCurrent(pending.ticket)) return
-    /* 未初始化且无消息的作品补发一次隐藏概况提示。 */
+    /* 未初始化且无消息的作品补发一次隐藏概况提示，prompt 受理后再确认持久化。 */
     if (botState.ok && !botState.value.initialized) {
-      const rows = await safeRpcCall<{ rows: unknown[] }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.history', { sessionId: chatSessionId, segmentSessionId: chatSessionId }))
-      if (!rows.ok || !rows.value.rows.length) {
-        const init = await safeRpcCall<{ empty: boolean; prompt?: string }>(() => ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'bot.initialize', { sessionId: chatSessionId }))
-        if (init.ok && !init.value.empty && init.value.prompt) {
-          const ref = ctx.sessions.retain(chatSessionId, { source: 'workspaceOperation' })
-          try {
-            const { session: face } = await ref.ready
-            await face.prompt([{ type: 'text', text: init.value.prompt }], 'queue')
-          } finally {
-            ref.release()
-          }
-        }
-      }
+      await initializeBotSegment(ctx, chatSessionId)
     }
     pendingWorkspaceOpen.current = null
     setPath(initialPath ?? '')

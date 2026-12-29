@@ -127,15 +127,29 @@ export function AssistantBotBlock(props: { ctx: ShellContext }) {
   const [ttl, setTtl] = useBotSetting(scope, 'cacheTtlMinutes')
   /* 草稿值与已保存值分离：输入未提交时验证错误也要立即可见，不只是提交后才报。 */
   const [idleDraft, setIdleDraft] = useState<string | undefined>()
+  const [ttlRejected, setTtlRejected] = useState(false)
   const draftMinutes = idleDraft === undefined ? idle : Math.round(Number(idleDraft))
   const draftValid = idleDraft === undefined || (Number.isFinite(draftMinutes) && draftMinutes >= 1 && draftMinutes <= 240)
-  const ttlError = draftValid ? botSettingsError(draftMinutes, ttl) : 'idle-too-long' as const
+  const ttlError = ttlRejected
+    ? 'idle-too-long' as const
+    : (draftValid ? botSettingsError(draftMinutes, ttl) : 'idle-too-long' as const)
   const commitIdle = (raw: string) => {
     setIdleDraft(undefined)
+    setTtlRejected(false)
     const next = Math.round(Number(raw))
     if (!Number.isFinite(next) || next < 1 || next > 240) return
     if (botSettingsError(next, ttl)) return
     setIdle(next)
+  }
+  const commitTtl = (raw: string) => {
+    const next = Number(raw) as BotSettings['cacheTtlMinutes']
+    if (!Number.isFinite(next) || next < 0) return
+    if (botSettingsError(idle, next)) {
+      setTtlRejected(true)
+      return
+    }
+    setTtlRejected(false)
+    setTtl(next)
   }
   return (
     <SettingsBlock label={t('settings.botTitle')}>
@@ -150,7 +164,7 @@ export function AssistantBotBlock(props: { ctx: ShellContext }) {
           aria-label={t('settings.botIdleMinutes')}
           aria-invalid={Boolean(ttlError) || undefined}
           aria-describedby={ttlError ? 'bot-idle-error' : undefined}
-          onChange={(raw) => setIdleDraft(raw)}
+          onChange={(raw) => { setTtlRejected(false); setIdleDraft(raw) }}
           onBlur={(event: React.FocusEvent<HTMLInputElement>) => commitIdle(event.currentTarget.value)}
           onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => { if (event.key === 'Enter') commitIdle(event.currentTarget.value) }} />} />
       <Row
@@ -160,7 +174,7 @@ export function AssistantBotBlock(props: { ctx: ShellContext }) {
           value={String(ttl)}
           disabled={!writable}
           options={cacheTtlOptionMinutes().map((minutes) => ({ value: String(minutes), label: cacheTtlLabel(minutes, t) }))}
-          onChange={(value) => setTtl(Number(value) as BotSettings['cacheTtlMinutes'])}
+          onChange={commitTtl}
           aria-label={t('settings.botCacheTtl')} />} />
       {ttlError ? <Text id="bot-idle-error" className="settings-error" role="alert">{t('settings.botIdleTooLong')}</Text> : null}
     </SettingsBlock>
