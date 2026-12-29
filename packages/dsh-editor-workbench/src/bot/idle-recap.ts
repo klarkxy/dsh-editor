@@ -5,7 +5,7 @@ import { isWritingAgentPreset } from '../host-guard.ts'
 import { HandoffCoordinator } from './handoff-coordinator.ts'
 import { BOT_SETTINGS_NAMESPACE, readBotSettings, shouldScheduleIdleRecap, type BotSettings } from './prefs.ts'
 import { loadBotState, updateBotState } from './state.ts'
-import { summarizeSession, type BotSummaryResult } from './summary.ts'
+import { summarizeSession, type BotSummaryResult, type SummarizeSessionOptions } from './summary.ts'
 import type { SessionEventLike } from './transcript.ts'
 
 const MAX_PREPARED_ENTRIES = 200
@@ -71,7 +71,11 @@ export interface IdleRecapRunnerDeps {
   workRoot(sessionId: string): Promise<string | undefined>
   readEvents(sessionId: string): Promise<SessionEventLike[]>
   loadedSession(sessionId: string): Session | undefined
-  summarize(session: Session, signal: AbortSignal): Promise<BotSummaryResult | undefined>
+  summarize(
+    session: Session,
+    signal: AbortSignal,
+    options?: SummarizeSessionOptions,
+  ): Promise<BotSummaryResult | undefined>
   coordinator?: HandoffCoordinator
   now?: () => number
 }
@@ -405,7 +409,7 @@ export class IdleRecapRunner {
       sessionRunning: (id) => this.deps.sessionRunning(id),
       hasPendingInteractions: (id) => this.hasPending(id),
       readEvents: (id) => this.deps.readEvents(id),
-      summarize: (session, s) => this.deps.summarize(session, s),
+      summarize: (session, s, opts) => this.deps.summarize(session, s, opts),
       now: this.deps.now,
     })
 
@@ -449,7 +453,7 @@ export function createIdleRecapRunner(
     workRoot: (sessionId) => deps.workRoot(sessionId),
     readEvents: (sessionId) => deps.readEvents(sessionId),
     loadedSession: (sessionId) => deps.loadedSession(sessionId),
-    summarize: (session, signal) => summarizeSession(ctx, session, signal),
+    summarize: (session, signal, options) => summarizeSession(ctx, session, signal, options),
     coordinator: deps.coordinator,
   })
 }

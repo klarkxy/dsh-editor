@@ -607,4 +607,203 @@ describe('IdleRecapRunner', () => {
       for (const dispose of cleanups) dispose()
     }
   })
+
+  it('re-checks idle window and cache TTL right before llm.stream after resolveModelInfo without cancelling explicit callers (#14)', async () => {
+    const events: SessionEventLike[] = [userEvent(1, '正文'), assistantEvent(2, '回复'), turnEndEvent(3, 'completed')]
+    const live = {
+      id: 's1' as SessionId,
+      header: { agentPreset: 'dsh-editor-writing' },
+      requestHeader: () => ({ config: { provider: 'p', model: 'm' } }),
+      deriveMessages: () => [{ role: 'user', content: [{ type: 'text', text: '正文' }] } as Message],
+    } as unknown as Session
+
+    const { summarizeSession } = await import('./summary.ts')
+
+    // Case 1: cache TTL expires while resolveModelInfo is in flight -> skip llm.stream, do not reschedule
+    let clock = 10_000_000
+    let resolveInfo1!: () => void
+    let markInfo1!: () => void
+    const info1Started = new Promise<void>((resolve) => { markInfo1 = resolve })
+    const stream1 = vi.fn()
+    const ctx1 = {
+      llm: {
+        resolveModelInfo: vi.fn(async () => {
+          markInfo1()
+          await new Promise<void>((resolve) => { resolveInfo1 = resolve })
+          return { provider: 'p', id: 'm', name: 'M', context: { contextWindow: 128_000 } }
+        }),
+        stream: stream1,
+      },
+    } as unknown as Context
+
+    const runner1 = new IdleRecapRunner({
+      readSettings: () => ({ idleRecapMinutes: 10, cacheTtlMinutes: 30 }),
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => events,
+      loadedSession: () => live,
+      summarize: (session, signal, options) => summarizeSession(ctx1, session, signal, options),
+      now: () => clock,
+    })
+
+    runner1.onSessionEvent(live, turnEndEvent(3, 'completed'))
+    clock += 10 * 60_000
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await info1Started
+    // Cache expires while resolveModelInfo is awaiting
+    clock += 25 * 60_000
+    resolveInfo1()
+    await runner1.flushInflight('s1')
+    expect(stream1).not.toHaveBeenCalled()
+    expect(runner1.hasArmedTimer('s1')).toBe(false)
+    runner1.dispose()
+
+    // Case 2: idleRecapMinutes is lengthened while resolveModelInfo is in flight -> skip llm.stream & reschedule remaining delay
+    clock = 20_000_000
+    let settings2 = { idleRecapMinutes: 10, cacheTtlMinutes: 60 }
+    let info2Call = 0
+    let resolveInfo2!: () => void
+    let markInfo2!: () => void
+    const info2Started = new Promise<void>((resolve) => { markInfo2 = resolve })
+    const stream2 = vi.fn(() => ({
+      [Symbol.asyncIterator]() {
+        let step = 0
+        return {
+          async next() {
+            if (step === 0) {
+              step++
+              return { value: { type: 'text-delta', index: 0, text: '<recap>延迟回顾</recap><handoff>延迟交接</handoff>' }, done: false }
+            }
+            if (step === 1) {
+              step++
+              return { value: { type: 'finish', reason: { kind: 'stop' } }, done: false }
+            }
+            return { value: undefined, done: true }
+          },
+        }
+      },
+    }))
+    const ctx2 = {
+      llm: {
+        resolveModelInfo: vi.fn(async () => {
+          info2Call++
+          if (info2Call === 1) {
+            markInfo2()
+            await new Promise<void>((resolve) => { resolveInfo2 = resolve })
+          }
+          return { provider: 'p', id: 'm', name: 'M', context: { contextWindow: 128_000 } }
+        }),
+        stream: stream2,
+      },
+    } as unknown as Context
+
+    const runner2 = new IdleRecapRunner({
+      readSettings: () => settings2,
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => events,
+      loadedSession: () => live,
+      summarize: (session, signal, options) => summarizeSession(ctx2, session, signal, options),
+      now: () => clock,
+    })
+
+    runner2.onSessionEvent(live, turnEndEvent(3, 'completed'))
+    clock += 10 * 60_000
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await info2Started
+    // Lengthen idleRecapMinutes to 20 while resolveModelInfo is in flight
+    settings2 = { idleRecapMinutes: 20, cacheTtlMinutes: 60 }
+    resolveInfo2()
+    await runner2.flushInflight('s1')
+    expect(stream2).not.toHaveBeenCalled()
+    expect(runner2.hasArmedTimer('s1')).toBe(true)
+
+    // Remaining 10 minutes elapse -> rescheduled timer fires and completes llm.stream
+    clock += 10 * 60_000
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await runner2.flushInflight('s1')
+    expect(stream2).toHaveBeenCalledTimes(1)
+    expect((await loadBotState(root)).handoff?.summary).toBe('延迟交接')
+    runner2.dispose()
+
+    // Case 3: explicit bot.prepareHandoff shares the in-flight job; idle timer cache expiry must NOT cancel explicit caller
+    await saveBotState(root, { schema: 1, initialized: true, current: 's1', segments: [{ sessionId: 's1', startedAt: 1, reason: 'first' }], recaps: [] })
+    clock = 30_000_000
+    let resolveInfo3!: () => void
+    let markInfo3!: () => void
+    const info3Started = new Promise<void>((resolve) => { markInfo3 = resolve })
+    const stream3 = vi.fn(() => ({
+      [Symbol.asyncIterator]() {
+        let step = 0
+        return {
+          async next() {
+            if (step === 0) {
+              step++
+              return { value: { type: 'text-delta', index: 0, text: '<recap>显式回顾</recap><handoff>显式交接</handoff>' }, done: false }
+            }
+            if (step === 1) {
+              step++
+              return { value: { type: 'finish', reason: { kind: 'stop' } }, done: false }
+            }
+            return { value: undefined, done: true }
+          },
+        }
+      },
+    }))
+    const ctx3 = {
+      llm: {
+        resolveModelInfo: vi.fn(async () => {
+          markInfo3()
+          await new Promise<void>((resolve) => { resolveInfo3 = resolve })
+          return { provider: 'p', id: 'm', name: 'M', context: { contextWindow: 128_000 } }
+        }),
+        stream: stream3,
+      },
+    } as unknown as Context
+    const sharedCoordinator = new HandoffCoordinator()
+    const runner3 = new IdleRecapRunner({
+      readSettings: () => ({ idleRecapMinutes: 10, cacheTtlMinutes: 30 }),
+      sessionRunning: () => false,
+      workRoot: async () => root,
+      readEvents: async () => events,
+      loadedSession: () => live,
+      summarize: (session, signal, options) => summarizeSession(ctx3, session, signal, options),
+      coordinator: sharedCoordinator,
+      now: () => clock,
+    })
+    const handlers3 = botHandlers(ctx3, {
+      readEvents: async () => events,
+      liveSession: async () => ({ session: live, release: () => undefined }),
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'fp' }),
+      hasTurns: () => true,
+      handoffCoordinator: sharedCoordinator,
+      now: () => clock,
+    })
+
+    runner3.onSessionEvent(live, turnEndEvent(3, 'completed'))
+    clock += 10 * 60_000
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await info3Started
+
+    // Explicit bot.prepareHandoff attaches to the in-flight job
+    const explicitPromise = handlers3['bot.prepareHandoff']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    // Wait a tick for explicit caller to attach to the shared job
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Idle timer's cache window expires before resolveModelInfo finishes
+    clock += 25 * 60_000
+    resolveInfo3()
+    const [explicitResult] = await Promise.all([explicitPromise, runner3.flushInflight('s1')])
+    expect(stream3).toHaveBeenCalledTimes(1)
+    expect(explicitResult).toMatchObject({ recap: { sessionId: 's1', afterSeq: 2, text: '显式回顾' } })
+    expect((await loadBotState(root)).handoff?.summary).toBe('显式交接')
+    runner3.dispose()
+  })
 })

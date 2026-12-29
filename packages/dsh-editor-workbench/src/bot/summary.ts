@@ -18,6 +18,10 @@ export const BOT_SUMMARY_INSTRUCTION = '请暂停当前工作，整理到目前�
   + '<handoff>\n给接手的写作搭档看的交接：作品与当前任务的背景；已经定下的决定和作者的明确要求，作者原话照录；当前进度与未完成事项；涉及的文件路径。不要复述正文全文。\n</handoff>'
 
 export type BotSummaryResult = { recap: string; handoff: string; provider: string; model: string }
+export type SummarizeSessionOptions = {
+  /** Optional final gate invoked after `resolveModelInfo` and right before `llm.stream`. */
+  beforeStream?: () => Promise<boolean> | boolean
+}
 
 const MARGIN_TOKENS = 32768
 const MARGIN_ROOM_SHARE = 4
@@ -118,7 +122,12 @@ function estimatePrefixTokens(ctx: Context, session: Session, messages: readonly
  * Uses `BlockAssembler` so reasoning deltas never leak into parsed text, tool calls
  * abort cleanly, and error/aborted finishes fail closed.
  */
-export async function summarizeSession(ctx: Context, session: Session, signal?: AbortSignal): Promise<BotSummaryResult | undefined> {
+export async function summarizeSession(
+  ctx: Context,
+  session: Session,
+  signal?: AbortSignal,
+  summarizeOptions?: SummarizeSessionOptions,
+): Promise<BotSummaryResult | undefined> {
   const llm = optionalService<LlmHost>(ctx, 'llm')
   if (!llm || typeof llm.stream !== 'function' || signal?.aborted) return undefined
   const header = session.requestHeader()
@@ -191,6 +200,10 @@ export async function summarizeSession(ctx: Context, session: Session, signal?: 
     purpose: 'compaction',
     ...(signal !== undefined ? { signal } : {}),
   }
+
+  if (signal?.aborted) return undefined
+  if (summarizeOptions?.beforeStream && !(await summarizeOptions.beforeStream())) return undefined
+  if (signal?.aborted) return undefined
 
   try {
     const assembler = new BlockAssembler()

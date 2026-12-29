@@ -130,7 +130,7 @@ export type WorkbenchRequestMap = {
   'bot.prepareHandoff': { sessionId: string }
   'bot.attach': { sessionId: string; fromSessionId?: string; reason?: string; targetModel?: { provider: string; model: string } }
   'bot.history': { sessionId: string; segmentSessionId: string }
-  'bot.initialize': { sessionId: string; confirm?: boolean; release?: boolean; claimToken?: string }
+  'bot.initialize': { sessionId: string; confirm?: boolean; release?: boolean; renew?: boolean; claimToken?: string }
 }
 
 export type WorkbenchResponseMap = {
@@ -179,10 +179,17 @@ export type WorkbenchResponseMap = {
   'bot.prepareHandoff': { recap: BotRecap } | { skipped: 'busy' | 'no-new-content' | 'failed' }
   'bot.attach': { handoffMode?: BotHandoffMode }
   'bot.history': { rows: BotHistoryRow[]; missing?: boolean }
-  'bot.initialize': { empty: true } | { empty: false; prompt: string; claimToken: string } | { empty: false; confirmed: true } | { empty: false; released: true }
+  'bot.initialize': BotInitializeResult
 }
 
 export const BOT_INIT_SENTINEL = '【DSH Editor 作品概况】'
+
+export type BotInitializeResult =
+  | { empty: true }
+  | { empty: false; prompt: string; claimToken: string }
+  | { empty: false; renewed: true }
+  | { empty: false; confirmed: true }
+  | { empty: false; released: true }
 
 export type BotRolloverReason = 'idle-expired' | 'model-switch' | 'prompt-changed' | 'context-full' | 'wrap-up' | 'tools-changed'
 export type BotHandoffMode = 'verbatim' | 'stored' | 'summarized' | 'tail'

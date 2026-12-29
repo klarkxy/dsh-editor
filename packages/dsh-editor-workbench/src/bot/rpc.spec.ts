@@ -7,6 +7,8 @@ import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_INIT_SENTINEL } from '../contracts/channel.ts'
 import { createMemoryContext } from '../test-helpers.ts'
+import { discardFrozenPrompt, freezePrompt, frozenPromptFor } from './freeze.ts'
+import { HandoffCoordinator } from './handoff-coordinator.ts'
 import { botHandlers, type BotRpcDeps } from './rpc.ts'
 import { emptyBotState, loadBotState, saveBotState } from './state.ts'
 import { estimateTokens, type SessionEventLike } from './transcript.ts'
@@ -492,5 +494,326 @@ describe('bot RPC upgrades (contextPressure, in-history, prepareHandoff, targetU
     } as never)
     expect(healed).toEqual({ empty: true })
     expect((await loadBotState(root)).initialized).toBe(true)
+  })
+
+  it('bot.initialize supports atomic claim renewal (renew: true) and rejects expired confirm tokens (#10 & #16)', async () => {
+    const files = createMemoryContext({ '正文/001.md': '# 第一章\n开篇内容' })
+    let sessionEvents: SessionEventLike[] = []
+    let clock = 100_000
+    const deps: BotRpcDeps = {
+      readEvents: async () => sessionEvents,
+      liveSession: async () => undefined,
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: () => false,
+      now: () => clock,
+    }
+    const handlers = botHandlers({} as Context, deps)
+
+    const claimed = await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      files,
+    } as never) as { empty: false; prompt: string; claimToken: string }
+    expect(claimed.empty).toBe(false)
+
+    // Wrong token cannot renew
+    expect(await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1', renew: true, claimToken: 'wrong-token' },
+      access: { workspace: { path: root } },
+      files,
+    } as never)).toEqual({ empty: true })
+
+    // Advance 50s (< 60s), renew extends TTL by another +60s
+    clock += 50_000
+    expect(await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1', renew: true, claimToken: claimed.claimToken },
+      access: { workspace: { path: root } },
+      files,
+    } as never)).toEqual({ empty: false, renewed: true })
+
+    // Advance another 50s (100s since original claim, 50s since renew -> still active!)
+    clock += 50_000
+    expect(await handlers['bot.initialize']!.run({
+      body: { sessionId: 's2' },
+      access: { workspace: { path: root } },
+      files,
+    } as never)).toEqual({ empty: true })
+
+    // If sentinel appears in session events, renew returns empty:true and marks initialized
+    sessionEvents = [userEvent(1, `${BOT_INIT_SENTINEL}\n已注入`)]
+    expect(await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1', renew: true, claimToken: claimed.claimToken },
+      access: { workspace: { path: root } },
+      files,
+    } as never)).toEqual({ empty: true })
+    expect((await loadBotState(root)).initialized).toBe(true)
+
+    // Reset state to test expired claim on both renew and confirm (#16)
+    await saveBotState(root, emptyBotState())
+    sessionEvents = []
+    const second = await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1' },
+      access: { workspace: { path: root } },
+      files,
+    } as never) as { empty: false; prompt: string; claimToken: string }
+
+    clock += 60_000
+    expect(await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1', renew: true, claimToken: second.claimToken },
+      access: { workspace: { path: root } },
+      files,
+    } as never)).toEqual({ empty: true })
+    expect(await handlers['bot.initialize']!.run({
+      body: { sessionId: 's1', confirm: true, claimToken: second.claimToken },
+      access: { workspace: { path: root } },
+      files,
+    } as never)).toEqual({ empty: true })
+    expect((await loadBotState(root)).initialized).toBe(false)
+  })
+
+  it('bot.attach recalculates handoff for a new targetModel on blank retry without duplicating segments (#5)', async () => {
+    const state = emptyBotState()
+    state.current = 's1'
+    state.segments.push({ sessionId: 's1', startedAt: 1, reason: 'first' })
+    await saveBotState(root, state)
+
+    const bigEvents: SessionEventLike[] = []
+    for (let i = 0; i < 40; i++) {
+      bigEvents.push(userEvent(i * 2, `第${i}轮作者消息：` + '甲'.repeat(600)))
+      bigEvents.push(assistantEvent(i * 2 + 1, `第${i}轮搭档回复：` + '乙'.repeat(600)))
+    }
+    let s2HasTurns = false
+    const deps: BotRpcDeps = {
+      readEvents: async (id) => (id === 's1' ? bigEvents : []),
+      liveSession: async () => undefined,
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: (id) => (id === 's2' ? s2HasTurns : true),
+      usableWindowForModel: async (_provider, model) => (model === 'big-model' ? 100_000 : 4_000),
+    }
+    const handlers = botHandlers({} as Context, deps)
+
+    // Initial attach with large-window model
+    const first = await handlers['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'model-switch', targetModel: { provider: 'p', model: 'big-model' } },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(first).toEqual({ handoffMode: 'tail' })
+    const afterFirst = await loadBotState(root)
+    const bigTokens = estimateTokens(afterFirst.segments.find((s) => s.sessionId === 's2')!.handoffText!)
+    expect(bigTokens).toBeGreaterThan(5000)
+
+    // Simulate a frozen prompt captured before retry
+    freezePrompt('s2', { system: [], messages: [] } as never, 'fp')
+
+    // Retry attach with a smaller-window targetModel while s2 is still blank -> recalculates handoff
+    const retried = await handlers['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'model-switch', targetModel: { provider: 'p', model: 'small-model' } },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(retried).toEqual({ handoffMode: 'tail' })
+    expect(frozenPromptFor('s2')).toBeUndefined()
+    const afterRetry = await loadBotState(root)
+    expect(afterRetry.segments.map((s) => s.sessionId)).toEqual(['s1', 's2'])
+    const smallText = afterRetry.segments.find((s) => s.sessionId === 's2')!.handoffText!
+    expect(estimateTokens(smallText)).toBeLessThan(1500)
+
+    // Once s2 has user turns, retrying must NOT overwrite its handoff
+    s2HasTurns = true
+    const afterTurns = await handlers['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'model-switch', targetModel: { provider: 'p', model: 'big-model' } },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(afterTurns).toEqual({ handoffMode: 'tail' })
+    expect((await loadBotState(root)).segments.find((s) => s.sessionId === 's2')!.handoffText).toBe(smallText)
+    discardFrozenPrompt('s2')
+  })
+
+  it('bot.attach re-checks running/new events after shared handoff skips, blocks concurrent rollovers, and reuses just-finished handoffs (#15 & #41)', async () => {
+    const bigEvents: SessionEventLike[] = []
+    for (let i = 0; i < 40; i++) {
+      bigEvents.push(userEvent(i * 2 + 1, `第${i}轮：` + '甲'.repeat(600)))
+      bigEvents.push(assistantEvent(i * 2 + 2, `回复${i}：` + '乙'.repeat(600)))
+    }
+
+    // 1. Shared handoff returns skipped:busy because source resumed running -> abort rollover without calling summarizeSession
+    const s1Init = emptyBotState()
+    s1Init.current = 's1'
+    s1Init.segments.push({ sessionId: 's1', startedAt: 1, reason: 'first' })
+    await saveBotState(root, s1Init)
+
+    const coord1 = new HandoffCoordinator()
+    let releaseSummary1!: (value: undefined) => void
+    let markSummary1!: () => void
+    const summary1Started = new Promise<void>((resolve) => { markSummary1 = resolve })
+    let running1 = false
+    const stream1 = vi.fn()
+    const live1 = liveSessionStub('s1')
+
+    const inflight1 = coord1.prepare({
+      sessionId: 's1',
+      root,
+      acquireSession: async () => ({ session: live1, release: () => undefined }),
+      sessionRunning: () => running1,
+      readEvents: async () => bigEvents,
+      summarize: async () => {
+        markSummary1()
+        return await new Promise<undefined>((resolve) => { releaseSummary1 = resolve })
+      },
+    })
+    await summary1Started
+
+    const handlers1 = botHandlers({ llm: { stream: stream1 } } as unknown as Context, {
+      readEvents: async () => bigEvents,
+      liveSession: async () => ({ session: live1, release: () => undefined }),
+      sessionRunning: () => running1,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: () => false,
+      handoffCoordinator: coord1,
+    })
+
+    const attachBusy = handlers1['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'context-full' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    // Source resumes running while attach is waiting on the shared handoff
+    running1 = true
+    releaseSummary1(undefined)
+    await inflight1
+
+    await expect(attachBusy).rejects.toThrow(/busy/)
+    expect(stream1).not.toHaveBeenCalled()
+    expect((await loadBotState(root)).current).toBe('s1')
+
+    // 2. Shared handoff is cancelled after source gained new messages -> re-reads fresh events & rebuilds handoff
+    await saveBotState(root, s1Init)
+    const coord2 = new HandoffCoordinator()
+    let currentEvents = [...bigEvents]
+    let markSummary2!: () => void
+    const summary2Started = new Promise<void>((resolve) => { markSummary2 = resolve })
+    let releaseSummary2!: (value: undefined) => void
+
+    const inflight2 = coord2.prepare({
+      sessionId: 's1',
+      root,
+      acquireSession: async () => ({ session: live1, release: () => undefined }),
+      sessionRunning: () => false,
+      readEvents: async () => currentEvents,
+      summarize: async () => {
+        markSummary2()
+        return await new Promise<undefined>((resolve) => { releaseSummary2 = resolve })
+      },
+    })
+    await summary2Started
+
+    const handlers2 = botHandlers({} as Context, {
+      readEvents: async () => currentEvents,
+      liveSession: async () => undefined,
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: () => false,
+      handoffCoordinator: coord2,
+    })
+
+    const attachFresh = handlers2['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'context-full' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // New exchange arrives on s1 and cancels the stale shared handoff
+    currentEvents = [
+      ...bigEvents,
+      userEvent(201, '最新新增的关键设定：主角改名林知秋'),
+      assistantEvent(202, '好的，已记住主角改名林知秋。'),
+    ]
+    coord2.cancel('s1')
+    releaseSummary2(undefined)
+    await inflight2
+
+    const freshResult = await attachFresh
+    expect(freshResult).toEqual({ handoffMode: 'tail' })
+    const savedFresh = await loadBotState(root)
+    expect(savedFresh.segments.find((s) => s.sessionId === 's2')?.handoffText).toContain('林知秋')
+
+    // 3. Concurrent rollover moves state.current from s1 to s3 while s1 -> s2 is preparing -> commit lock rejects s2!
+    await saveBotState(root, s1Init)
+    let markRead3!: () => void
+    const read3Started = new Promise<void>((resolve) => { markRead3 = resolve })
+    let releaseRead3!: () => void
+    const handlers3 = botHandlers({} as Context, {
+      readEvents: async () => {
+        markRead3()
+        await new Promise<void>((resolve) => { releaseRead3 = resolve })
+        return [userEvent(1, 'hello'), assistantEvent(2, 'world')]
+      },
+      liveSession: async () => undefined,
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: () => false,
+    })
+
+    const slowAttach = handlers3['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'context-full' },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    await read3Started
+
+    // Concurrent rollover commits s1 -> s3 first
+    const moved = emptyBotState()
+    moved.current = 's3'
+    moved.segments.push(
+      { sessionId: 's1', startedAt: 1, reason: 'first' },
+      { sessionId: 's3', startedAt: 2, reason: 'model-switch' },
+    )
+    await saveBotState(root, moved)
+    releaseRead3()
+
+    await expect(slowAttach).rejects.toThrow(/no longer current/)
+    const afterConcurrent = await loadBotState(root)
+    expect(afterConcurrent.current).toBe('s3')
+    expect(afterConcurrent.segments.map((s) => s.sessionId)).toEqual(['s1', 's3'])
+
+    // 4. Just-finished idle recap committed between initial loadBotState and summarize() -> reused without calling llm.stream (#41)
+    await saveBotState(root, s1Init)
+    const stream4 = vi.fn()
+    const handlers4 = botHandlers({ llm: { stream: stream4 } } as unknown as Context, {
+      readEvents: async () => bigEvents,
+      liveSession: async () => ({ session: live1, release: () => undefined }),
+      sessionRunning: () => false,
+      promptFingerprint: () => ({ current: 'x' }),
+      hasTurns: () => false,
+      usableWindowForModel: async () => {
+        // Simulate idle recap finishing and persisting handoff right after bot.attach's initial loadBotState
+        const withHandoff = await loadBotState(root)
+        withHandoff.handoff = {
+          sessionId: 's1',
+          coversThroughSeq: 80,
+          summary: '刚刚完成的空闲回顾交接',
+          createdAt: 999,
+          provider: 'p',
+          model: 'm',
+        }
+        await saveBotState(root, withHandoff)
+        return 100_000
+      },
+    })
+
+    const reusedResult = await handlers4['bot.attach']!.run({
+      body: { sessionId: 's2', fromSessionId: 's1', reason: 'context-full', targetModel: { provider: 'p', model: 'm' } },
+      access: { workspace: { path: root } },
+      signal: new AbortController().signal,
+    } as never)
+    expect(reusedResult).toEqual({ handoffMode: 'summarized' })
+    expect(stream4).not.toHaveBeenCalled()
+    expect((await loadBotState(root)).segments.find((s) => s.sessionId === 's2')?.handoffText).toContain('刚刚完成的空闲回顾交接')
   })
 })

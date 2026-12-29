@@ -160,6 +160,43 @@ function parseTargetModel(raw: unknown): { provider: string; model: string } | u
   return provider && model ? { provider, model } : undefined
 }
 
+class HandoffRebuildSignal extends Error {
+  constructor() {
+    super('rebuild handoff with fresh transcript')
+  }
+}
+
+async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return await promise
+  if (signal.aborted) {
+    void promise.catch(() => {})
+    throw new Error('bot.attach: aborted')
+  }
+  return await new Promise<T>((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      void promise.catch(() => {})
+      reject(new Error('bot.attach: aborted'))
+    }
+    const resolveOnce = (value: T) => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      resolve(value)
+    }
+    const rejectOnce = (error: unknown) => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      reject(error)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(resolveOnce, rejectOnce)
+  })
+}
+
 export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
   const visible = (files: WorkspaceFileContext) => listVisiblePaths(files)
   const coordinator = deps.handoffCoordinator ?? new HandoffCoordinator()
@@ -238,7 +275,7 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           sessionRunning: (id) => deps.sessionRunning(id),
           hasPendingInteractions: deps.hasPendingInteractions,
           readEvents: (id) => deps.readEvents(id),
-          summarize: (session, s) => summarizeSession(ctx, session, s),
+          summarize: (session, s, opts) => summarizeSession(ctx, session, s, opts),
           now: deps.now,
         })
         if (outcome.status === 'committed') {
@@ -291,12 +328,26 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           })
         }
         const reason = reasonRaw as BotSegment['reason']
-        const prior = await loadBotState(root)
-        const rows = transcriptRows(await deps.readEvents(fromSessionId))
-        const lastSeq = rows.at(-1)?.seq
+        let prior = await loadBotState(root)
+        const isTargetRetry = prior.current === sessionId && Boolean(segmentOf(prior, sessionId))
+        if (isTargetRetry) {
+          if (await deps.hasTurns(sessionId)) {
+            return { handoffMode: segmentOf(prior, sessionId)?.handoffMode }
+          }
+        } else {
+          if (prior.current !== fromSessionId) {
+            throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
+          }
+          if (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId)) {
+            throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
+          }
+        }
 
         let targetUsableWindow: number | undefined
-        if (deps.usableWindow) {
+        if (targetModel && deps.usableWindowForModel) {
+          targetUsableWindow = await deps.usableWindowForModel(targetModel.provider, targetModel.model)
+        }
+        if (targetUsableWindow === undefined && deps.usableWindow) {
           const targetHeld = await deps.liveSession(sessionId).catch(() => undefined)
           try {
             if (targetHeld) targetUsableWindow = await deps.usableWindow(targetHeld.session)
@@ -304,55 +355,127 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
             targetHeld?.release()
           }
         }
-        if (targetUsableWindow === undefined && targetModel && deps.usableWindowForModel) {
-          targetUsableWindow = await deps.usableWindowForModel(targetModel.provider, targetModel.model)
-        }
 
-        const built = await buildHandoff({
-          transcript: rows,
-          storedHandoff: prior.handoff,
-          sourceSessionId: fromSessionId,
-          state: prior,
-          targetUsableWindow,
-          summarize: async () => {
-            const inflight = coordinator.getInflight(fromSessionId)
-            if (inflight && lastSeq !== undefined && inflight.coversThroughSeq >= lastSeq) {
-              const reused = await inflight.promise
-              if (reused.status === 'committed') return reused.handoffSummary
-              if (reused.status === 'already-covered') {
-                const latest = await loadBotState(root)
-                if (latest.handoff?.sessionId === fromSessionId && latest.handoff.coversThroughSeq >= lastSeq) {
-                  return latest.handoff.summary
+        let rows = transcriptRows(await deps.readEvents(fromSessionId))
+        let built: Awaited<ReturnType<typeof buildHandoff>> | undefined
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const lastSeq = rows.at(-1)?.seq
+          try {
+            built = await buildHandoff({
+              transcript: rows,
+              storedHandoff: prior.handoff,
+              sourceSessionId: fromSessionId,
+              state: prior,
+              targetUsableWindow,
+              summarize: async () => {
+                if (signal?.aborted) throw new Error('bot.attach: aborted')
+                const inflight = coordinator.getInflight(fromSessionId)
+                if (inflight && lastSeq !== undefined && inflight.coversThroughSeq >= lastSeq) {
+                  const reused = await awaitWithSignal(inflight.promise, signal)
+                  if (reused.status === 'committed') {
+                    if (!isTargetRetry && (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId))) {
+                      throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
+                    }
+                    return reused.handoffSummary
+                  }
+                  if (reused.status === 'already-covered') {
+                    const latest = await loadBotState(root)
+                    if (latest.handoff?.sessionId === fromSessionId && latest.handoff.coversThroughSeq >= lastSeq) {
+                      return latest.handoff.summary
+                    }
+                  }
+                  /* Shared handoff returned skipped (busy / cancelled / stale / failed):
+                     re-check segment ownership, running state, and latest events instead of
+                     blindly summarizing a stale pre-wait transcript snapshot. */
+                  const latest = await loadBotState(root)
+                  if (!isTargetRetry && latest.current !== fromSessionId) {
+                    throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
+                  }
+                  if (!isTargetRetry && (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId))) {
+                    throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
+                  }
+                  const freshRows = transcriptRows(await deps.readEvents(fromSessionId))
+                  const freshLastSeq = freshRows.at(-1)?.seq
+                  if (freshLastSeq !== lastSeq || freshRows.length !== rows.length) {
+                    rows = freshRows
+                    prior = latest
+                    if (attempt === 0) throw new HandoffRebuildSignal()
+                    return undefined
+                  }
+                  if (latest.handoff?.sessionId === fromSessionId && latest.handoff.coversThroughSeq >= lastSeq) {
+                    return latest.handoff.summary
+                  }
+                } else {
+                  /* Re-check fresh disk state in case an idle recap committed right after
+                     our initial loadBotState and already removed itself from `inflight`. */
+                  const latest = await loadBotState(root)
+                  if (!isTargetRetry && latest.current !== fromSessionId) {
+                    throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
+                  }
+                  if (!isTargetRetry && (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId))) {
+                    throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
+                  }
+                  if (
+                    latest.handoff?.sessionId === fromSessionId
+                    && lastSeq !== undefined
+                    && latest.handoff.coversThroughSeq >= lastSeq
+                    && latest.handoff.summary
+                  ) {
+                    return latest.handoff.summary
+                  }
                 }
-              }
-            }
-            const held = await deps.liveSession(fromSessionId)
-            if (!held) return undefined
-            try {
-              return (await summarizeSession(ctx, held.session, signal))?.handoff
-            } finally {
-              held.release()
-            }
-          },
-        })
-        /* A frozen prompt snapshot taken before the attach must not shadow the handoff. */
-        if (!(await deps.hasTurns(sessionId))) discardFrozenPrompt(sessionId)
-        const attached = await updateBotState(root, (state) => {
-          /* Another attach already moved past this source — don't append twice. */
-          if (state.current === sessionId && segmentOf(state, sessionId)) {
-            return { handoffMode: segmentOf(state, sessionId)?.handoffMode }
+                if (signal?.aborted) throw new Error('bot.attach: aborted')
+                const held = await deps.liveSession(fromSessionId)
+                if (!held) return undefined
+                try {
+                  return (await summarizeSession(ctx, held.session, signal))?.handoff
+                } finally {
+                  held.release()
+                }
+              },
+            })
+            break
+          } catch (error) {
+            if (error instanceof HandoffRebuildSignal) continue
+            throw error
           }
+        }
+        const finalBuilt = built ?? { mode: 'verbatim' as const }
+        const attached = await updateBotState(root, async (state) => {
+          const existingSeg = segmentOf(state, sessionId)
+          if (state.current === sessionId && existingSeg) {
+            if (await deps.hasTurns(sessionId)) {
+              return { handoffMode: existingSeg.handoffMode }
+            }
+            /* A frozen prompt snapshot taken before the retry must not shadow the recalculated handoff. */
+            discardFrozenPrompt(sessionId)
+            existingSeg.reason = reason
+            existingSeg.handoffMode = finalBuilt.mode
+            if (finalBuilt.text) existingSeg.handoffText = finalBuilt.text
+            else delete existingSeg.handoffText
+            delete state.wrapUpRequested
+            if (state.handoff?.sessionId === fromSessionId) delete state.handoff
+            return { handoffMode: finalBuilt.mode }
+          }
+          if (state.current !== fromSessionId) {
+            throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
+          }
+          if (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId)) {
+            throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
+          }
+          /* A frozen prompt snapshot taken before the attach must not shadow the handoff. */
+          if (!(await deps.hasTurns(sessionId))) discardFrozenPrompt(sessionId)
           state.segments.push({
             sessionId,
             startedAt: now(),
             reason,
-            handoffMode: built.mode,
-            ...(built.text ? { handoffText: built.text } : {}),
+            handoffMode: finalBuilt.mode,
+            ...(finalBuilt.text ? { handoffText: finalBuilt.text } : {}),
           })
           state.current = sessionId
           delete state.wrapUpRequested
           if (state.handoff?.sessionId === fromSessionId) delete state.handoff
-          return { handoffMode: built.mode }
+          return { handoffMode: finalBuilt.mode }
         })
         /* Only cancel the source segment's idle recap after the new segment commit succeeds. */
         deps.onSessionRolledOver?.(fromSessionId)
@@ -381,6 +504,7 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
         const sessionId = str(body, 'sessionId')
         const confirm = body.confirm === true
         const release = body.release === true
+        const renew = body.renew === true
         const claimToken = typeof body.claimToken === 'string' && body.claimToken ? body.claimToken : undefined
 
         if (release) {
@@ -391,10 +515,43 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           return { empty: false as const, released: true as const }
         }
 
+        if (renew) {
+          const existing = activeClaim(root)
+          if (!existing || !claimToken || existing.token !== claimToken || (sessionId && existing.sessionId !== sessionId)) {
+            return { empty: true as const }
+          }
+          const state = await loadBotState(root)
+          if (state.initialized) {
+            if (initClaims.get(root) === existing) initClaims.delete(root)
+            return { empty: true as const }
+          }
+          if (sessionId) {
+            try {
+              const events = await deps.readEvents(sessionId)
+              if (hasInitSentinelEvent(events)) {
+                await updateBotState(root, (current) => {
+                  current.initialized = true
+                })
+                if (initClaims.get(root) === existing) initClaims.delete(root)
+                return { empty: true as const }
+              }
+            } catch {
+              /* unreadable/new session: rely on active claim + bot.json */
+            }
+          }
+          const current = activeClaim(root)
+          if (!current || current !== existing || current.token !== claimToken) {
+            return { empty: true as const }
+          }
+          current.expiresAt = now() + INIT_CLAIM_TTL_MS
+          return { empty: false as const, renewed: true as const }
+        }
+
         if (confirm) {
           const existing = activeClaim(root)
-          const conflicting = existing !== undefined
-            && (claimToken !== undefined ? existing.token !== claimToken : existing.sessionId !== sessionId)
+          const conflicting = claimToken !== undefined
+            ? (!existing || existing.token !== claimToken || (Boolean(sessionId) && existing.sessionId !== sessionId))
+            : (existing !== undefined && existing.sessionId !== sessionId)
           if (conflicting) {
             return { empty: true as const }
           }

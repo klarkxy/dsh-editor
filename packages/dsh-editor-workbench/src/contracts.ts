@@ -51,6 +51,7 @@ export {
   type BotHandoffMode,
   type BotHandoffView,
   type BotHistoryRow,
+  type BotInitializeResult,
   type BotRecap,
   type BotRolloverReason,
   type BotSegmentView,

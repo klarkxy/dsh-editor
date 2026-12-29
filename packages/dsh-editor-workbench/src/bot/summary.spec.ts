@@ -387,4 +387,47 @@ describe('summarizeSession with BlockAssembler', () => {
     expect(capturedNoDefault!).toBeLessThan(4000)
     expect(capturedNoDefault!).toBeGreaterThanOrEqual(256)
   })
+
+  it('invokes beforeStream after resolveModelInfo and skips llm.stream when beforeStream returns false (#14)', async () => {
+    const order: string[] = []
+    const stream = vi.fn(() => {
+      order.push('stream')
+      return asyncChunks([
+        { type: 'text-delta', index: 0, text: '<recap>r</recap><handoff>h</handoff>' },
+        { type: 'finish', reason: { kind: 'stop' } },
+      ])
+    })
+    const ctx = {
+      llm: {
+        resolveModelInfo: vi.fn(async () => {
+          order.push('resolveModelInfo')
+          return { provider: 'anthropic', id: 'claude-test', name: 'Claude Test', context: { contextWindow: 128_000 } }
+        }),
+        stream,
+      },
+    } as unknown as Context
+
+    // Returning false blocks llm.stream
+    const skipped = await summarizeSession(ctx, fakeSession(), undefined, {
+      beforeStream: () => {
+        order.push('beforeStream:false')
+        return false
+      },
+    })
+    expect(skipped).toBeUndefined()
+    expect(stream).not.toHaveBeenCalled()
+    expect(order).toEqual(['resolveModelInfo', 'beforeStream:false'])
+
+    // Returning true proceeds to llm.stream
+    order.length = 0
+    const ok = await summarizeSession(ctx, fakeSession(), undefined, {
+      beforeStream: async () => {
+        order.push('beforeStream:true')
+        return true
+      },
+    })
+    expect(ok).toEqual({ recap: 'r', handoff: 'h', provider: 'anthropic', model: 'claude-test' })
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['resolveModelInfo', 'beforeStream:true', 'stream'])
+  })
 })
