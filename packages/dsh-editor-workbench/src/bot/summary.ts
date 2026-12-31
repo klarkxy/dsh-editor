@@ -14,8 +14,8 @@ import { optionalService } from './prefs.ts'
 import { estimateTokens } from './transcript.ts'
 
 export const BOT_SUMMARY_INSTRUCTION = '请暂停当前工作，整理到目前为止的对话。不要调用任何工具，只输出下面两段：\n'
-  + '<recap>\n给作者看的回顾，三到六行：做了什么、当前进度、等作者处理的事、建议的下一步。\n</recap>\n'
-  + '<handoff>\n给接手的写作搭档看的交接：作品与当前任务的背景；已经定下的决定和作者的明确要求，作者原话照录；当前进度与未完成事项；涉及的文件路径。不要复述正文全文。\n</handoff>'
+  + '<recap>\n用一到三句话记录本轮的进展、变更和待确认事项，供内部回顾。\n</recap>\n'
+  + '<handoff>\n为下一段写作搭档整理可独立使用的交接。结合此前交接与本轮对话，保留仍有效的作品背景、当前目标和已定事项。照录作者的关键要求，以最新纠正为准，区分作者确认的决定与搭档的建议。列出已完成的修改、相关文件路径、未完成事项和下一步。简明扼要，避免复述正文全文。\n</handoff>'
 
 export type BotSummaryResult = { recap: string; handoff: string; provider: string; model: string }
 export type SummarizeSessionOptions = {

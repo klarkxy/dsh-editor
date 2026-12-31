@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { botSegmentMarkerTime, botSettingsError, cacheTtlLabel, cacheTtlOptionMinutes, idleRecapDue, recapForSegment, rolloverGuardBlocked, rolloverReasonAfterTurn, rolloverReasonOnSubmit } from './bot-conversation.ts'
-import { emptyBotState } from './bot-test-helpers.ts'
+import { cacheTtlLabel, cacheTtlOptionMinutes, earlierHistorySource, rolloverGuardBlocked, rolloverReasonAfterTurn, rolloverReasonOnSubmit } from './bot-conversation.ts'
 import type { BotCheckResult } from 'dsh-editor-workbench/contracts'
 
 const check = (over: Partial<BotCheckResult> = {}): BotCheckResult => ({
@@ -34,53 +33,33 @@ describe('rolloverReasonAfterTurn', () => {
   })
 })
 
-describe('idleRecapDue', () => {
-  const base = { guard, check: check({ lastMessageSeq: 7 }), idleRecapMinutes: 15, lastPreparedSeq: undefined, lastActivityAt: 0, now: 20 * MIN }
-  it('fires when idle past the setting with a newer message seq', () => {
-    expect(idleRecapDue(base)).toBe(true)
-  })
-  it('dedupes on the prepared seq and respects the idle gap', () => {
-    expect(idleRecapDue({ ...base, lastPreparedSeq: 7 })).toBe(false)
-    expect(idleRecapDue({ ...base, lastActivityAt: 10 * MIN })).toBe(false)
-    expect(idleRecapDue({ ...base, guard: { ...guard, running: true } })).toBe(false)
-    expect(idleRecapDue({ ...base, check: check({ hasMessages: false }) })).toBe(false)
-    expect(idleRecapDue({ ...base, check: check({ lastMessageSeq: undefined }) })).toBe(false)
-  })
-})
-
-describe('guard and recaps', () => {
+describe('rollover guard', () => {
   it('blocks on any pending surface', () => {
     /* 提案板已删除：待处理提案不再阻塞 rollover，只有未决交互继续阻塞。 */
     expect(rolloverGuardBlocked({ ...guard, pendingInteractions: true })).toBe(true)
     expect(rolloverGuardBlocked(guard)).toBe(false)
   })
-  it('recap visibility is per-segment and after the last author message', () => {
-    const state = { ...emptyBotState(), recaps: [
-      { sessionId: 's1', afterSeq: 1, text: '旧回顾', createdAt: 100 },
-      { sessionId: 's1', afterSeq: 5, text: '新回顾', createdAt: 200 },
-    ] }
-    expect(recapForSegment(state, 's1', 150)?.text).toBe('新回顾')
-    expect(recapForSegment(state, 's1', 250)).toBeUndefined()
-    expect(recapForSegment(state, 's2')).toBeUndefined()
+})
+
+describe('cacheTtlOptionMinutes', () => {
+  it('keeps non-preset values selectable and lists never-expire once at the end', () => {
+    expect(cacheTtlOptionMinutes(75)).toEqual([5, 15, 30, 60, 75, 120, 240, 1440, 0])
+    expect(cacheTtlOptionMinutes(0)).toEqual(cacheTtlOptionMinutes(60))
   })
 })
 
-describe('settings validation', () => {
-  it('requires idle below a non-zero TTL and exposes the option list', () => {
-    expect(botSettingsError(15, 60)).toBeUndefined()
-    expect(botSettingsError(60, 60)).toBe('idle-too-long')
-    expect(botSettingsError(240, 0)).toBeUndefined()
-    expect(cacheTtlOptionMinutes()).toContain(0)
+describe('earlierHistorySource', () => {
+  const view = { scrollTop: 0, clientHeight: 300, hasEarlier: true, failed: false }
+  it('loads live pages before previous sessions and stops at the beginning', () => {
+    expect(earlierHistorySource({ ...view, hasMore: true })).toBe('live')
+    expect(earlierHistorySource(view)).toBe('previous')
+    expect(earlierHistorySource({ ...view, hasEarlier: false })).toBeUndefined()
   })
-})
-
-describe('botSegmentMarkerTime', () => {
-  const now = new Date(2026, 10, 4, 15, 30)
-  it('shows HH:mm on the same day, month+day+time otherwise', () => {
-    expect(botSegmentMarkerTime(new Date(2026, 10, 4, 8, 5).getTime(), 'zh', now)).toBe('08:05')
-    expect(botSegmentMarkerTime(new Date(2026, 10, 4, 8, 5).getTime(), 'en', now)).toContain('08')
-    expect(botSegmentMarkerTime(new Date(2026, 9, 20, 8, 5).getTime(), 'zh', now)).toContain('20')
-    expect(botSegmentMarkerTime(new Date(2026, 9, 20, 8, 5).getTime(), 'zh', now)).toContain('08:05')
+  it('does not loop on errors, hidden views, in-flight reads or distant pages', () => {
+    for (const override of [{ failed: true }, { clientHeight: 0 }, { loading: true }, { scrollTop: 500 }]) {
+      expect(earlierHistorySource({ ...view, ...override })).toBeUndefined()
+    }
+    expect(earlierHistorySource({ ...view, failed: true, retry: true })).toBe('previous')
   })
 })
 
@@ -92,7 +71,8 @@ describe('cacheTtlLabel', () => {
   }
   const fakeT = ((key: string, params?: { [key: string]: string | number }) =>
     (labels[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => String(params?.[name] ?? ''))) as never
-  it('uses minutes below 60, hours at 60+, never at 0', () => {
+  it('uses hours for full hours, minutes otherwise and never at 0', () => {
+    expect(cacheTtlLabel(75, fakeT)).toBe('75 分钟')
     expect(cacheTtlLabel(5, fakeT)).toBe('5 分钟')
     expect(cacheTtlLabel(30, fakeT)).toBe('30 分钟')
     expect(cacheTtlLabel(60, fakeT)).toBe('1 小时')

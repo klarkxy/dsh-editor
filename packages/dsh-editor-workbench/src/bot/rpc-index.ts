@@ -22,6 +22,7 @@ export function installBotRuntime(ctx: Context): void {
   const deps: BotRpcDeps = {
     ...baseDeps,
     handoffCoordinator,
+    pendingRecap: (sessionId) => idleRecap.flushInflight(sessionId),
     hasPendingInteractions: (sessionId) => idleRecap.hasPausedWait(sessionId) || Boolean(baseDeps.hasPendingInteractions?.(sessionId)),
     onHandoffPrepared: (sessionId, coversThroughSeq, lastEventSeq) => idleRecap.recordRpcPrepared(sessionId, coversThroughSeq, lastEventSeq),
     onSessionRolledOver: (fromSessionId) => idleRecap.cancel(fromSessionId),
@@ -43,9 +44,6 @@ export function installBotRuntime(ctx: Context): void {
         bind('session/disposed', idleRecap.onSessionDisposed)
         bind('agent/paused', idleRecap.onAgentPaused)
         bind('agent/resumed', idleRecap.onAgentResumed)
-        bind('settings/document-updated', (ns: unknown) => {
-          idleRecap.onSettingsUpdated(typeof ns === 'string' ? ns : undefined)
-        })
       }
       return () => {
         for (const dispose of disposers) dispose()

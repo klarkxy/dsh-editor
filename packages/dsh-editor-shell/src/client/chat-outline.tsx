@@ -167,11 +167,6 @@ export function ChatOutlineTrigger(props: {
   onSelectTurn(item: OutlineItemView): void
 }) {
   const [open, setOpen] = useState(false)
-  const turnCount = props.outline.status === 'ready'
-    ? props.outline.items.length
-    : props.stats.status === 'ready'
-      ? props.stats.stats.turns
-      : 0
 
   return (
     <Popover
@@ -190,9 +185,7 @@ export function ChatOutlineTrigger(props: {
           icon={<OutlineIcon size="sm" />}
           aria-label={t('chat.outlineStats')}
         >
-          {turnCount > 0
-            ? `${t('chat.outlineTrigger')} · ${formatNumber(turnCount, props.locale)}`
-            : t('chat.outlineTrigger')}
+          {t('chat.outlineTrigger')}
         </Button>
       }
       content={

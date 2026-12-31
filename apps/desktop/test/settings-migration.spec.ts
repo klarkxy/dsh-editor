@@ -106,15 +106,13 @@ describe('pi-ai cacheRetention migration', () => {
 })
 
 describe('ui-bot legacy settings migration', () => {
-  it('normalizes invalid cacheTtlMinutes and idleRecapMinutes per field while keeping valid values and 0', async () => {
+  it('normalizes invalid cache TTL and leaves the retired idle timer untouched', async () => {
     const cases: Array<{ input: Record<string, unknown>; expected: Record<string, unknown> }> = [
       { input: { cacheTtlMinutes: 3, idleRecapMinutes: 30 }, expected: { cacheTtlMinutes: 60, idleRecapMinutes: 30 } },
-      { input: { cacheTtlMinutes: 1, idleRecapMinutes: 0 }, expected: { cacheTtlMinutes: 60, idleRecapMinutes: 15 } },
-      { input: { cacheTtlMinutes: 4, idleRecapMinutes: 15.5 }, expected: { cacheTtlMinutes: 60, idleRecapMinutes: 15 } },
-      { input: { cacheTtlMinutes: 5.5, idleRecapMinutes: 241 }, expected: { cacheTtlMinutes: 60, idleRecapMinutes: 15 } },
-      { input: { cacheTtlMinutes: -1, idleRecapMinutes: -2 }, expected: { cacheTtlMinutes: 60, idleRecapMinutes: 15 } },
-      { input: { cacheTtlMinutes: 1441, idleRecapMinutes: '15' }, expected: { cacheTtlMinutes: 60, idleRecapMinutes: 15 } },
-      { input: { cacheTtlMinutes: null, idleRecapMinutes: null }, expected: { cacheTtlMinutes: 60, idleRecapMinutes: 15 } },
+      ...[1, 4, 5.5, -1, 1441, null].map(cacheTtlMinutes => ({
+        input: { cacheTtlMinutes, idleRecapMinutes: 'old' },
+        expected: { cacheTtlMinutes: 60, idleRecapMinutes: 'old' },
+      })),
       { input: { cacheTtlMinutes: 0, idleRecapMinutes: 1 }, expected: { cacheTtlMinutes: 0, idleRecapMinutes: 1 } },
       { input: { cacheTtlMinutes: 5, idleRecapMinutes: 240 }, expected: { cacheTtlMinutes: 5, idleRecapMinutes: 240 } },
       { input: { cacheTtlMinutes: 1440, idleRecapMinutes: 15 }, expected: { cacheTtlMinutes: 1440, idleRecapMinutes: 15 } },
@@ -143,7 +141,7 @@ describe('ui-bot legacy settings migration', () => {
       await writeFile(join(dir, 'settings.yaml'), 'ui-bot:\n  idleRecapMinutes: 15.5\n  cacheTtlMinutes: 3\nother:\n  keep: true\n')
       await migrateUiBotSettings(dir, dir)
       const parsed = parse(await readFile(join(dir, 'settings.yaml'), 'utf8')) as Record<string, unknown>
-      expect(parsed['ui-bot']).toEqual({ idleRecapMinutes: 15, cacheTtlMinutes: 60 })
+      expect(parsed['ui-bot']).toEqual({ idleRecapMinutes: 15.5, cacheTtlMinutes: 60 })
       expect(parsed.other).toEqual({ keep: true })
     } finally {
       await rm(dir, { recursive: true, force: true })

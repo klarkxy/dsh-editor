@@ -1,23 +1,13 @@
-import {
-  isValidElement,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactElement,
-  type ReactNode,
-  type SetStateAction,
-} from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { isValidElement, type ReactElement, type ReactNode } from 'react'
+import { describe, expect, it, vi } from 'vitest'
 import { AssistantBotBlock } from './settings-general.tsx'
 import { Select } from './select.tsx'
-import { Input, Text } from '../ui/index.ts'
 import type { ShellContext } from './shared.ts'
 
 vi.mock('react', async (importOriginal) => ({
   ...await importOriginal<typeof import('react')>(),
-  useState: vi.fn(),
-  useMemo: vi.fn(),
-  useSyncExternalStore: vi.fn(),
+  useMemo: (factory: () => unknown) => factory(),
+  useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
 }))
 
 type Element = ReactElement<Record<string, unknown> & { children?: ReactNode }>
@@ -29,82 +19,39 @@ function elements(node: ReactNode): Element[] {
   return [element, ...elements(element.props.children)]
 }
 
-let slots: unknown[] = []
-let cursor = 0
-
-function wireHooks(): void {
-  vi.mocked(useMemo).mockImplementation((factory) => factory())
-  vi.mocked(useSyncExternalStore).mockImplementation(((_sub: unknown, getSnap: () => unknown) => getSnap()) as unknown as typeof useSyncExternalStore)
-  vi.mocked(useState).mockImplementation(((initial: unknown) => {
-    const slot = cursor++
-    if (!(slot in slots)) slots[slot] = typeof initial === 'function' ? (initial as () => unknown)() : initial
-    return [slots[slot], (next: SetStateAction<unknown>) => {
-      slots[slot] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(slots[slot]) : next
-    }]
-  }) as typeof useState)
-}
-
-function fakeScope(initial: { idleRecapMinutes?: unknown; cacheTtlMinutes?: unknown }) {
-  let value = { ...initial }
-  const set = vi.fn(async (field: string, next: unknown) => {
-    value = { ...value, [field]: next }
-  })
-  return {
-    getSnapshot: () => ({ status: 'ready' as const, value, writable: true }),
-    subscribe: () => () => {},
-    set,
+function renderBlock(writable: boolean, cacheTtlMinutes = 60) {
+  const set = vi.fn(async () => {})
+  const scope = {
+    getSnapshot: () => ({ status: 'ready', value: { cacheTtlMinutes }, writable }),
+    subscribe: () => () => {}, set,
   }
+  const ctx = { configForms: { get: () => scope } } as unknown as ShellContext
+  const selects = elements(AssistantBotBlock({ ctx })).filter((el) => el.type === Select)
+  expect(selects).toHaveLength(1)
+  const { onChange, disabled, options, value } = selects[0]!.props
+  return { set, disabled, options, value, change: onChange as (value: string) => void }
 }
 
-beforeEach(() => {
-  slots = []
-  cursor = 0
-  wireHooks()
-})
+describe('AssistantBotBlock', () => {
+  it.each([[0, '永不失效'], [5, '5 分钟'], [75, '75 分钟'], [120, '2 小时']] as const)('shows a saved TTL of %i minutes', (minutes, label) => {
+    const { value, options } = renderBlock(true, minutes)
+    expect(value).toBe(String(minutes))
+    expect(options).toContainEqual({ value, label })
+  })
 
-describe('AssistantBotBlock cacheTtlMinutes validation', () => {
-  it('refuses persisting invalid cacheTtlMinutes <= idleRecapMinutes and shows inline alert', () => {
-    const scope = fakeScope({ idleRecapMinutes: 15, cacheTtlMinutes: 60 })
-    const ctx = { configForms: { get: () => scope } } as unknown as ShellContext
+  it('writes only the cache lifetime, including short and unlimited durations', () => {
+    const { set, change } = renderBlock(true)
+    change('5')
+    change('15')
+    change('0')
+    change('bad')
+    expect(set.mock.calls).toEqual([['cacheTtlMinutes', 5], ['cacheTtlMinutes', 15], ['cacheTtlMinutes', 0]])
+  })
 
-    const renderBlock = () => {
-      cursor = 0
-      return AssistantBotBlock({ ctx })
-    }
-
-    let tree = renderBlock()
-    let selects = elements(tree).filter((el) => el.type === Select)
-    expect(selects).toHaveLength(1)
-    expect(elements(tree).some((el) => el.type === Text && el.props.role === 'alert')).toBe(false)
-
-    /* Invalid combo: idle=15, ttl=5 -> refuse scope.set and show inline alert. */
-    ;(selects[0]!.props.onChange as (value: string) => void)('5')
-    expect(scope.set).not.toHaveBeenCalled()
-
-    tree = renderBlock()
-    expect(elements(tree).some((el) => el.type === Text && el.props.role === 'alert')).toBe(true)
-
-    /* Boundary invalid combo: idle=15, ttl=15 -> also refuse scope.set. */
-    selects = elements(tree).filter((el) => el.type === Select)
-    ;(selects[0]!.props.onChange as (value: string) => void)('15')
-    expect(scope.set).not.toHaveBeenCalled()
-
-    /* Valid TTL (0 = never) persists and clears the alert. */
-    ;(selects[0]!.props.onChange as (value: string) => void)('0')
-    expect(scope.set).toHaveBeenCalledWith('cacheTtlMinutes', 0)
-
-    tree = renderBlock()
-    expect(elements(tree).some((el) => el.type === Text && el.props.role === 'alert')).toBe(false)
-
-    /* Editing idle input also clears any prior TTL rejection alert. */
-    selects = elements(tree).filter((el) => el.type === Select)
-    ;(selects[0]!.props.onChange as (value: string) => void)('5')
-    tree = renderBlock()
-    expect(elements(tree).some((el) => el.type === Text && el.props.role === 'alert')).toBe(true)
-
-    const input = elements(tree).find((el) => el.type === Input)!
-    ;(input.props.onChange as (raw: string) => void)('3')
-    tree = renderBlock()
-    expect(elements(tree).some((el) => el.type === Text && el.props.role === 'alert')).toBe(false)
+  it('respects a read-only scope', () => {
+    const { set, change, disabled } = renderBlock(false)
+    expect(disabled).toBe(true)
+    change('5')
+    expect(set).not.toHaveBeenCalled()
   })
 })
