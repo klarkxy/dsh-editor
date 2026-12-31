@@ -2,10 +2,10 @@ import { EditorState } from '@codemirror/state'
 import { describe, expect, it } from 'vitest'
 import { buildLivePreview, paperMarkdown, paperThemeSpec, toggleTaskMarker } from './codemirror.ts'
 
-function preview(doc: string, cursor = 0, hasFocus = true) {
+function preview(doc: string, cursor = 0, hasFocus = true, head = cursor) {
   const state = EditorState.create({
     doc,
-    selection: { anchor: cursor },
+    selection: { anchor: cursor, head },
     extensions: [paperMarkdown],
   })
   const hidden: string[] = []
@@ -175,6 +175,47 @@ describe('paper live preview', () => {
 
     const onBlank = preview(doc, blankLineStart)
     expect(onBlank.styled.some((item) => item.class === 'cm-lp-blank')).toBe(false)
+    /* 失焦时光标行也收起。 */
+    const blurred = preview(doc, blankLineStart, false)
+    expect(blurred.styled.filter((item) => item.class === 'cm-lp-blank').map((item) => item.from)).toEqual([blankLineStart])
+  })
+
+  it('keeps blank lines collapsed while a selection spans them', () => {
+    const doc = '甲\n\n乙\n\n丙\n'
+    const firstBlank = doc.indexOf('\n') + 1
+    const secondBlank = doc.indexOf('\n', doc.indexOf('乙')) + 1
+    const third = doc.indexOf('丙')
+    const collapsed = (result: ReturnType<typeof preview>) =>
+      result.styled.filter((item) => item.class === 'cm-lp-blank').map((item) => item.from)
+
+    /* 选区从第一段跨到第三段：两个空行照收，不随选区展开。 */
+    expect(collapsed(preview(doc, 0, true, third))).toEqual([firstBlank, secondBlank])
+    /* 端点落在空行上时那一行恢复原行高（光标要看得见），其余照收。 */
+    expect(collapsed(preview(doc, firstBlank, true, third))).toEqual([secondBlank])
+    expect(collapsed(preview(doc, 0, true, firstBlank))).toEqual([secondBlank])
+    /* 端点紧贴空行之后（下一段开头）不算落在空行上，照收。 */
+    expect(collapsed(preview(doc, 0, true, secondBlank + 1))).toEqual([firstBlank, secondBlank])
+  })
+
+  it('treats whitespace-only lines as blank and restores them at any caret position', () => {
+    const doc = '甲\n \n乙\n'
+    const blankFrom = doc.indexOf('\n') + 1
+    const blankTo = blankFrom + 1
+    const collapsed = (result: ReturnType<typeof preview>) =>
+      result.styled.filter((item) => item.class === 'cm-lp-blank').map((item) => item.from)
+
+    /* 光标在空格行的行首或行尾都不收；选区跨过它时照收。 */
+    expect(collapsed(preview(doc, blankFrom))).toEqual([])
+    expect(collapsed(preview(doc, blankTo))).toEqual([])
+    expect(collapsed(preview(doc, 0, true, doc.indexOf('乙')))).toEqual([blankFrom])
+  })
+
+  it('marks every blank line so the native selection paints none of them', () => {
+    const doc = '甲\n\n乙\n\n\n丙\n\n'
+    const off = preview(doc, doc.length)
+    /* 位置 10 是文末换行之后的最后一行，同样是空行。 */
+    expect(off.styled.filter((item) => item.class === 'cm-lp-empty').map((item) => item.from)).toEqual([2, 5, 6, 9, 10])
+    expect(off.styled.filter((item) => item.class.split(' ').includes('cm-lp-blank'))).toHaveLength(1)
   })
 
   it('toggleTaskMarker flips the marker char and refuses non-markers or readOnly', () => {
@@ -209,5 +250,11 @@ describe('paper theme alignment', () => {
       textAlign: 'start',
     })
     expect(paperThemeSpec['.cm-line']).toMatchObject({ textAlign: 'start' })
+  })
+
+  it('keeps blank lines out of the native selection paint', () => {
+    expect(paperThemeSpec['.cm-lp-empty']).toEqual({
+      '&::selection, & br::selection': { backgroundColor: 'transparent' },
+    })
   })
 })
