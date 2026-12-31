@@ -25,12 +25,14 @@ const BENIGN_NAME_WORDS = new Set([
 ])
 /** Whole words that are secrets on their own, such as an API key or an OAuth code. */
 const SECRET_SHORT_NAMES = new Set(['key', 'sig', 'code', 'sid', 'pin', 'hash', 'salt', 'seed', 'nonce', 'pass', 'pw'])
-/** A JSON Web Token, whatever the parameter is called. */
-const JWT_VALUE = /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/
-/** Characters a path is made of; prose that happens to hold a question mark is not one. */
-const PATH_TEXT = /^[\w\-.~%!$&'()*+,;=:@/]*$/
-/** How deep a value that is itself a URL or a path with a query string is searched for a secret. */
-const MAX_NESTED_QUERY_DEPTH = 4
+/** A JSON Web Token anywhere in a value, whatever the parameter is called. */
+const JWT_IN_TEXT = /(?:^|[^A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]*(?![A-Za-z0-9_-])/
+/** A parameter name followed by `=`, at the start of a value or after a query, fragment or matrix delimiter. */
+const PARAMETER_IN_TEXT = /(?:^|[?&#;])([A-Za-z0-9_.-]+)=/g
+/** User information in an address, such as `https://user:pass@host`. */
+const URL_USER_INFO = /\/\/[^/?#\s]*:[^/?#\s]*@/
+/** How many times a percent-encoded value is decoded and searched again. */
+const MAX_DECODE_PASSES = 3
 
 /** Split a parameter name into its lowercased words; separators, camelCase and acronym boundaries all break. */
 function nameSegments(key: string): string[] {
@@ -52,41 +54,37 @@ function nameCarriesSecret(key: string): boolean {
   return false
 }
 
-/** The query string of one text, when it is a URL or a path that carries one. */
-function queryOf(text: string): URLSearchParams | undefined {
-  try {
-    return new URL(text).searchParams
-  } catch {
-    const mark = text.indexOf('?')
-    return mark >= 0 && PATH_TEXT.test(text.slice(0, mark)) ? new URLSearchParams(text.slice(mark + 1)) : undefined
+/**
+ * Whether one parameter value carries a secret: a JWT, an address with user information, or a
+ * parameter whose name marks a secret behind a query, fragment or matrix delimiter. A value that is
+ * itself a URL or a path with a query string is covered without parsing its structure, and a value
+ * encoded more than once is decoded and searched again. Prose that holds `?code=403` reads as such a
+ * parameter and stays on the local fetcher.
+ */
+function valueCarriesSecret(value: string): boolean {
+  let text = value
+  for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
+    if (JWT_IN_TEXT.test(text) || URL_USER_INFO.test(text)) return true
+    for (const match of text.matchAll(PARAMETER_IN_TEXT)) {
+      if (nameCarriesSecret(match[1]!)) return true
+    }
+    if (!text.includes('%')) return false
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(text)
+    } catch {
+      return false
+    }
+    if (decoded === text) return false
+    text = decoded
   }
-}
-
-/** Whether a query string holds at least one parameter. */
-function hasParams(query: URLSearchParams): boolean {
-  return [...query.keys()].length > 0
-}
-
-/** The query string one value carries itself, including when it is encoded twice. */
-function nestedQuery(value: string): URLSearchParams | undefined {
-  const query = queryOf(value)
-  if (query !== undefined && hasParams(query)) return query
-  if (!value.includes('%')) return undefined
-  try {
-    const decoded = queryOf(decodeURIComponent(value))
-    return decoded !== undefined && hasParams(decoded) ? decoded : undefined
-  } catch {
-    // Not percent-encoded text, so the value carries no query string of its own.
-    return undefined
-  }
+  return false
 }
 
 /** Whether one query string carries something that must not reach a third party. */
-function carriesSecret(params: URLSearchParams, depth = 0): boolean {
+function carriesSecret(params: URLSearchParams): boolean {
   for (const [key, value] of params) {
-    if (nameCarriesSecret(key) || JWT_VALUE.test(value)) return true
-    const nested = depth < MAX_NESTED_QUERY_DEPTH ? nestedQuery(value) : undefined
-    if (nested !== undefined && carriesSecret(nested, depth + 1)) return true
+    if (nameCarriesSecret(key) || valueCarriesSecret(value)) return true
   }
   return false
 }
@@ -175,9 +173,14 @@ function isLocalIpv6(bytes: number[]): boolean {
   const zeroPrefix = leading.every((byte) => byte === 0)
   const mapped = zeroPrefix && bytes[10] === 0xff && bytes[11] === 0xff
   const compatible = zeroPrefix && bytes[10] === 0 && bytes[11] === 0
-  const nat64 = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes.slice(4, 12).every((byte) => byte === 0)
-  const localNat64 = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes[4] === 0x00 && bytes[5] === 0x01 && bytes.slice(6, 12).every((byte) => byte === 0)
-  if (mapped || compatible || nat64 || localNat64) return isLocalIpv4(bytes.slice(12, 16))
+  if (mapped || compatible) return isLocalIpv4(bytes.slice(12, 16))
+  // The NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48 embed the IPv4 address in the last four bytes;
+  // any other shape under 64:ff9b::/32 leaves the reserved bytes non-zero and counts as local.
+  if (bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b) {
+    const wellKnown = bytes.slice(4, 12).every((byte) => byte === 0)
+    const localUse = bytes[4] === 0x00 && bytes[5] === 0x01 && bytes.slice(6, 12).every((byte) => byte === 0)
+    return wellKnown || localUse ? isLocalIpv4(bytes.slice(12, 16)) : true
+  }
   return false
 }
 

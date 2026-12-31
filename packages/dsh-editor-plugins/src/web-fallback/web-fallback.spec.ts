@@ -330,6 +330,13 @@ describe('Jina reader', () => {
       'https://example.com/page?next=%2Fhome%3Ftoken%3Dabc',
       'https://example.com/page?next=%2Fitems%3Fids%3D1%2C2%26access_token%3Dabc',
       'https://example.com/login?redirect_uri=https%253A%252F%252Fapp.example.com%252Fcallback%253Faccess_token%253Dabc',
+      'https://example.com/login?redirect_uri=https%25253A%25252F%25252Fapp.example.com%25252Fcallback%25253Faccess_token%25253Dabc',
+      'https://example.com/login?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback%23access_token%3Dabc',
+      'https://example.com/login?redirect_uri=https%3A%2F%2Fuser%3Apass%40app.example.com%2F',
+      'https://example.com/go?next=%2F%E6%96%87%E6%A1%A3%3Faccess_token%3Dabc',
+      'https://example.com/go?next=%2Fmy%20page%3Faccess_token%3Dabc',
+      // Prose that holds a question mark and a short name reads as a nested parameter and stays local.
+      'https://example.com/search?q=why+is+this+error%3Fcode%3D403',
       'not a url',
     ]
     for (const url of refused) expect(await canForwardToReader(url, resolve), url).toBe(false)
@@ -350,7 +357,6 @@ describe('Jina reader', () => {
       'https://example.com/address?zipcode=12345&postcode=SW1A',
       'https://example.com/page?u=IQoJb3JpY2VzLWVhc3QtMS8yL3VzLWVhc3QtMi8yLzEyMzQ1Njc4OTA',
       'https://example.com/search?q=what+is+the+%3Fkey+parameter',
-      'https://example.com/search?q=why+is+this+error%3Fcode%3D403',
     ]
     for (const url of allowed) expect(await canForwardToReader(url, resolve), url).toBe(true)
     expect(resolve).toHaveBeenCalledTimes(allowed.length)
@@ -400,7 +406,7 @@ describe('Jina reader', () => {
       '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.10', '169.254.1.1', '100.64.0.1',
       '0.0.0.0', '224.0.0.1', '198.51.100.1', '::1', '::', 'fd00::1', 'fe80::1', 'ff02::1',
       '::ffff:127.0.0.1', '64:ff9b::7f00:1', 'fec0::1', '::10.0.0.1', '2002:0a00:0001::',
-      '2001:0:1234::1', '64:ff9b:1::7f00:1', 'not-an-address',
+      '2001:0:1234::1', '64:ff9b:1::7f00:1', '64:ff9b::1:7f00:1', 'not-an-address',
     ]) {
       expect(isLocalAddress(address), address).toBe(true)
     }
