@@ -582,9 +582,15 @@ export type EditorUiWorkspace = {
   archiveSession(sessionId: SessionId): Promise<void>
 }
 
+/** DSH 0.4 publishes a fresh snapshot around a stable, live node store. */
+export type KeyedChatSnapshot = {
+  order: readonly string[]
+  nodes: { get(key: string): unknown }
+}
+
 export type EditorUiConversation = {
   binding(source: SessionId): {
-    target(name: 'chat'): ObservableSource<{ legacy?: ChatTranscript } | undefined>
+    target(name: 'chat'): ObservableSource<{ legacy?: ChatTranscript } | ChatTranscript | KeyedChatSnapshot | undefined>
   }
 }
 
