@@ -59,7 +59,9 @@ async function copyAuthorizationUrl(url: string | undefined): Promise<boolean> {
       await bridge(url)
       return true
     }
-    await globalThis.navigator?.clipboard?.writeText(url)
+    const clipboard = globalThis.navigator?.clipboard
+    if (!clipboard || typeof clipboard.writeText !== 'function') return false
+    await clipboard.writeText(url)
     return true
   } catch {
     return false
@@ -155,7 +157,10 @@ function ConnectorAccountArea(props: ConnectorsContentProps & { readonly row: Co
   const hint = localizedText(account.copy.hint, locale)
   const failure = display.failure
   const notes = display.notes ?? []
-  const buttons = (display.buttons ?? []).filter((button) => button.command.kind !== 'cancel')
+  // Reopening the authorization page does nothing without a pending operation, so that button hides.
+  const usable = (button: ConnectorAccountButton): boolean => button.command.kind !== 'cancel'
+    && !(button.command.kind === 'open' && !authorizationUrl)
+  const buttons = (display.buttons ?? []).filter(usable)
   const operation = account.operation
   const browserPending = Boolean(authorizationUrl)
 
@@ -234,7 +239,7 @@ function ConnectorAccountArea(props: ConnectorsContentProps & { readonly row: Co
             {text ? (
               <Text as="p" size="2" color="gray" className="dsh-connectors-account__note">{text}</Text>
             ) : null}
-            {noteButton ? (
+            {noteButton && usable(noteButton) ? (
               <Button
                 type="button"
                 variant={actionVariant(noteButton)}
@@ -461,12 +466,16 @@ export function SettingsConnectorsSection(props: {
     if (!managerStore) return
     setToggles((current) => ({ ...current, [packageName]: { busy: true } }))
     void managerStore.setBundleEnabled(packageName, enabled).then((receipt) => {
-      const failed = receipt.application === undefined
-        || receipt.application === 'failed'
-        || receipt.application === 'cancelled'
+      // The service answers with a receipt even when the write did not take effect; the author must see why.
+      const application = receipt.application
+      const failed = application === undefined || application === 'failed' || application === 'cancelled'
+      const message = application === 'overridden' ? t('plugins.catalogOverridden')
+        : application === 'restart-required' ? t('plugins.catalogRestart')
+        : failed ? (receipt.message ?? t('connectors.toggleFailed'))
+        : undefined
       setToggles((current) => ({
         ...current,
-        [packageName]: failed ? { error: receipt.message ?? t('connectors.toggleFailed') } : {},
+        [packageName]: message ? { error: message } : {},
       }))
     }, (error: unknown) => {
       setToggles((current) => ({

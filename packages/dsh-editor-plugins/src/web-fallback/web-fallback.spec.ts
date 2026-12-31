@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { WebFetchProvider, WebFetchResult, WebSearchProvider, WebSearchRequest, WebSearchResult } from '@deepseek-ai/dsh-web'
 import { apply, inject, name } from '../web-fallback.ts'
 import { DDG_FALLBACK_NOTE, ddgSearchUrl, parseDuckDuckGoLite, searchDuckDuckGo } from './ddg.ts'
-import { isForwardableToReader, jinaReaderUrl, readWithJina } from './jina.ts'
+import { canForwardToReader, isLocalAddress, jinaReaderUrl, readWithJina, type HostResolver } from './jina.ts'
 import { readOfficialRegistries, type OfficialRegistries } from './official.ts'
 import {
   createFetchProvider,
@@ -84,13 +84,14 @@ function registries(search: WebSearchProvider[] = [], fetch: WebFetchProvider[] 
   }
 }
 
-function makeDeps(options: { fetch?: typeof fetch; official?: OfficialRegistries } = {}): { deps: WebFallbackDeps; warn: ReturnType<typeof vi.fn> } {
+function makeDeps(options: { fetch?: typeof fetch; official?: OfficialRegistries; resolve?: HostResolver } = {}): { deps: WebFallbackDeps; warn: ReturnType<typeof vi.fn> } {
   const warn = vi.fn()
   const blocked = (async () => { throw new Error('unexpected network call') }) as unknown as typeof fetch
   const deps: WebFallbackDeps = {
     fetch: options.fetch ?? blocked,
     official: () => options.official,
     warn,
+    resolve: options.resolve ?? (async () => ['93.184.216.34']),
   }
   return { deps, warn }
 }
@@ -144,6 +145,18 @@ describe('DuckDuckGo Lite parser', () => {
     expect(parseDuckDuckGoLite('<html><body><p>No results.</p></body></html>')).toEqual([])
   })
 
+  it('keeps a snippet with the result that follows a result without one', () => {
+    const page = `<table>
+<tr><td><a class='result-link' href="https://first.example/a">First</a></td></tr>
+<tr><td><a class='result-link' href="https://second.example/b">Second</a></td></tr>
+<tr><td class='result-snippet'>Second snippet.</td></tr>
+</table>`
+    expect(parseDuckDuckGoLite(page)).toEqual([
+      { url: 'https://first.example/a', title: 'First' },
+      { url: 'https://second.example/b', title: 'Second', snippet: 'Second snippet.' },
+    ])
+  })
+
   it('builds an encoded lite search URL', () => {
     expect(ddgSearchUrl('deepseek harness')).toBe('https://lite.duckduckgo.com/lite/?q=deepseek%20harness')
     expect(ddgSearchUrl('a&b=c')).toBe('https://lite.duckduckgo.com/lite/?q=a%26b%3Dc')
@@ -180,13 +193,29 @@ describe('DuckDuckGo search', () => {
     })
   })
 
-  it('slices sources to maxResults and returns an empty list for a resultless page', async () => {
+  it('slices sources to maxResults, empties a resultless lite page, and rejects a page that is not one', async () => {
     const transport = fakeFetch(() => htmlResponse(DDG_PAGE))
     const limited = await searchDuckDuckGo({ fetch: transport.impl }, { query: 'x', maxResults: 1 })
     expect(limited.sources).toHaveLength(1)
     expect(limited.truncated).toBe(false)
-    const empty = await searchDuckDuckGo({ fetch: fakeFetch(() => htmlResponse('<html></html>')).impl }, { query: 'x' })
+    const liteForm = '<form action="/lite/" method="post"><input class="query" name="q" value="x"></form>'
+    const empty = await searchDuckDuckGo({ fetch: fakeFetch(() => htmlResponse(liteForm)).impl }, { query: 'x' })
     expect(empty).toEqual({ content: DDG_FALLBACK_NOTE, sources: [], truncated: false })
+    const unparseable = await searchDuckDuckGo({ fetch: fakeFetch(() => htmlResponse('<html></html>')).impl }, { query: 'x' })
+      .then(() => undefined, (error: unknown) => error)
+    expect(unparseable).toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
+  })
+
+  it('maps a body stream failure to WEB_PROVIDER_ERROR', async () => {
+    const broken = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('<html>'))
+        controller.error(new TypeError('terminated'))
+      },
+    }), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+    const failed = await searchDuckDuckGo({ fetch: fakeFetch(() => broken).impl }, { query: 'x' })
+      .then(() => undefined, (error: unknown) => error)
+    expect(failed).toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
   })
 
   it('maps HTTP 202 and anomaly challenge pages to WEB_PROVIDER_CHALLENGE', async () => {
@@ -246,7 +275,8 @@ describe('Jina reader', () => {
     expect(jinaReaderUrl('https://example.com/a')).toBe('https://r.jina.ai/https://example.com/a')
   })
 
-  it('refuses URLs that must stay local', () => {
+  it('refuses URLs that must stay local before resolving anything', async () => {
+    const resolve = vi.fn(async () => ['93.184.216.34'])
     const refused = [
       'ftp://example.com/file',
       'file:///C:/secret.txt',
@@ -264,11 +294,50 @@ describe('Jina reader', () => {
       'http://nas.lan/',
       'http://intranet.intranet/',
       'http://localhost./',
+      'http://jenkins/job/build',
+      'https://example.com/page?token=abc',
+      'https://example.com/page?api_key=1',
+      'https://example.com/page?X-Amz-Signature=abc',
       'not a url',
     ]
-    for (const url of refused) expect(isForwardableToReader(url), url).toBe(false)
+    for (const url of refused) expect(await canForwardToReader(url, resolve), url).toBe(false)
+    expect(resolve).not.toHaveBeenCalled()
     const allowed = ['https://example.com/page', 'http://example.com:8080/a?b=c', 'https://sub.example.co.uk/docs']
-    for (const url of allowed) expect(isForwardableToReader(url), url).toBe(true)
+    for (const url of allowed) expect(await canForwardToReader(url, resolve), url).toBe(true)
+    expect(resolve).toHaveBeenCalledTimes(3)
+  })
+
+  it('refuses hostnames that resolve to local or private addresses, or do not resolve', async () => {
+    const cases: Array<[string, HostResolver]> = [
+      ['https://wiki.corp.example.com/notes', async () => ['10.1.2.3']],
+      ['http://localhost.localdomain:8080/admin', async () => ['127.0.0.1']],
+      ['http://127.0.0.1.nip.io/', async () => ['127.0.0.1']],
+      ['https://dual.example.com/', async () => ['93.184.216.34', '192.168.1.10']],
+      ['https://v6.example.com/', async () => ['::1']],
+      ['https://v6.example.com/', async () => ['fd00::1']],
+      ['https://v6.example.com/', async () => ['::ffff:10.0.0.1']],
+      ['https://empty.example.com/', async () => []],
+      ['https://missing.example.com/', async () => { throw new Error('ENOTFOUND') }],
+    ]
+    for (const [url, resolve] of cases) expect(await canForwardToReader(url, resolve), url).toBe(false)
+    const publicResolver: HostResolver = async () => ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']
+    expect(await canForwardToReader('https://public.example.com/', publicResolver)).toBe(true)
+  })
+
+  it('classifies local and public addresses', () => {
+    for (const address of [
+      '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.10', '169.254.1.1', '100.64.0.1',
+      '0.0.0.0', '224.0.0.1', '198.51.100.1', '::1', '::', 'fd00::1', 'fe80::1', 'ff02::1',
+      '::ffff:127.0.0.1', '64:ff9b::7f00:1', 'not-an-address',
+    ]) {
+      expect(isLocalAddress(address), address).toBe(true)
+    }
+    for (const address of [
+      '93.184.216.34', '8.8.8.8', '172.32.0.1', '192.169.1.1',
+      '2606:2800:220:1:248:1893:25c8:1946', '::ffff:93.184.216.34',
+    ]) {
+      expect(isLocalAddress(address), address).toBe(false)
+    }
   })
 
   it('rejects non-200 codes, bad JSON, empty content, and HTTP 500 with WEB_PROVIDER_ERROR', async () => {

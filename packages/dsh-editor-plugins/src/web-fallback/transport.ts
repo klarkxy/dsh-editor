@@ -47,10 +47,11 @@ export async function requestAndRead<T>(
       return await handle(response, () => readTextCapped(response, limits.maxBytes, limits.label))
     } catch (error) {
       if (callerSignal?.aborted) throw aborted(error)
-      if (deadline.signal.aborted && !(error instanceof WebError)) {
+      if (error instanceof WebError) throw error
+      if (deadline.signal.aborted) {
         throw new WebError(`${limits.label}超时。`, 'WEB_PROVIDER_ERROR', { cause: error })
       }
-      throw error
+      throw new WebError(`${limits.label}请求失败：${errorText(error)}`, 'WEB_PROVIDER_ERROR', { cause: error })
     }
   } finally {
     clearTimeout(timer)

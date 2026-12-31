@@ -1,3 +1,5 @@
+import { lookup as dnsLookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { WebError, type WebFetchRequest, type WebFetchResult } from '@deepseek-ai/dsh-web'
 import { cancelBody, requestAndRead, type FetchLike } from './transport.ts'
 
@@ -6,14 +8,102 @@ const JINA_TIMEOUT_MS = 20_000
 const JINA_MAX_BODY_BYTES = 5 * 1024 * 1024
 const JINA_MAX_CONTENT_CHARS = 100_000
 
-const IPV4_LITERAL = /^(?:\d{1,3}\.){3}\d{1,3}$/
 const BLOCKED_HOST_SUFFIXES = ['.local', '.internal', '.localhost', '.home.arpa', '.lan', '.intranet']
+/** Query parameters that carry a secret; such URLs never leave the machine. */
+const SECRET_QUERY_KEY = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization|[_-]?token)?|secret|password|passwd|token|key|credential|client[_-]?secret|sig(?:nature)?|x-amz-signature|x-goog-signature)$/i
+
+/** Resolves one hostname to every address it currently points at. */
+export type HostResolver = (host: string) => Promise<readonly string[]>
+
+const systemResolver: HostResolver = async (host) => {
+  const rows = await dnsLookup(host, { all: true, verbatim: true })
+  return rows.map((row) => row.address)
+}
+
+function ipv4Octets(address: string): number[] | undefined {
+  const parts = address.split('.')
+  if (parts.length !== 4) return undefined
+  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : Number.NaN))
+  return octets.some((octet) => Number.isNaN(octet) || octet > 255) ? undefined : octets
+}
+
+/** Loopback, private, link-local, shared-address, documentation, multicast and reserved IPv4. */
+function isLocalIpv4(octets: number[]): boolean {
+  const [a, b] = octets as [number, number, number, number]
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && (b === 0 || b === 168)) return true
+  if (a === 198 && (b === 18 || b === 19 || b === 51)) return true
+  if (a === 203 && b === 0) return true
+  return false
+}
+
+function ipv6Bytes(address: string): number[] | undefined {
+  let text = address.split('%')[0]!.toLowerCase()
+  const lastColon = text.lastIndexOf(':')
+  const tail = text.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const embedded = ipv4Octets(tail)
+    if (!embedded) return undefined
+    const high = ((embedded[0]! << 8) | embedded[1]!).toString(16)
+    const low = ((embedded[2]! << 8) | embedded[3]!).toString(16)
+    text = `${text.slice(0, lastColon + 1)}${high}:${low}`
+  }
+  const compressed = text.indexOf('::')
+  if (compressed !== text.lastIndexOf('::')) return undefined
+  const head = compressed < 0 ? text : text.slice(0, compressed)
+  const rest = compressed < 0 ? '' : text.slice(compressed + 2)
+  const headGroups = head === '' ? [] : head.split(':')
+  const tailGroups = rest === '' ? [] : rest.split(':')
+  const filled = 8 - headGroups.length - tailGroups.length
+  if (compressed < 0 ? filled !== 0 : filled < 1) return undefined
+  const groups = [...headGroups, ...new Array<string>(filled).fill('0'), ...tailGroups]
+  const bytes: number[] = []
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return undefined
+    const value = Number.parseInt(group, 16)
+    bytes.push(value >> 8, value & 0xff)
+  }
+  return bytes
+}
+
+/** Unspecified, loopback, unique-local, link-local and multicast IPv6, including IPv4-mapped and NAT64 forms. */
+function isLocalIpv6(bytes: number[]): boolean {
+  const leading = bytes.slice(0, 10)
+  if (bytes.every((byte) => byte === 0)) return true
+  if (leading.every((byte) => byte === 0) && bytes[10] === 0 && bytes[11] === 0 && bytes[12] === 0 && bytes[13] === 0 && bytes[14] === 0 && bytes[15] === 1) return true
+  if ((bytes[0]! & 0xfe) === 0xfc) return true
+  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0x80) return true
+  if (bytes[0] === 0xff) return true
+  const mapped = leading.every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff
+  const nat64 = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes.slice(4, 12).every((byte) => byte === 0)
+  if (mapped || nat64) return isLocalIpv4(bytes.slice(12, 16))
+  return false
+}
+
+/** Whether an address belongs to this machine or a private network; unparseable addresses count as local. */
+export function isLocalAddress(address: string): boolean {
+  const family = isIP(address)
+  if (family === 4) {
+    const octets = ipv4Octets(address)
+    return octets ? isLocalIpv4(octets) : true
+  }
+  if (family === 6) {
+    const bytes = ipv6Bytes(address)
+    return bytes ? isLocalIpv6(bytes) : true
+  }
+  return true
+}
 
 /**
  * Whether a URL may leave the machine for the third-party reader. Non-http(s) URLs, URLs carrying
- * credentials, IP literals, loopback, the reader itself, and intranet-style hosts stay local.
+ * credentials or a secret query parameter, IP literals, single-label and intranet-style hosts, and
+ * hostnames that resolve to a local or private address stay local. A hostname that cannot be
+ * resolved stays local too.
  */
-export function isForwardableToReader(rawUrl: string): boolean {
+export async function canForwardToReader(rawUrl: string, resolve: HostResolver = systemResolver): Promise<boolean> {
   let url: URL
   try {
     url = new URL(rawUrl)
@@ -22,12 +112,23 @@ export function isForwardableToReader(rawUrl: string): boolean {
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
   if (url.username !== '' || url.password !== '') return false
+  for (const key of url.searchParams.keys()) {
+    if (SECRET_QUERY_KEY.test(key)) return false
+  }
   const host = url.hostname.toLowerCase().replace(/\.+$/, '')
   if (host === '') return false
   // WHATWG URL normalizes IPv4 literals to dotted form and keeps IPv6 literals bracketed.
-  if (host.startsWith('[') || IPV4_LITERAL.test(host)) return false
+  if (host.startsWith('[') || isIP(host) !== 0) return false
   if (host === 'localhost' || host === 'r.jina.ai') return false
-  return !BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  if (!host.includes('.')) return false
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false
+  try {
+    const addresses = await resolve(host)
+    if (addresses.length === 0) return false
+    return !addresses.some(isLocalAddress)
+  } catch {
+    return false
+  }
 }
 
 export function jinaReaderUrl(target: string): string {

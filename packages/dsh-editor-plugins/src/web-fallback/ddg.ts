@@ -7,6 +7,8 @@ const DDG_TIMEOUT_MS = 15_000
 const DDG_MAX_BODY_BYTES = 2 * 1024 * 1024
 /** Shown to the model so it knows the answer did not come from the official search. */
 export const DDG_FALLBACK_NOTE = '未连接官方 DeepSeek 搜索，以下结果来自 DuckDuckGo 搜索。'
+/** The lite page always carries its query form; a page without it is not a result page. */
+const LITE_QUERY_INPUT = /<input\b[^>]*\bname=["']q["']/i
 
 /**
  * Anchors and table cells are scanned independently because anchors sit inside plain `<td>` cells;
@@ -52,16 +54,18 @@ export function parseDuckDuckGoLite(html: string): WebSearchSource[] {
   }
   events.sort((left, right) => left.index - right.index)
   const drafts: DraftSource[] = []
-  let pendingSnippet = 0
   for (const event of events) {
     if (event.kind === 'result') {
       drafts.push({ url: resolveResultUrl(event.href), title: event.title })
       continue
     }
-    const draft = drafts[pendingSnippet]
-    if (draft === undefined) continue
-    draft.snippet = event.text
-    pendingSnippet += 1
+    // A result without a snippet row leaves its snippet to the result that follows it.
+    for (let index = drafts.length - 1; index >= 0; index -= 1) {
+      const draft = drafts[index]
+      if (draft === undefined || draft.snippet !== undefined) continue
+      draft.snippet = event.text
+      break
+    }
   }
   const seen = new Set<string>()
   const sources: WebSearchSource[] = []
@@ -105,6 +109,9 @@ export async function searchDuckDuckGo(
     },
   )
   const parsed = parseDuckDuckGoLite(html)
+  if (parsed.length === 0 && !LITE_QUERY_INPUT.test(html)) {
+    throw new WebError('DuckDuckGo 返回的页面里没有可解析的搜索结果。', 'WEB_PROVIDER_ERROR')
+  }
   const sources = request.maxResults === undefined ? parsed : parsed.slice(0, Math.max(0, request.maxResults))
   return { content: DDG_FALLBACK_NOTE, sources, truncated: false }
 }

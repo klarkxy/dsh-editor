@@ -170,7 +170,7 @@ it('names the adopted voice configuration in the active language', () => {
  expect(projectPluginConfigurations(host.slots)[0]?.label).toBe('Voice input')
 })
 
-it('names the official connector bundle pages from the catalog titles', () => {
+it('names the official connector bundle pages when the host publishes no label', () => {
  const host = fixture({ 'plugins.bundle.config': [
    { options: { key: '@deepseek-ai/dsh-notion' } },
    { options: { key: '@deepseek-ai/dsh-tencent-docs' } },

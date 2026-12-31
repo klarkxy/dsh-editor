@@ -8,7 +8,7 @@ import type {
   WebSearchResult,
 } from '@deepseek-ai/dsh-web'
 import { searchDuckDuckGo } from './ddg.ts'
-import { isForwardableToReader, readWithJina } from './jina.ts'
+import { canForwardToReader, readWithJina, type HostResolver } from './jina.ts'
 import { DEEPSEEK_MODEL_ROUTES, HTTP_FETCH_ID, OFFICIAL_SEARCH_IDS, type OfficialRegistries } from './official.ts'
 import type { FetchLike } from './transport.ts'
 
@@ -20,6 +20,8 @@ export interface WebFallbackDeps {
   /** Official provider registries, or undefined when the runtime shape is unexpected. */
   readonly official: () => OfficialRegistries | undefined
   readonly warn: (message: string) => void
+  /** Hostname resolver for the reader forwarding check; defaults to the system resolver. */
+  readonly resolve?: HostResolver
 }
 
 type ReadyCapable = { readonly ready?: (llmProvider: string | undefined) => Promise<boolean> }
@@ -96,7 +98,7 @@ export function createFetchProvider(deps: WebFallbackDeps): WebFetchProvider {
       const connected = await officialSearchConnected(official)
       if (connected && http !== undefined) return await http.fetch(request, signal)
       if (connected) deps.warn('editor-web-fallback: 官方 http 读取提供者未注册，改用 r.jina.ai 回退读取。')
-      if (isForwardableToReader(request.url)) {
+      if (await canForwardToReader(request.url, deps.resolve)) {
         try {
           return await readWithJina({ fetch: deps.fetch }, request, signal)
         } catch (error) {
