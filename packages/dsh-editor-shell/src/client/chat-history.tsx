@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type Mutable
 import { Box, Button, Flex, isImeEvent, Notice, ScrollArea, Text, TextArea } from '../ui/index.ts'
 import { loadOlder, resumeQueue, turnFailureCopy, updateQueue, WRITING_PROPOSE_TOOL_NAME, type PendingInteraction, type partialView } from '../adapter.ts'
 import { WRITING_CHANGE_TOOL_NAME } from 'dsh-editor-workbench/contracts'
-import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle, WorkspaceId } from '../dsh-compat.ts'
+import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle } from '../dsh-compat.ts'
 import type { DurableQueueItem } from '../model/submission-policy.ts'
 import type { ProjectContextReceiptBundle } from 'dsh-editor-workbench/contracts'
 import type { ShellMessageCardContext, ShellMessageCardRegistry } from '../seats.ts'
@@ -19,9 +19,6 @@ import {
 import { ChatSecretText } from './chat-secret-text.tsx'
 import { scanSecretSegments } from '../model/secret-mask.ts'
 import { clusterChatRows, processDetailRows } from '../model/chat-cards.ts'
-import { canImportDeepseekChat } from '../model/chat-import.ts'
-import { ChatImportControl } from './chat-import-dialog.tsx'
-import type { DeepseekChatImportRemote } from './chat-import-remote.ts'
 
 
 import type { ChatOutgoing } from '../model/chat-history.ts'
@@ -53,10 +50,6 @@ type ChatHistoryProps = {
   hasTurnError: boolean
   /** Map from row id to `data-turn-seq` anchor value. */
   turnSeqByRowId?: ReadonlyMap<string, number>
-  workspaceId?: WorkspaceId
-  workspaceTitle?: string
-  onOpenImportedSession?(sessionId: SessionId): void | boolean | Promise<void | boolean>
-  importRemote?: DeepseekChatImportRemote
   /** §5 空状态（三条起步建议），由 Chat 在确认为空时传入。 */
   empty?: ReactNode
   /** 之前对话段的只读拼接内容（换段标记与回顾），由 Chat 传入。 */
@@ -348,7 +341,7 @@ export function ChatHistory({
   ctx, session, locale, hidden, renderSlot, snapshot, historyRef, bottomPinnedRef, historyBlocks,
   messageCards, messageCardTick, messageCardContext, handleApplied, isNewMessage, partial,
   hasPartial, visibleCalls, queuedSubmissions, durableQueued, durableSteering, pendingItems, outgoing, outgoingIsCanonical,
-  hasTurnError, turnSeqByRowId, workspaceId, workspaceTitle, onOpenImportedSession, importRemote, empty, stitched,
+  hasTurnError, turnSeqByRowId, empty, stitched,
 }: ChatHistoryProps) {
   const liveOpen = snapshot.running
   const liveSteps = <Fragment>
@@ -378,14 +371,6 @@ export function ChatHistory({
           bottomPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
         }}>
         <Flex direction="column" gap="3" p="3" minWidth="0" width="100%" flexGrow="1">
-          {canImportDeepseekChat(ctx, workspaceId, importRemote) && workspaceId ? (
-            <ChatImportControl
-              ctx={ctx}
-              workspaceId={workspaceId}
-              workspaceTitle={workspaceTitle}
-              importRemote={importRemote}
-              onOpenSession={onOpenImportedSession} />
-          ) : null}
           {stitched}
           {empty}
           {snapshot.hasMore ? <Button

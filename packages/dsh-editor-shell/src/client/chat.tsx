@@ -84,11 +84,6 @@ import {
   type OutlineItemView,
 } from '../model/chat-outline-stats.ts'
 import { decideOutlineJump, historyWindowFingerprint } from '../model/chat-outline-jump.ts'
-import {
-  getDeepseekChatImportRemote,
-  subscribeDeepseekChatImportRemote,
-} from './chat-import-remote.ts'
-import { openImportedChatSession } from '../model/chat-import.ts'
 import type { ChatOutgoing } from '../model/chat-history.ts'
 import { ModelPicker, type ModelPickerDiagnostics, type ModelPickerState } from './chat-model-picker.tsx'
 import { useBotConversation, useBotSettings } from './bot-conversation.ts'
@@ -264,14 +259,8 @@ export async function submitConversationMessage(input: {
 }
 
 
-export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed, onOpenImportedSession }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void; onOpenImportedSession?(sessionId: SessionId): void | boolean | Promise<void | boolean> }) {
+export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
   const locale = useLocale()
-  const importRemote = useSyncExternalStore(
-    subscribeDeepseekChatImportRemote,
-    getDeepseekChatImportRemote,
-    getDeepseekChatImportRemote,
-  )
-  const openImportedSession = onOpenImportedSession ?? ((id: SessionId) => openImportedChatSession(ctx, id))
   /* 搭档页头并入辅助栏页签行右端动作位；非栏内挂载（overlay/隐藏）退回内联页头。 */
   const actionsHost = useAuxRailActionsHost()
   const messageCards = (ctx as ShellContext & { [MESSAGE_CARDS_SERVICE]?: ShellMessageCardRegistry })[MESSAGE_CARDS_SERVICE]
@@ -847,10 +836,6 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         queuedSubmissions={queuedSubmissions} durableQueued={durableQueued} durableSteering={durableSteering} pendingItems={pendingItems} outgoing={outgoing}
         outgoingIsCanonical={outgoingIsCanonical || outgoingIsQueued} hasTurnError={hasTurnError}
         turnSeqByRowId={turnSeqByRowId}
-        workspaceId={workspaceId}
-        workspaceTitle={workspace?.title}
-        importRemote={importRemote}
-        onOpenImportedSession={openImportedSession}
         empty={showEmptyHistory
           ? (modelBlocked
             ? <PartnerSetupState

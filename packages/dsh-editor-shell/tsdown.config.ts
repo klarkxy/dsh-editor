@@ -61,7 +61,6 @@ export default defineConfig([
     deps: {
       neverBundle: ['react', 'react-dom', 'react/jsx-runtime'],
       alwaysBundle: [
-        '@deepseek-ai/dsh-deepseek-chat-import/remote',
         '@deepseek-ai/dsh-typert-protocol/remote-info',
         '@deepseek-ai/dsh-util-workspace-path',
         'dsh-editor-seats',

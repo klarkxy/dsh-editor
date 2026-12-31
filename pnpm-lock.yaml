@@ -324,9 +324,6 @@ importers:
       '@deepseek-ai/dsh-client-shortcuts':
         specifier: 0.4.0-rc.1
         version: 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)
-      '@deepseek-ai/dsh-deepseek-chat-import':
-        specifier: 0.4.0-rc.1
-        version: 0.4.0-rc.1(5ec1021077a1ee51aafeccce38ef2d42)
       '@deepseek-ai/dsh-storage-domain':
         specifier: 0.4.0-rc.1
         version: 0.4.0-rc.1(@deepseek-ai/cordis@4.3.0)(@deepseek-ai/dsh-storage@0.4.0-rc.1(@deepseek-ai/cordis@4.3.0))
