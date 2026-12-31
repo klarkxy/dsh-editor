@@ -73,6 +73,6 @@
     "vitest": "^3.2.4"
   },
   "dependencies": {
-    "@klarkxy/dsh-deep-view": "file:H:/Worktrees/dsh-plugins-deep-view-host/.artifacts/npm-release/klarkxy-dsh-deep-view-0.5.0.tgz"
+    "@klarkxy/dsh-deep-view": "0.5.0"
   }
 }
