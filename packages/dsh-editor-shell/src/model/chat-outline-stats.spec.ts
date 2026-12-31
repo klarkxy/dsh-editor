@@ -71,6 +71,9 @@ describe('parseTurnOutline & formatOutlineState', () => {
     expect(sanitizeOutlinePrompt(envelope)).toBe('接着写')
     expect(sanitizeOutlinePrompt(envelope.slice(0, envelope.indexOf(',"active_path"')))).toBe('接着写')
     expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_req')).toBe('')
+    /* 官方预览把信封截断在请求内部时，显示已经露出的部分。 */
+    expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_request":"接着写下一段，')).toBe('接着写下一段，')
+    expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_request":"第一行\\n第二行')).toBe('第一行 第二行')
     expect(sanitizeOutlinePrompt('第一轮提问')).toBe('第一轮提问')
     expect(sanitizeOutlinePrompt({ schema: 'dsh-editor.project-context' })).toBe('')
   })

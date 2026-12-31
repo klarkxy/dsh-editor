@@ -115,7 +115,7 @@ import {
   prependQuoteToDraft,
   readAssistantSelection,
 } from '../model/chat-quotes.ts'
-import { editorTurnBaselines, sendTurnWithContext, type ActiveDocumentSnapshot } from '../model/turn-context.ts'
+import { sendTurnWithContext, type ActiveDocumentSnapshot } from '../model/turn-context.ts'
 const NOOP_SUBSCRIBE = () => () => {}
 const UNDEFINED_SNAPSHOT = () => undefined
 const EMPTY_INBOX_SOURCE: ObservableSource<unknown> = {
@@ -226,7 +226,7 @@ export async function submitConversationMessage(input: {
   gesture: ComposerSubmitGesture
   onBotSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }>
   retainSession(sessionId: SessionId): { ready: Promise<{ session: SessionFace }>; release(): void }
-  sendMessage(face: SessionFace, text: string, mode: SubmitMode): Promise<{ ok: boolean } | undefined>
+  sendMessage(face: SessionFace, text: string, mode: SubmitMode, options: { running: boolean }): Promise<{ ok: boolean } | undefined>
 }): Promise<{ ok: boolean; targetRunning: boolean; rolled: boolean; blocked?: boolean }> {
   const readLiveRunning = (face: SessionFace): boolean => {
     try {
@@ -246,7 +246,7 @@ export async function submitConversationMessage(input: {
         const { session: face } = await ref.ready
         const targetRunning = readLiveRunning(face)
         const mode = resolveSubmitMode(input.busyEnter, targetRunning, input.gesture, false) ?? 'queue'
-        const result = await input.sendMessage(face, input.value, mode)
+        const result = await input.sendMessage(face, input.value, mode, { running: targetRunning })
         return { ok: Boolean(result?.ok), targetRunning, rolled: true }
       } finally {
         ref.release()
@@ -255,7 +255,7 @@ export async function submitConversationMessage(input: {
   }
   const targetRunning = readLiveRunning(input.session)
   const mode = resolveSubmitMode(input.busyEnter, targetRunning, input.gesture, false) ?? 'queue'
-  const result = await input.sendMessage(input.session, input.value, mode)
+  const result = await input.sendMessage(input.session, input.value, mode, { running: targetRunning })
   return { ok: Boolean(result?.ok), targetRunning, rolled: false }
 }
 
@@ -346,12 +346,6 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   /* rows 只依赖 nodes 引用:流式期间 partial 每个令牌都换新对象,但 nodes 引用不变,
      历史行得以凭缓存引用跳过重渲染;t() 文案(停止标记/通知行)随 locale 一起失效。 */
   const rows = useMemo(() => chatRows(transcript), [transcript.nodes, locale])
-  /* 编辑器变化的基线只在请求真正出现在对话里之后推进：发送瞬间记下当时那份对话行（连同它所属的
-     会话），之后每次对话行变化都结算一次；接受与送达之间的空档（排队后被移除）不会吃掉变化。 */
-  const rowsRef = useRef({ sessionId: session.sessionId, rows })
-  rowsRef.current = { sessionId: session.sessionId, rows }
-  const turnScope = workspaceId ?? `session:${session.sessionId}`
-  useEffect(() => { editorTurnBaselines.deliver(turnScope, session.sessionId, rows) }, [turnScope, session.sessionId, rows])
   const historyBlocks = useMemo(() => clusterChatRows(rows, messageCards), [rows, messageCards, messageCardTick])
   const visibleCalls = useMemo(() => visibleRunningCalls(transcript.runningCalls ?? []), [transcript.runningCalls])
   const turnOutlineSource = useMemo(() => projectionSource(session, 'turnOutline'), [session])
@@ -628,20 +622,14 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       gesture,
       onBotSubmit: () => bot.onSubmit(),
       retainSession: (id) => ctx.sessions.retain(id, { source: 'workspaceOperation' }),
-      sendMessage: async (face, text, mode) => {
+      sendMessage: (face, text, mode, options) => sendTurnWithContext({
         /* 发送瞬间才读编辑器：换段可能已经等了一会儿，变化以此刻为准。 */
-        const seen = rowsRef.current
-        const result = await sendTurnWithContext({
-          scope: turnScope,
-          userRequest: text,
-          document: getActiveDocument?.(),
-          seenRowKeys: seen.rows.map((row) => `${seen.sessionId}:${row.id}`),
-          send: (wire) => send(face, wire, mode),
-        })
-        /* 宿主可能在应答前就把消息写进了对话；此时立即结算一次。 */
-        editorTurnBaselines.deliver(turnScope, seen.sessionId, seen.rows)
-        return result
-      },
+        scope: workspaceId ?? `session:${session.sessionId}`,
+        userRequest: text,
+        document: getActiveDocument?.(),
+        running: options.running,
+        send: (wire) => send(face, wire, mode),
+      }),
     }).then((result) => {
       if (!result || !result.ok) {
         if (result?.blocked) {

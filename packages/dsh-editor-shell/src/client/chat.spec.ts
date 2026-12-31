@@ -202,7 +202,7 @@ describe('submitConversationMessage and outgoing queue coordination (#10)', () =
       sendMessage,
     })
     expect(onBotSubmit).not.toHaveBeenCalled()
-    expect(sendMessage).toHaveBeenCalledWith(session, '插话消息', 'steer')
+    expect(sendMessage).toHaveBeenCalledWith(session, '插话消息', 'steer', { running: true })
     expect(whileRunning).toEqual({ ok: true, targetRunning: true, rolled: false })
 
     /* When wasRunning was false, but session became running during bot.onSubmit, live running state wins. */
@@ -222,7 +222,7 @@ describe('submitConversationMessage and outgoing queue coordination (#10)', () =
       sendMessage,
     })
     expect(onBotSubmit).toHaveBeenCalledTimes(1)
-    expect(sendMessage).toHaveBeenLastCalledWith(session, '后发消息', 'steer')
+    expect(sendMessage).toHaveBeenLastCalledWith(session, '后发消息', 'steer', { running: true })
     expect(transitioned).toEqual({ ok: true, targetRunning: true, rolled: false })
   })
 
@@ -244,7 +244,7 @@ describe('submitConversationMessage and outgoing queue coordination (#10)', () =
       sendMessage,
     })
     expect(retainSession).toHaveBeenCalledWith('s-2')
-    expect(sendMessage).toHaveBeenCalledWith(newSession, '新段消息', 'queue')
+    expect(sendMessage).toHaveBeenCalledWith(newSession, '新段消息', 'queue', { running: false })
     expect(release).toHaveBeenCalledTimes(1)
     expect(res).toEqual({ ok: true, targetRunning: false, rolled: true })
   })

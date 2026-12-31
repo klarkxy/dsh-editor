@@ -12,7 +12,7 @@ import { currentPromptFingerprint, supportsInHistorySystemPromptUpdate } from '.
 type EditorAgent = { session: Session }
 
 /** Static explanation of the per-turn editor envelope; frozen with the rest of the segment prompt. */
-const TURN_ENVELOPE_NOTE = '作者消息可能是 JSON 信封：user_request 是作者的话，active_path 是作者当前打开的文档，active_document 是它在编辑器里的实时状态。changes 是相对上一轮的变化（line 为当前文档行号，removed 是改前文本，added 是改后文本），可能包含你自己上一轮写入后编辑器同步的结果；unsaved 为 true 表示改动还没存盘、磁盘上的文件比编辑器旧，truncated 为 true 表示变化没列全；status 为 unchanged 表示本轮没有变化，unknown 表示此前没给过这份文档的内容。信封只带变化，全文要用读文件工具查看。'
+const TURN_ENVELOPE_NOTE = '作者消息可能是 JSON 信封：user_request 是作者的话，active_path 是作者当前打开的文档，active_document 是它在编辑器里的实时状态。changes 是相对上一轮的变化（line 为当前文档行号，removed 是改前文本，added 是改后文本），可能包含你自己上一轮写入后编辑器同步的结果；unsaved 为 true 表示改动还没存盘、磁盘上的文件比编辑器旧，truncated 为 true 表示变化没列全；status 为 unchanged 表示本轮没有可报告的变化（单独增删一个空行不计入），unknown 表示此前没给过这份文档的内容。信封只带变化，全文要用读文件工具查看。'
 
 /** Creation-time header fact. A later blank UI selection does not change it. */
 function isEditor(agent: EditorAgent | undefined): agent is EditorAgent {

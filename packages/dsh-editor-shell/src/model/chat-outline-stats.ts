@@ -47,6 +47,19 @@ function normalizePreview(text: unknown): string {
 
 const ENVELOPE_PREFIX = '{"schema":"dsh-editor.project-context"'
 
+/** Best-effort unescape of a JSON string body that the official preview cut short. */
+function unescapePartial(raw: string): string {
+  return raw.replace(/\\(u[0-9a-fA-F]{4}|u[0-9a-fA-F]{0,3}|.)?/g, (_match, body: string | undefined) => {
+    if (body === undefined) return ''
+    if (body === 'n') return '\n'
+    if (body === 't') return '\t'
+    if (body === 'r') return '\r'
+    if (body === 'b' || body === 'f') return ''
+    if (body.startsWith('u')) return body.length === 5 ? String.fromCharCode(Number.parseInt(body.slice(1), 16)) : ''
+    return body
+  })
+}
+
 /**
  * Author requests travel inside an editor envelope. The outline shows the request,
  * also when the official projection only kept a truncated prefix of the envelope.
@@ -55,9 +68,12 @@ function outlineRequestText(text: string): string {
   const envelope = parseProjectContextEnvelope(text)
   if (envelope) return envelope.user_request
   if (!text.trimStart().startsWith(ENVELOPE_PREFIX)) return text
-  const match = /"user_request"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
-  if (!match) return ''
-  try { return JSON.parse(match[1]!) as string } catch { return '' }
+  const whole = /"user_request"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
+  if (whole) {
+    try { return JSON.parse(whole[1]!) as string } catch { return '' }
+  }
+  const partial = /"user_request"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text)
+  return partial ? unescapePartial(partial[1]!) : ''
 }
 
 /**
