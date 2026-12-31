@@ -319,7 +319,7 @@ export const zh = {
   'chat.closeAssistant': '关闭写作助手',
   'chat.reconnecting': '重连中',
   'chat.loadingMore': '加载中…',
-  'chat.loadOlder': '加载更早消息',
+  'chat.moreSearchHits': '继续搜索更早的消息',
   'chat.think': '思考',
   'chat.turnThought': '已思考',
   'chat.turnToolOne': '{count} 次工具调用',

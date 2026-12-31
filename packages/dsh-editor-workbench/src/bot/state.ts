@@ -105,9 +105,16 @@ export async function loadBotState(root: string): Promise<BotState> {
 }
 
 export async function saveBotState(root: string, state: BotState): Promise<void> {
-  const capped: BotState = { ...state, recaps: state.recaps.slice(-MAX_RECAPS) }
+  // Only the current agent needs a frozen prompt. Retain every history pointer,
+  // but avoid accumulating a full handoff per segment in the bounded metadata file.
+  const segments = state.segments.map(segment => {
+    if (!segment.handoffText || segment.sessionId === state.current) return segment
+    const { handoffText: _retired, ...pointer } = segment
+    return pointer
+  })
+  const capped: BotState = { ...state, segments, recaps: state.recaps.slice(-MAX_RECAPS) }
   await ensureMetadataDirectory(root)
-  await writeMetadataTextAtomic(root, BOT_STATE_FILE, JSON.stringify(capped, null, 2) + '\n')
+  await writeMetadataTextAtomic(root, BOT_STATE_FILE, JSON.stringify(capped) + '\n')
 }
 
 export function segmentOf(state: BotState, sessionId: string): BotSegment | undefined {

@@ -439,7 +439,10 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           const events = await deps.readEvents(segmentSessionId)
           const query = body.query
           if (typeof query !== 'string') return { rows: transcriptDisplayRows(events) }
-          return { rows: transcriptRows(events).filter(row => transcriptMatchIndex(row.text, query) >= 0) }
+          const before = typeof body.beforeSeq === 'number' ? body.beforeSeq : Infinity
+          const limit = typeof body.limit === 'number' && Number.isInteger(body.limit) ? Math.max(1, Math.min(100, body.limit)) : Infinity
+          const matches = transcriptRows(events).filter(row => row.seq < before && transcriptMatchIndex(row.text, query) >= 0)
+          return { rows: matches.slice(-limit), ...(matches.length > limit ? { hasMore: true } : {}) }
         } catch (error) {
           if (isMissingSessionError(error)) return { rows: [], missing: true }
           throw error

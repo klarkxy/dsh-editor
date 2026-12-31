@@ -218,6 +218,27 @@ export function isOutgoingRepresentedInQueue(
     || input.queuedSubmissions.some((item) => !isExistingPendingItem(item, existing) && item.text.trim() === outgoing.text)
 }
 
+export function bindComposerHandoff(
+  previous: ComposerHandoff,
+  draft: { current: string },
+  restore: boolean,
+  setDraft: (text: string) => void,
+  notify: () => void,
+) {
+  // Keep the transferred text available until the native input echoes it.
+  const restoring = restore && previous.draft && !draft.current
+  if (restoring) draft.current = previous.draft
+  previous.onFailure = (value) => {
+    const current = draft.current
+    setDraft(current && current !== value ? `${value}\n\n${current}` : value)
+    notify()
+    previous.failed = undefined
+  }
+  if (previous.failed) previous.onFailure(previous.failed)
+  else if (restoring) setDraft(draft.current)
+  return () => { previous.onFailure = undefined }
+}
+
 export async function submitConversationMessage(input: {
   session: SessionFace
   value: string
@@ -509,17 +530,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   useLayoutEffect(() => {
     const previous = bot.initialViewport?.composer
     if (!previous || !nativeInputReady) return
-    if (!restoredDraft.current) {
-      restoredDraft.current = true
-      if (previous.draft && !draftRef.current) setDraft(previous.draft)
-    }
-    previous.onFailure = (value) => {
-      setDraft((current) => current || previous.draft || value)
-      setNote(t('chat.sendFailedRetry'))
-      previous.failed = undefined
-    }
-    if (previous.failed) previous.onFailure(previous.failed)
-    return () => { previous.onFailure = undefined }
+    const restore = !restoredDraft.current
+    restoredDraft.current = true
+    return bindComposerHandoff(previous, draftRef, restore, setDraft, () => setNote(t('chat.sendFailedRetry')))
   }, [bot.initialViewport, nativeInputReady, setDraft])
   const restoreViewport = useRef(bot.initialViewport)
   useLayoutEffect(() => {
@@ -586,7 +599,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     note: setNote,
   }), [session.sessionId, locale, onWritten, onMoved, onLocate, activePath])
   /* 空白对话:输入框只留占位提示,不贴说明文字。 */
-  const firstPrevious = bot.history.find((segment) => segment.rows.length)
+  // Show the earlier segments only once the live window reaches their boundary.
+  const visibleHistory = snapshot.hasMore ? undefined : bot.history
+  const firstPrevious = visibleHistory?.find((segment) => segment.rows.length)
   const showEmptyHistory = rows.length === 0
     && Boolean(bot.state) && !bot.hasEarlier && !firstPrevious && !historyFailed
     && !snapshot.hasMore && !snapshot.loadingOlder && snapshot.openState === 'open' && chatAttached
@@ -826,7 +841,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     dismissSelectionQuote()
   }, [dismissSelectionQuote, quoteIntoComposer, selectionQuote])
   const stitched = useMemo(() => <>
-    {bot.history.flatMap((segment) => clusterChatRows(segment.rows, messageCards).map((block) => block.kind === 'steps'
+    {visibleHistory?.flatMap((segment) => clusterChatRows(segment.rows, messageCards).map((block) => block.kind === 'steps'
       ? <ChatProcessBlock key={`${segment.sessionId}:${block.rows[0]!.id}`} rows={block.rows} enter={false} />
       : <ChatRowView
           key={`${segment.sessionId}:${block.row.id}`}
@@ -840,7 +855,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
           messageCardContext={messageCardContext}
           onApplied={handleApplied} />))}
     {initTurnActive ? <div className="chat-bot-init"><ActivityDots /> {t('chat.botInitializing')}</div> : null}
-  </>, [bot.history, messageCards, ctx, session.sessionId, locale, messageCardTick, messageCardContext, handleApplied, initTurnActive])
+  </>, [visibleHistory, messageCards, ctx, session.sessionId, locale, messageCardTick, messageCardContext, handleApplied, initTurnActive])
   const suggestionKind = partnerSuggestionKind(activePath)
   const partnerHeader = <PartnerHeader
     trailing={<>

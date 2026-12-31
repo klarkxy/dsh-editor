@@ -52,6 +52,19 @@ describe('bot state', () => {
     await rm(root, { recursive: true })
   })
 
+  it('keeps old pointers when cumulative handoffs exceed the metadata limit', async () => {
+    const root = await work()
+    const state = emptyBotState()
+    state.current = 's99'
+    for (let i = 0; i < 100; i++) state.segments.push({ sessionId: `s${i}`, startedAt: i, reason: 'idle-expired', handoffText: '文'.repeat(10000) })
+    await saveBotState(root, state)
+    const loaded = await loadBotState(root)
+    expect(loaded.segments).toHaveLength(100)
+    expect(loaded.segments[0]?.handoffText).toBeUndefined()
+    expect(loaded.segments.at(-1)?.handoffText).toBe('文'.repeat(10000))
+    await rm(root, { recursive: true })
+  })
+
   it('rejects invalid documents', () => {
     expect(() => parseBotState('{"schema":2,"initialized":false,"segments":[],"recaps":[]}')).toThrow()
     expect(() => parseBotState('"text"')).toThrow()

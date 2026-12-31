@@ -28,6 +28,19 @@ describe('work conversation search', () => {
     expect(hits[1].text).not.toContain(credential)
   })
 
+  it('pauses broad searches and resumes at the oldest returned sequence', async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, role: 'user', text: '我' }))
+    const call = vi.fn().mockResolvedValueOnce({ ok: true, value: { segments: [{ sessionId: 'last' }] } })
+      .mockResolvedValueOnce({ ok: true, value: { rows, hasMore: true } })
+      .mockResolvedValueOnce({ ok: true, value: { rows: [{ seq: 0, role: 'user', text: '我' }] } })
+    const pause = vi.fn(async () => { expect(call).toHaveBeenCalledTimes(2) })
+    const append = vi.fn()
+    await searchHistory(context(call), 'last', '我', new AbortController().signal, append, pause)
+    expect(pause).toHaveBeenCalledOnce()
+    expect(call.mock.calls[2]?.[2]).toMatchObject({ beforeSeq: 1, limit: 40 })
+    expect(append.mock.calls[1]?.[0][0].id).toBe('last:0')
+  })
+
   it('ignores stale results and cancels remaining reads on query change', async () => {
     const controller = new AbortController()
     const call = vi.fn().mockResolvedValueOnce(state).mockImplementationOnce(() => {

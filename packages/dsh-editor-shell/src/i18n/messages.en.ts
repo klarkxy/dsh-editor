@@ -321,7 +321,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'chat.closeAssistant': 'Close writing partner',
   'chat.reconnecting': 'Reconnecting',
   'chat.loadingMore': 'Loading…',
-  'chat.loadOlder': 'Load earlier messages',
+  'chat.moreSearchHits': 'Search earlier messages',
   'chat.think': 'Think',
   'chat.turnThought': 'Thought for a while',
   'chat.turnToolOne': '{count} tool call',

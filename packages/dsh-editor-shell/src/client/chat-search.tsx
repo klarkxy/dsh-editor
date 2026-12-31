@@ -9,15 +9,26 @@ import type { ShellContext } from './shared.ts'
 type SearchProps = { ctx: ShellContext; sessionId: string; locale: Locale }
 type Hit = { id: string; role: 'user' | 'assistant'; time: number; text: string; preview: string }
 
-export async function searchHistory(ctx: ShellContext, sessionId: string, query: string, signal: AbortSignal, append: (hits: Hit[]) => void) {
+export async function searchHistory(ctx: ShellContext, sessionId: string, query: string, signal: AbortSignal, append: (hits: Hit[]) => void, pause?: () => Promise<void>) {
   const state = await botRpc<BotStateView>(ctx, 'bot.state', { sessionId })
   if (!state.ok) return false
   let complete = true
-  for (const segment of [...state.value.segments].reverse()) {
+  const segments = state.value.segments.slice()
+  let beforeSeq: number | undefined
+  let remaining = 40
+  while (segments.length) {
+    if (remaining <= 0 && pause) {
+      await pause()
+      remaining = 40
+    }
     if (signal.aborted) break
-    const result = await botRpc<{ rows: BotHistoryRow[]; missing?: boolean }>(ctx, 'bot.history', {
-      sessionId, segmentSessionId: segment.sessionId, query,
+    const segment = segments.pop()!
+    const result = await botRpc<{ rows: BotHistoryRow[]; missing?: boolean; hasMore?: boolean }>(ctx, 'bot.history', {
+      sessionId, segmentSessionId: segment.sessionId, query, beforeSeq, limit: remaining,
     })
+    const next = result.ok && result.value.hasMore ? result.value.rows[0]?.seq : undefined
+    if (next !== undefined && (beforeSeq === undefined || next < beforeSeq)) segments.push(segment)
+    beforeSeq = next
     if (signal.aborted) break
     if (!result.ok || result.value.missing) {
       complete = false
@@ -35,7 +46,10 @@ export async function searchHistory(ctx: ShellContext, sessionId: string, query:
       const preview = `${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
       hits.push({ id: `${segment.sessionId}:${row.seq}`, role: row.role, time: row.time, text, preview })
     }
-    if (hits.length) append(hits)
+    if (hits.length) {
+      append(hits)
+      remaining -= hits.length
+    }
   }
   return complete
 }
@@ -46,14 +60,24 @@ function HistoryResults({ ctx, sessionId, locale }: SearchProps) {
   const [retry, setRetry] = useState(0)
   const [hits, setHits] = useState<Hit[]>([])
   const [status, setStatus] = useState<'loading' | 'done' | 'failed'>('loading')
+  const [resume, setResume] = useState<(() => void) | null>(null)
   const query = composing ? '' : value.trim()
   useEffect(() => {
+    setResume(null)
     setHits([])
     setStatus('loading')
     if (!query) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
-      void searchHistory(ctx, sessionId, query, controller.signal, batch => setHits(prev => prev.concat(batch)))
+      const pause = () => new Promise<void>(resolve => {
+        setStatus('done')
+        setResume(() => () => {
+          setResume(null)
+          setStatus('loading')
+          resolve()
+        })
+      })
+      void searchHistory(ctx, sessionId, query, controller.signal, batch => setHits(prev => prev.concat(batch)), pause)
         .then(complete => { if (!controller.signal.aborted) setStatus(complete ? 'done' : 'failed') })
         .catch(() => { if (!controller.signal.aborted) setStatus('failed') })
     }, 300)
@@ -85,6 +109,7 @@ function HistoryResults({ ctx, sessionId, locale }: SearchProps) {
           </li>)}
         </ul>
       </ScrollArea>}
+      {resume && <Button variant="ghost" size="sm" onClick={resume}>{t('chat.moreSearchHits')}</Button>}
     </>}
   </div>
 }

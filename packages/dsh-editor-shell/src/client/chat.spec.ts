@@ -1,6 +1,46 @@
 import { describe, expect, it, vi } from 'vitest'
 import { parseAuthorProposal } from '../adapter.ts'
-import { buildExpectedVersions, inboxProjectionSource, isOutgoingRepresentedInQueue, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, snapshotQueueKeys, submitConversationMessage, unwrapWorkbenchPrepared } from './chat.tsx'
+import type { ComposerHandoff } from './bot-conversation.ts'
+import { bindComposerHandoff, buildExpectedVersions, inboxProjectionSource, isOutgoingRepresentedInQueue, proposalBasisItems, proposalBasisLine, proposalFingerprint, proposalTargetBaselines, settleConversationStop, snapshotQueueKeys, submitConversationMessage, unwrapWorkbenchPrepared } from './chat.tsx'
+
+describe('rollover send failure', () => {
+  it('restores a buffered failure with the transferred draft exactly once across remounts', () => {
+    const previous = { draft: '下一条草稿', failed: '未发出的消息' }
+    const draft = { current: '' }
+    const update = vi.fn()
+    const notify = vi.fn()
+    bindComposerHandoff(previous, draft, true, update, notify)()
+    bindComposerHandoff(previous, draft, false, update, notify)()
+    expect(update).toHaveBeenCalledExactlyOnceWith('未发出的消息\n\n下一条草稿')
+    expect(notify).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the transferred draft if the failure beats the native echo', () => {
+    const previous: ComposerHandoff = { draft: '下一条草稿' }
+    const update = vi.fn()
+    const cleanup = bindComposerHandoff(previous, { current: '' }, true, update, vi.fn())
+    expect(update).toHaveBeenCalledWith('下一条草稿')
+    previous.onFailure?.('未发出的消息')
+    expect(update).toHaveBeenLastCalledWith('未发出的消息\n\n下一条草稿')
+    cleanup()
+  })
+
+  it.each([
+    ['新输入的草稿', '未发出的消息\n\n新输入的草稿'],
+    ['', '未发出的消息'],
+    ['未发出的消息', '未发出的消息'],
+  ])('keeps the current draft %j when the failure arrives after mount', (current, expected) => {
+    const previous: ComposerHandoff = { draft: '先前的草稿' }
+    const draft = { current: '' }
+    const update = vi.fn()
+    const cleanup = bindComposerHandoff(previous, draft, true, update, vi.fn())
+    draft.current = current
+    previous.onFailure?.('未发出的消息')
+    expect(update).toHaveBeenLastCalledWith(expected)
+    cleanup()
+    expect(previous.onFailure).toBeUndefined()
+  })
+})
 
 describe('chat proposal V2 compatibility', () => {
   it('builds expected versions for V2 kinds the same way as V1 file ops', () => {

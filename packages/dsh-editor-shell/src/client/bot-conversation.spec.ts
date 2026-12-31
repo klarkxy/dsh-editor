@@ -302,6 +302,54 @@ describe('useBotConversation', () => {
     expect(result.history.flatMap((segment) => segment.rows.map((row) => row.text))).toEqual(['a1', 'a2', 'b1', 'b2', 'd1', 'd2'])
   })
 
+  it('completes the newest partial page before reading prior segments after successive rollovers', async () => {
+    const ids = ['a', 'b', 'c', 'd']
+    const reads: string[] = []
+    const call = async (_channel: string, endpoint: string, body: Record<string, string>) => {
+      if (endpoint === 'bot.state') return { ok: true, value: baseState({
+        current: body.sessionId,
+        segments: ids.map((sessionId, startedAt) => ({ sessionId, startedAt, reason: 'context-full' as const })),
+      }) }
+      if (endpoint === 'bot.history') {
+        const id = body.segmentSessionId!
+        reads.push(id)
+        return { ok: true, value: { rows: [1, 2].map((seq) => ({ seq, role: 'user', text: id + seq })) } }
+      }
+      return { ok: true, value: {} }
+    }
+    let target = 1
+    const ctx = {
+      connection: { rpc: { call } },
+      remote: {
+        models: { catalog: async () => ({ ok: true, value: sampleCatalog }) },
+        session: { selectModel: async () => ({ ok: true, value: { selected: sampleCatalog.default } }) },
+      },
+      uiWorkspace: { createSession: async () => ids[target++], openSession: vi.fn() },
+    } as unknown as ShellContext
+    const render = (id: string) => runHook(() => useBotConversation({
+      ctx, workspaceId: 'work', session: makeSession(id), workspaceIdFor: () => 'work', running: false, pendingCount: 0,
+      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      captureView: () => ({
+        viewport: { scrollTop: 42, pinned: false }, partial: id !== 'c',
+        rows: [{ id: 'user:2', role: 'user', text: id + '2', seq: 2 }],
+      }),
+    }))
+    for (const id of ['a', 'b', 'c']) {
+      expect(await render(id).rollover('context-full')).toBe(true)
+      unmount()
+      slots = []
+    }
+    const texts = () => render('d').history.flatMap(segment => segment.rows.map(row => row.text))
+    expect(texts()).toEqual(['b2', 'c2'])
+    await flush()
+    await render('d').loadEarlier()
+    expect(texts()).toEqual(['b1', 'b2', 'c2'])
+    await render('d').loadEarlier()
+    expect(texts()).toEqual(['a1', 'a2', 'b1', 'b2', 'c2'])
+    expect(reads).toEqual(['b', 'a'])
+    expect(render('d').hasEarlier).toBe(false)
+  })
+
   it('stitches history segments once without re-triggering on history state updates', async () => {
     const historyRows: BotHistoryRow[] = [{ seq: 1, role: 'user', text: '旧段问题', time: 1100 }]
     const rpcCall = vi.fn(async (_channel: string, endpoint: string) => {

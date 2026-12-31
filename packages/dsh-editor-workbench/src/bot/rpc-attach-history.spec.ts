@@ -155,6 +155,8 @@ describe('bot.history', () => {
     expect(matches.rows[0]?.text).toBe('M.0')
     expect(matches.rows.at(-1)).toMatchObject({ role: 'assistant', text: 'm.回复' })
     expect(await history('隐藏')).toEqual({ rows: [] })
+    const page = await handler.run({ body: { segmentSessionId: 'old', query: 'm.', beforeSeq: 401, limit: 2 }, access } as never)
+    expect(page).toMatchObject({ rows: [{ seq: 399 }, { seq: 400 }], hasMore: true })
     await rm(root, { recursive: true })
   })
   it('returns missing:true when the segment session log is gone', async () => {

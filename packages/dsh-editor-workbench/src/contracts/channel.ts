@@ -129,7 +129,7 @@ export type WorkbenchRequestMap = {
   'bot.check': { sessionId: string }
   'bot.prepareHandoff': { sessionId: string }
   'bot.attach': { sessionId: string; fromSessionId?: string; reason?: string; targetModel?: { provider: string; model: string } }
-  'bot.history': { sessionId: string; segmentSessionId: string; query?: string }
+  'bot.history': { sessionId: string; segmentSessionId: string; query?: string; beforeSeq?: number; limit?: number }
   'bot.initialize': { sessionId: string; confirm?: boolean; release?: boolean; renew?: boolean; claimToken?: string }
 }
 
@@ -178,7 +178,7 @@ export type WorkbenchResponseMap = {
   'bot.check': BotCheckResult
   'bot.prepareHandoff': { recap: BotRecap } | { skipped: 'busy' | 'no-new-content' | 'failed' }
   'bot.attach': { handoffMode?: BotHandoffMode }
-  'bot.history': { rows: BotHistoryRow[]; missing?: boolean }
+  'bot.history': { rows: BotHistoryRow[]; missing?: boolean; hasMore?: boolean }
   'bot.initialize': BotInitializeResult
 }
 

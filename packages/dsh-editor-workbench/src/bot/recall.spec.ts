@@ -72,6 +72,7 @@ describe('conversation_search', () => {
     }
     const tool = createConversationSearchTool(ctx, deps)
     expect(await tool.execute({ query: '荷花' }, exec)).toMatchObject({ text: expect.stringContaining('old seq=0') })
+    expect(await tool.execute({ query: '不存在' }, exec)).toEqual({ text: '部分历史记录缺失，已跳过 1 段。' })
     error.code = 'SESSION_QUERY_PERSISTENCE_FAILED'
     await expect(tool.execute({ query: '荷花' }, exec)).rejects.toThrow('gone')
     await rm(root, { recursive: true })

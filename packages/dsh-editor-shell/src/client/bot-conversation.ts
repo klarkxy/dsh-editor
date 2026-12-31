@@ -165,7 +165,9 @@ export function useBotConversation({
     const view = captureRef.current?.()
     if (view && sessionId && workspaceId) {
       const tail = { sessionId, rows: view.rows, partial: view.partial }
-      transitions.set(ctx, { workspaceId, target, history: [...historyRef.current, tail], viewport: view.viewport })
+      // Only the first segment can be paged. Reload earlier segments after filling this gap.
+      const history = view.partial ? [tail] : [...historyRef.current, tail]
+      transitions.set(ctx, { workspaceId, target, history, viewport: view.viewport })
     }
     try {
       await ctx.uiWorkspace.openSession(target)
