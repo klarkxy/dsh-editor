@@ -473,12 +473,20 @@ export async function answerQuestions(
  * Preferred call shape: `readModels(ctx.remote, session)` or `readModels(ctx.remote.models, session)`.
  */
 export async function readModels(remote: ModelCatalogRemote, session: SessionFace): Promise<RpcResult<SessionModels>> {
-  const catalog = 'models' in remote && typeof remote.models?.catalog === 'function'
-    ? await remote.models.catalog()
-    : 'catalog' in remote && typeof remote.catalog === 'function'
-      ? await remote.catalog()
-      : 'modelCatalog' in remote && typeof remote.modelCatalog === 'function'
-        ? await remote.modelCatalog()
+  /* Avoid the `in` operator: Cordis `Service` proxies resolve child services
+     such as `remote:models` through their `get` trap, not `has`. */
+  const target = remote as {
+    models?: { catalog?: () => Promise<RpcResult<ModelCatalog>> }
+    catalog?: () => Promise<RpcResult<ModelCatalog>>
+    modelCatalog?: () => Promise<RpcResult<ModelCatalog>>
+  } | null | undefined
+  const models = target?.models
+  const catalog = typeof models?.catalog === 'function'
+    ? await models.catalog()
+    : typeof target?.catalog === 'function'
+      ? await target.catalog()
+      : typeof target?.modelCatalog === 'function'
+        ? await target.modelCatalog()
         : { ok: false as const, error: { code: 'unavailable', message: 'Model catalog unavailable.' } }
   if (!catalog.ok) return catalog
   const current = modelSelectionOf(session.projections?.faceOf('modelSelection')?.getSnapshot())

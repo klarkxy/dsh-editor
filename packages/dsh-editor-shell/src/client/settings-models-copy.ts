@@ -99,6 +99,7 @@ export function text() {
   foundModels: (n: number) => t('models.foundModels', { n }),
   filterModels: t('models.filterModels'),
   manyModelsHint: t('models.manyModelsHint'),
+  showMoreCandidates: (shown: number, total: number) => t('models.showMoreCandidates', { shown, total }),
   addedNote: (name: string, n: number) => t('models.addedNote', { name, n }),
   keyHint: t('models.keyHint'),
   localService: (port: string) => t('models.localService', { port }),

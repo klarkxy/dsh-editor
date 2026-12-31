@@ -274,6 +274,8 @@ function Loaded(props: {
     return () => globalThis.clearTimeout(timer)
   }, [section.savedNote])
   const runtimeCatalog = useModelCatalog(ctx, props.showWritingRoutes)
+  const piAiNamespace = state.namespaces.get('llm-pi-ai')
+  const protocols = useMemo(() => protocolChoices(piAiNamespace, ctx.settingsSchema), [piAiNamespace, ctx.settingsSchema])
 
 
   if (state.status === 'idle' || state.status === 'loading') {
@@ -317,8 +319,6 @@ function Loaded(props: {
   }
   const addable = settingsAddableRows(state.rows, '', locale)
   const filteredAddable = settingsAddableRows(state.rows, section.providerSearch, locale)
-  const piAiNamespace = state.namespaces.get('llm-pi-ai')
-  const protocols = protocolChoices(piAiNamespace, ctx.settingsSchema)
   const rawAddTarget = section.adding ? section.editing : undefined
   const addTarget = rawAddTarget === undefined
     ? undefined

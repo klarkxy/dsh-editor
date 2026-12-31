@@ -1,7 +1,7 @@
 /** Model catalog drafts, discovery and candidate selection for provider cards. */
 import { Fragment, useState, type ReactNode } from 'react'
 import { Badge, Button, Card, Checkbox, Flex, Heading, IconButton, Input, Notice, SearchField, Text } from '../ui/index.ts'
-import type { DiscoveredModelView } from '../dsh-compat.ts'
+import type { DiscoveredModelView, RpcResult } from '../dsh-compat.ts'
 import { catalogFill, GEMINI_REASONING_EFFORTS, GEMINI_STANDARD_REASONING_EFFORTS, inputFieldFor, reasoningChoiceOf, reasoningEffortsFor, type CatalogFacts, type CatalogField, type ModelFamily, type ReasoningChoice } from './settings-models-store.ts'
 import { formatCapacity, GEMINI_PROTOCOL, GEMINI_REASONING_LEVELS, parseCapacity } from './settings-models-protocols.ts'
 import { SHELL_RPC_CHANNEL } from '../capabilities.ts'
@@ -21,6 +21,13 @@ type LookupValue = { fetchedAt: string; stale: boolean; models: Record<string, C
 /* 宿主 `models.catalog.lookup` 的单批上限(入参 ids 去重后最多 200)。 */
 const LOOKUP_BATCH = 200
 
+/* 自动补全(保存/失焦/采纳)的前端等待上限:models.dev 慢或不可达时不卡死操作,
+   宿主端后台刷新继续落盘供后续查询即时命中。 */
+export const AUTO_LOOKUP_TIMEOUT_MS = 2_500
+
+/* 候选列表单次渲染上限,避免中转站返回数百个模型时一次性挂载过多 DOM 导致卡顿。 */
+export const CANDIDATE_PAGE_SIZE = 100
+
 export type CatalogLookupResult = {
   facts: Record<string, CatalogFacts>
   stale: boolean
@@ -28,14 +35,48 @@ export type CatalogLookupResult = {
   failure?: { start: number; message: string }
 }
 
+export type CatalogLookupOptions = {
+  timeoutMs?: number
+}
+
 /* `models.catalog.lookup` 的分批调用,供模型编辑器的自动补全和「添加接口」
-   卡的保存前补全共用:顺序请求,结果合并返回。某一批失败后跳过剩余批次,
-   避免缓存刷新失败时连续叠 15s 超时。 */
-export async function lookupCatalogFacts(ctx: ShellContext, provider: string, ids: string[]): Promise<CatalogLookupResult> {
+   卡的保存前补全共用:顺序请求,结果合并返回。某一批失败或超出 timeoutMs 后
+   跳过剩余批次,避免缓存刷新失败时连续叠超时。 */
+export async function lookupCatalogFacts(
+  ctx: ShellContext,
+  provider: string,
+  ids: string[],
+  options?: CatalogLookupOptions,
+): Promise<CatalogLookupResult> {
   const facts: Record<string, CatalogFacts> = {}
   let stale = false
+  const timeoutMs = options?.timeoutMs
+  const deadline = typeof timeoutMs === 'number' && timeoutMs > 0 ? Date.now() + timeoutMs : undefined
   for (let at = 0; at < ids.length; at += LOOKUP_BATCH) {
-    const result = await safeRpcCall<LookupValue>(() => ctx.connection.rpc.call(SHELL_RPC_CHANNEL, 'models.catalog.lookup', { provider, ids: ids.slice(at, at + LOOKUP_BATCH) }))
+    const remaining = deadline === undefined ? undefined : deadline - Date.now()
+    if (remaining !== undefined && remaining <= 0) {
+      return { facts, stale, failure: { start: at, message: i18nT('models.autofillTimeout') } }
+    }
+    const callPromise = safeRpcCall<LookupValue>(() => ctx.connection.rpc.call(SHELL_RPC_CHANNEL, 'models.catalog.lookup', { provider, ids: ids.slice(at, at + LOOKUP_BATCH) }))
+    let result: RpcResult<LookupValue> | 'timeout'
+    if (remaining === undefined) {
+      result = await callPromise
+    } else {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        result = await Promise.race([
+          callPromise,
+          new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), remaining)
+          }),
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+    }
+    if (result === 'timeout') {
+      return { facts, stale, failure: { start: at, message: i18nT('models.autofillTimeout') } }
+    }
     if (!result.ok) return { facts, stale, failure: { start: at, message: failureMessage(result) } }
     stale = stale || result.value.stale === true
     Object.assign(facts, result.value.models)
@@ -76,6 +117,7 @@ export function ModelListEditor(props: {
   const [candidates, setCandidates] = useState<DiscoveredModelView[] | undefined>(undefined)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
   const [candidateQuery, setCandidateQuery] = useState('')
+  const [visibleCandidates, setVisibleCandidates] = useState(CANDIDATE_PAGE_SIZE)
   const [catalogBusy, setCatalogBusy] = useState(false)
   const [statuses, setStatuses] = useState<Record<number, string>>({})
   /* Mutable bookkeeping shared across renders: input types seen on discovery
@@ -266,22 +308,34 @@ export function ModelListEditor(props: {
     const notes: Record<number, string> = {}
     let merged: Record<string, CatalogFacts> = {}
     let stale = false
+    let failedFrom: number | undefined
     try {
-      const answer = await lookupCatalogFacts(ctx, provider, targets.map((target) => target.id))
+      const answer = await lookupCatalogFacts(
+        ctx,
+        provider,
+        targets.map((target) => target.id),
+        announce ? undefined : { timeoutMs: AUTO_LOOKUP_TIMEOUT_MS },
+      )
       merged = answer.facts
       stale = answer.stale
-      if (announce) {
-        const failure = answer.failure
-        if (failure !== undefined) targets.slice(failure.start).forEach(({ index }) => { notes[index] = failure.message })
+      if (answer.failure !== undefined) {
+        failedFrom = answer.failure.start
+        /* 失败或超时批次不计为「已查过」,以便宿主后台缓存就绪后再次失焦可命中。 */
+        for (const { index, id } of targets.slice(failedFrom)) {
+          if (refs.lookupKeys.get(index) === id) refs.lookupKeys.delete(index)
+          if (announce) notes[index] = answer.failure.message
+        }
       }
     } finally {
       setLookupBusy(-1)
     }
     /* 在请求挂起期间作者可能继续编辑;按最新草稿逐行判断——行还在原位
-       (id 相同)且字段仍为空才补,绝不覆盖挂起期间敲进去的值。 */
+       (id 相同)且字段仍为空才补,绝不覆盖挂起期间敲进去的值。失败/超时批次
+       跳过补全,避免误把文档家族兜底标成「已从 models.dev 补全」并挡住后续重试。 */
     const latest = refs.latest
     const fills: Record<number, Record<string, unknown>> = {}
-    for (const { index, id } of targets) {
+    const resolvedTargets = failedFrom === undefined ? targets : targets.slice(0, failedFrom)
+    for (const { index, id } of resolvedTargets) {
       const row = latest[index]
       if (row?.id !== id) continue
       const facts = merged[id]
@@ -340,6 +394,7 @@ export function ModelListEditor(props: {
       }
       setCandidates(result.value)
       setPicked(new Set(result.value.filter((model) => !known.has(model.id)).map((model) => model.id)))
+      setVisibleCandidates(CANDIDATE_PAGE_SIZE)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       // 协议不支持自动发现时,host 返回 model-discovery-failed,message 已经可读;
@@ -354,6 +409,7 @@ export function ModelListEditor(props: {
     setCandidates(undefined)
     setPicked(new Set())
     setCandidateQuery('')
+    setVisibleCandidates(CANDIDATE_PAGE_SIZE)
   }
   const adoptPicked = (): void => {
     if (candidates === undefined) return
@@ -733,8 +789,8 @@ export function ModelListEditor(props: {
             aria-label={t.candidateSearch}
             clearLabel={t.candidateClose}
             data-testid="dsh-models-candidate-search"
-            onClear={() => setCandidateQuery('')}
-            onChange={setCandidateQuery} />
+            onClear={() => { setCandidateQuery(''); setVisibleCandidates(CANDIDATE_PAGE_SIZE) }}
+            onChange={(value) => { setCandidateQuery(value); setVisibleCandidates(CANDIDATE_PAGE_SIZE) }} />
           <Button variant="secondary" className="models-button" onClick={toggleAll}>
             {allPicked ? t.candidateDeselectAll : t.candidateSelectAll}
           </Button>
@@ -743,7 +799,7 @@ export function ModelListEditor(props: {
           ? <Text size="1" color="gray" className="models-hint">{t.candidateNoMatch}</Text>
           : <Flex asChild direction="column" gap="1" m="0" p="0">
           <ul className="models-candidate-list">
-          {filteredCandidates.map((candidate) => <Card asChild key={candidate.id}>
+          {filteredCandidates.slice(0, visibleCandidates).map((candidate) => <Card asChild key={candidate.id}>
             <li className="models-candidate">
             <Flex className="models-candidate-label" align="center" gap="2">
               <Checkbox
@@ -761,6 +817,13 @@ export function ModelListEditor(props: {
           </Card>)}
           </ul>
         </Flex>}
+        {filteredCandidates.length > visibleCandidates ? <Button
+          variant="ghost"
+          size="sm"
+          className="models-button"
+          onClick={() => setVisibleCandidates((count) => count + CANDIDATE_PAGE_SIZE)}>
+          {t.showMoreCandidates(visibleCandidates, filteredCandidates.length)}
+        </Button> : null}
         <Flex asChild justify="end" gap="2">
           <footer>
           <Button variant="secondary" className="models-button" onClick={closePicker}>

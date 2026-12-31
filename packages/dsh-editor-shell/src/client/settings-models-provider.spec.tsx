@@ -6,6 +6,7 @@ import { isValidElement, useEffect, useMemo, useState, type ReactElement, type R
 import { Button, Checkbox, Input, Notice } from '../ui/index.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CustomProviderCard, ProviderEditor } from './settings-models-provider.tsx'
+import { AUTO_LOOKUP_TIMEOUT_MS, CANDIDATE_PAGE_SIZE } from './settings-models-catalog.tsx'
 import { Select } from './select.tsx'
 import { text } from './settings-models-copy.ts'
 import { t } from '../i18n/index.ts'
@@ -554,6 +555,46 @@ describe('add endpoint card', () => {
     const profile = (harness.mutate.mock.calls[0]![1] as { value: Record<string, unknown> }[])[0]!.value
     expect(profile['api']).toBe('mistral-conversations')
     expect(profile['cacheRetention']).toBeUndefined()
+  })
+
+  it('caps rendered candidates to CANDIDATE_PAGE_SIZE while letting select-all pick every match', async () => {
+    const total = CANDIDATE_PAGE_SIZE + 30
+    const harness = card({
+      discovered: { ok: true, value: Array.from({ length: total }, (_, i) => ({ id: `relay-model-${i}` })) },
+    })
+    await connect(harness)
+    let tree = harness.render()
+    expect(checkboxes(tree)).toHaveLength(CANDIDATE_PAGE_SIZE)
+    clickButton(tree, text().candidateSelectAll)
+    clickButton(harness.render(), text().showMoreCandidates(CANDIDATE_PAGE_SIZE, total))
+    tree = harness.render()
+    expect(checkboxes(tree)).toHaveLength(total)
+    expect(checkboxes(tree).every((box) => box.props['checked'] === true)).toBe(true)
+  })
+
+  it('completes save without hanging when models.dev lookup stalls past AUTO_LOOKUP_TIMEOUT_MS', async () => {
+    vi.useFakeTimers()
+    try {
+      const harness = card({
+        discovered: { ok: true, value: [{ id: 'claude-sonnet-4' }] },
+        lookup: new Promise(() => {}),
+      })
+      type(harness.render(), text().baseUrl, 'https://api.example.com/v1')
+      type(harness.render(), text().apiKey, 'sk-test')
+      clickButton(harness.render(), text().connect)
+      await vi.advanceTimersByTimeAsync(0)
+      clickButton(harness.render(), t('common.save'))
+      await vi.advanceTimersByTimeAsync(AUTO_LOOKUP_TIMEOUT_MS + 10)
+      expect(harness.mutate).toHaveBeenCalledTimes(1)
+      const models = (harness.mutate.mock.calls[0]![1] as { value: { models: Record<string, unknown>[] } }[])[0]!.value.models
+      expect(models[0]).toMatchObject({
+        id: 'claude-sonnet-4',
+        reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+      })
+      expect(harness.onClose).toHaveBeenCalledWith(true, expect.any(String))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

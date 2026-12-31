@@ -285,7 +285,11 @@ describe('DSH snapshot adapter', () => {
     })
     const viaModels = await readModels({ catalog }, session)
     expect(viaModels.ok).toBe(true)
-    expect(catalog).toHaveBeenCalledTimes(2)
+    const cordisLikeProxy = new Proxy({ models: { catalog } }, { has: () => false })
+    expect('models' in cordisLikeProxy).toBe(false)
+    const viaProxy = await readModels(cordisLikeProxy, session)
+    expect(viaProxy.ok).toBe(true)
+    expect(catalog).toHaveBeenCalledTimes(3)
   })
   it('projects a canonical V2 message without exposing source text in the UI receipt', async () => {
     const compiled = await compileProjectContextV2('写港口冲突', async () => ({ ok: true as const, value: { text: '固定秘密', version: 'v1' } }), {

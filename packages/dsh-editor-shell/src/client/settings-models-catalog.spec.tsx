@@ -2,7 +2,7 @@ import { isValidElement, useState, type ReactElement, type ReactNode, type SetSt
 import { Button, Card, Checkbox, Input, Text } from '../ui/index.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Schema from '@deepseek-ai/schemastery'
-import { ModelListEditor, type ModelFamily } from './settings-models-catalog.tsx'
+import { CANDIDATE_PAGE_SIZE, lookupCatalogFacts, ModelListEditor, type ModelFamily } from './settings-models-catalog.tsx'
 import { reasoningEffortsFromCatalog } from './settings-models-store.ts'
 import { Select } from './select.tsx'
 import { text } from './settings-models-copy.ts'
@@ -475,6 +475,52 @@ describe('models.dev autofill', () => {
     await settle()
     expect(call).toHaveBeenCalledTimes(1)
     expect(form.models()).toEqual([{ id: 'vision-m', contextWindow: 100, input: ['text', 'image'], maxTokens: 50 }])
+  })
+
+  it('bounds lookupCatalogFacts wait when timeoutMs elapses', async () => {
+    const never = new Promise(() => {})
+    const ctx = { connection: { rpc: { call: vi.fn(() => never) } } } as unknown as ShellContext
+    const result = await lookupCatalogFacts(ctx, 'custom', ['m-1'], { timeoutMs: 15 })
+    expect(result.facts).toEqual({})
+    expect(result.failure?.start).toBe(0)
+  })
+
+  it('does not mark timed-out blur lookups as checked or write fallback values, allowing retry on next blur', async () => {
+    let attempt = 0
+    const call = vi.fn(async () => {
+      attempt += 1
+      if (attempt === 1) return { ok: false, error: { code: 'network', message: 'timeout', details: {} } }
+      return catalogOk({ 'claude-sonnet-4': { contextWindow: 200000, maxTokens: 64000, reasoning: false } })
+    })
+    const form = editor([{ id: '' }], { call })
+    click(form.render(), `${text().modelAdvanced} 1`)
+    typeValue(field(form.render(), `${text().modelId} 1`), 'claude-sonnet-4')
+    ;(field(form.render(), `${text().modelId} 1`).props['onBlur'] as () => void)()
+    await settle()
+    expect(call).toHaveBeenCalledTimes(1)
+    /* 失败/超时后不误写文档家族兜底，也不把该行锁死在 lookupKeys 中。 */
+    expect(form.models()).toEqual([{ id: 'claude-sonnet-4' }])
+    expect(nodes(form.render(), node => typeof node.props['children'] === 'string' && (node.props['children'] as string).includes('已从 models.dev 补全'))).toHaveLength(0)
+
+    ;(field(form.render(), `${text().modelId} 1`).props['onBlur'] as () => void)()
+    await settle()
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(form.models()).toEqual([{ id: 'claude-sonnet-4', contextWindow: 200000, maxTokens: 64000 }])
+  })
+
+  it('slices large discovered candidate lists to CANDIDATE_PAGE_SIZE and expands on Show more', async () => {
+    const total = CANDIDATE_PAGE_SIZE + 25
+    const discover = vi.fn(async () => ({
+      ok: true,
+      value: Array.from({ length: total }, (_, i) => ({ id: `m-${i}` })),
+    }))
+    const form = editor([], { discover })
+    pressButton(form.render(), text().fetchModels)
+    await settle()
+    const initial = form.render()
+    expect(nodes(initial, node => node.type === Checkbox)).toHaveLength(CANDIDATE_PAGE_SIZE)
+    pressButton(initial, text().showMoreCandidates(CANDIDATE_PAGE_SIZE, total))
+    expect(nodes(form.render(), node => node.type === Checkbox)).toHaveLength(total)
   })
 })
 
