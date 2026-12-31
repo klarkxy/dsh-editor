@@ -7,6 +7,8 @@ export const MARKETPLACE_QUERY_MAX = 80
 export type MarketplaceListing = {
   spec: string
   source?: 'github' | 'npm' | 'local' | 'recommended'
+  /** Curated entries only: who publishes the plugin. */
+  origin?: 'official' | 'community'
   owner: string
   repo: string
   description: string

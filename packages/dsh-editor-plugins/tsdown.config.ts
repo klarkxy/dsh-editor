@@ -1,9 +1,9 @@
 import { defineConfig } from 'tsdown'
 export default defineConfig([
   {
-    entry: { index: 'src/index.ts', contracts: 'src/contracts.ts', 'preset-config': 'src/preset-config.ts' },
+    entry: { index: 'src/index.ts', contracts: 'src/contracts.ts', 'preset-config': 'src/preset-config.ts', 'web-fallback': 'src/web-fallback.ts' },
     format: ['esm'], dts: true, clean: true, outDir: 'lib', platform: 'node', target: 'node22', sourcemap: true, hash: false,
-    deps: { neverBundle: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools'], alwaysBundle: ['yaml'] },
+    deps: { neverBundle: ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-web'], alwaysBundle: ['yaml'] },
     outExtensions: () => ({ dts: '.d.ts', js: '.js' }),
   },
   {

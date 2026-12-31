@@ -840,6 +840,20 @@ describe('external repository links', () => {
       expect(isAllowedExternalUrl(`https://${parsed.hostname}:8443${parsed.pathname}`)).toBe(false)
     }
   })
+  it('allows the official connector authorization pages without allowing lookalike or unsafe URLs', () => {
+    for (const url of [
+      'https://mcp.notion.com/authorize?response_type=code&client_id=abc',
+      'https://mcp.linear.app/authorize?response_type=code&client_id=abc',
+      'https://docs.qq.com/scenario/open-claw.html?authType=2',
+    ]) {
+      expect(isAllowedExternalUrl(url)).toBe(true)
+      const parsed = new URL(url)
+      expect(isAllowedExternalUrl(url.replace('https:', 'http:'))).toBe(false)
+      expect(isAllowedExternalUrl(`https://${parsed.hostname}.evil.test${parsed.pathname}`)).toBe(false)
+      expect(isAllowedExternalUrl(`https://user@${parsed.hostname}${parsed.pathname}`)).toBe(false)
+      expect(isAllowedExternalUrl(`https://${parsed.hostname}:8443${parsed.pathname}`)).toBe(false)
+    }
+  })
   it('allows marketplace repos and existing help URLs but rejects other destinations', () => {
     expect(isAllowedExternalUrl('https://github.com/V1ki/dsh-plugin-subscriptions')).toBe(true)
     expect(isAllowedExternalUrl('https://github.com/klarkxy/dsh-editor/releases')).toBe(true)

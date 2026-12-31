@@ -76,6 +76,8 @@ export default defineConfig([
       alwaysBundle: [
         '@deepseek-ai/dsh-typert-protocol/remote-info',
         '@deepseek-ai/dsh-util-workspace-path',
+        // 官方连接器目录是纯静态数据；它的类型导入不能变成运行时 require。
+        '@deepseek-ai/dsh-official-bundles',
         /^@klarkxy\/dsh-deep-view(?:\/|$)/,
         '@dagrejs/dagre',
         '@dagrejs/graphlib',

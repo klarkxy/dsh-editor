@@ -19,7 +19,7 @@ describe('application settings navigation', () => {
     expect(groups.flatMap(group => group.items.map(item => item.id))).toEqual([
       'writing', 'models', 'assistant',
       'appearance', 'shortcuts',
-      'plugins-installed', 'plugins-discovery', 'mcp',
+      'plugins-installed', 'plugins-discovery', 'connectors', 'mcp',
       'usage', 'about', 'advanced',
     ])
     expect(groups[3]!.items.at(-1)).toMatchObject({ id: 'advanced', warn: true })
@@ -31,7 +31,7 @@ describe('application settings navigation', () => {
     expect(ids).toEqual([
       'writing',
       'appearance', 'shortcuts',
-      'plugins-installed', 'plugins-discovery', 'mcp',
+      'plugins-installed', 'plugins-discovery', 'connectors', 'mcp',
       'usage', 'about', 'advanced',
     ])
     expect(ids).not.toContain('models')
