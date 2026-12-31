@@ -141,7 +141,7 @@ describe('ChatOutlinePopoverContent', () => {
 })
 
 describe('ChatOutlineTrigger', () => {
-  it('wires a Popover trigger with turn count and testid', () => {
+  it('keeps the directory label stable when the underlying turn count resets', () => {
     const html = renderToStaticMarkup(
       <ChatOutlineTrigger
         locale="zh"
@@ -151,7 +151,8 @@ describe('ChatOutlineTrigger', () => {
       />,
     )
     expect(html).toContain('data-testid="dsh-chat-outline-trigger"')
-    expect(html).toContain('目录 · 1')
+    expect(html).toContain('>目录<')
+    expect(html).not.toContain('目录 ·')
     expect(html).toContain('aria-label="目录与统计"')
   })
 })

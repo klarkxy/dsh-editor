@@ -812,7 +812,7 @@ describe('bot RPC upgrades (contextPressure, in-history, prepareHandoff, targetU
       access: { workspace: { path: root } },
       signal: new AbortController().signal,
     } as never)
-    expect(reusedResult).toEqual({ handoffMode: 'summarized' })
+    expect(reusedResult).toEqual({ handoffMode: 'stored' })
     expect(stream4).not.toHaveBeenCalled()
     expect((await loadBotState(root)).segments.find((s) => s.sessionId === 's2')?.handoffText).toContain('刚刚完成的空闲回顾交接')
   })

@@ -1,6 +1,7 @@
 import { BOT_INIT_SENTINEL, parseProjectContextEnvelope } from 'dsh-editor-workbench/contracts'
 import type { SessionStatsProjection, TurnOutlineEntry } from '../dsh-compat.ts'
 import type { Locale } from '../i18n/index.ts'
+import { buildNovelIndexPrompt } from '../novel-index.ts'
 
 export type OutlineItemView = {
   readonly turn: number
@@ -76,15 +77,19 @@ function outlineRequestText(text: string): string {
   return partial ? unescapePartial(partial[1]!) : ''
 }
 
+// DSH turnOutline clips the normalized prompt to 49 characters plus an ellipsis.
+const indexPrompt = normalizePreview(buildNovelIndexPrompt())
+const indexPreview = `${indexPrompt.slice(0, 49).trimEnd()}…`
+
 /**
- * Official `turnOutline` does not know Editor-owned hidden prompts.
- * Drop work-init (and truncated prefixes of that sentinel) so the outline
- * does not re-expose text that `chatRows` already hides.
+ * DSH filters context producers upstream. Only suppress Editor-owned prompts here:
+ * the work-init prompt (and truncated prefixes of its sentinel) that `chatRows` hides,
+ * and the index prompt the official projection clips.
  */
 export function sanitizeOutlinePrompt(text: unknown): string {
   if (typeof text !== 'string') return ''
   const normalized = normalizePreview(outlineRequestText(text))
-  if (!normalized) return ''
+  if (!normalized || normalized === indexPrompt || normalized === indexPreview) return ''
   if (normalized.startsWith(BOT_INIT_SENTINEL)) return ''
   if (normalized.startsWith('【DSH') && BOT_INIT_SENTINEL.startsWith(normalized)) return ''
   return normalized

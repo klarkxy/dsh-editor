@@ -6,6 +6,7 @@ import { Session } from '@deepseek-ai/dsh-session-store'
 import { renderPrompt, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { describe, expect, it, vi } from 'vitest'
 import { emptyBotState, type BotState } from '../bot/state.ts'
+import { transcriptRows } from '../bot/transcript.ts'
 import { writeTextFile } from 'dsh-manuscript/host-api'
 import { createMemoryContext } from '../test-helpers.ts'
 import { compileProjectContext, compileProjectContextV2 } from '../contracts.ts'
@@ -54,6 +55,7 @@ describe('rules and history on the actual host contracts', () => {
     expect(JSON.stringify(s.deriveMessages())).not.toContain('STALE_SECRET')
     const resumed = createSession(s.id, s.snapshotEvents(), s.header, 'restore')
     expect(retireLegacyContext(resumed)).toBe(0)
+    expect(transcriptRows(resumed.snapshotEvents()).map(row => row.text)).toEqual(['原用户请求', '普通对话', '后续请求'])
     expect(resumed.deriveMessages()).toEqual(s.deriveMessages())
   })
   it('does not transform V3, V4 or plain user JSON', () => {

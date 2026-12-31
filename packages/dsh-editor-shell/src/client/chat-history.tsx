@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { Component, Fragment, useEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { Box, Button, Flex, isImeEvent, Notice, ScrollArea, Text, TextArea } from '../ui/index.ts'
-import { loadOlder, resumeQueue, turnFailureCopy, updateQueue, WRITING_PROPOSE_TOOL_NAME, type PendingInteraction, type partialView } from '../adapter.ts'
+import { resumeQueue, turnFailureCopy, updateQueue, WRITING_PROPOSE_TOOL_NAME, type PendingInteraction, type partialView } from '../adapter.ts'
 import { WRITING_CHANGE_TOOL_NAME } from 'dsh-editor-workbench/contracts'
 import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle } from '../dsh-compat.ts'
 import type { DurableQueueItem } from '../model/submission-policy.ts'
@@ -53,8 +53,32 @@ type ChatHistoryProps = {
   turnSeqByRowId?: ReadonlyMap<string, number>
   /** §5 空状态（三条起步建议），由 Chat 在确认为空时传入。 */
   empty?: ReactNode
-  /** 之前对话段的只读拼接内容（换段标记与回顾），由 Chat 传入。 */
   stitched?: ReactNode
+  firstRowKey?: string
+  onHistoryScroll?(): void
+  retryHistory?(): void
+}
+
+// Measure immediately before React mutates the list. A pending read may span
+// additional scrolling and live replies, so a request-time height delta is stale.
+export class HistoryAnchor extends Component<Pick<ChatHistoryProps, 'historyRef' | 'bottomPinnedRef' | 'firstRowKey'> & { children: ReactNode }> {
+  getSnapshotBeforeUpdate(previous: HistoryAnchor['props']) {
+    const el = this.props.historyRef.current
+    if (!el || this.props.bottomPinnedRef.current || previous.firstRowKey === this.props.firstRowKey) return null
+    const first = el.firstElementChild?.firstElementChild
+    if (!first) return null
+    // The first process group may merge with older steps. Its neighbour remains keyed.
+    const anchor = first.nextElementSibling ?? first
+    return { anchor, top: anchor.getBoundingClientRect().top - el.getBoundingClientRect().top }
+  }
+
+  componentDidUpdate(_previous: HistoryAnchor['props'], _state: unknown, snapshot: ReturnType<HistoryAnchor['getSnapshotBeforeUpdate']>) {
+    const el = this.props.historyRef.current
+    if (!el || !snapshot || !el.contains(snapshot.anchor)) return
+    el.scrollTop += snapshot.anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - snapshot.top
+  }
+
+  render() { return this.props.children }
 }
 
 function hasDetectedSecret(text: string): boolean {
@@ -343,7 +367,7 @@ export function ChatHistory({
   ctx, session, locale, hidden, renderSlot, snapshot, historyRef, bottomPinnedRef, historyBlocks,
   messageCards, messageCardTick, messageCardContext, handleApplied, isNewMessage, partial,
   hasPartial, visibleCalls, queuedSubmissions, durableQueued, durableSteering, pendingItems, outgoing, outgoingIsCanonical,
-  hasTurnError, turnSeqByRowId, empty, stitched,
+  hasTurnError, turnSeqByRowId, empty, stitched, firstRowKey, onHistoryScroll, retryHistory,
 }: ChatHistoryProps) {
   const liveOpen = snapshot.running
   const liveSteps = <Fragment>
@@ -371,21 +395,14 @@ export function ChatHistory({
         onScroll={(event: { currentTarget: HTMLDivElement }) => {
           const el = event.currentTarget
           bottomPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+          onHistoryScroll?.()
         }}>
+        <HistoryAnchor historyRef={historyRef} bottomPinnedRef={bottomPinnedRef} firstRowKey={firstRowKey}>
         <Flex direction="column" gap="3" p="3" minWidth="0" width="100%" flexGrow="1">
+          {retryHistory ? <Notice tone="danger" title={t('chat.botHistoryFailed')}
+            action={<Button type="button" variant="secondary" size="sm" onClick={retryHistory}>{t('common.retry')}</Button>} /> : null}
           {stitched}
           {empty}
-          {snapshot.hasMore ? <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={() => void loadOlder(session)}
-            disabled={snapshot.loadingOlder}>
-            {snapshot.loadingOlder ? <Fragment>
-              <ActivityDots />
-              {t('chat.loadingMore')}
-            </Fragment> : t('chat.loadOlder')}
-          </Button> : null}
           {historyBlocks.map((block, index) => {
             if (block.kind === 'item') return (
               <ChatRowView
@@ -504,6 +521,7 @@ export function ChatHistory({
             return <Notice tone="danger" title={copy.text}>{copy.detail ?? null}</Notice>
           })() : null}
         </Flex>
+        </HistoryAnchor>
       </ScrollArea>
     </Box>
   )

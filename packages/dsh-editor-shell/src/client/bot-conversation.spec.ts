@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotHistoryRow, BotStateView } from 'dsh-editor-workbench/contracts'
 import type { ModelCatalog, SessionFace, SessionId } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
-import { mergeRecap, useBotConversation, type BotConversationState } from './bot-conversation.ts'
+import { useBotConversation, type BotConversationState } from './bot-conversation.ts'
 
 vi.mock('react', async (importOriginal) => ({
   ...await importOriginal<typeof import('react')>(),
@@ -185,15 +185,18 @@ describe('useBotConversation', () => {
       workspaceIdFor: () => 'ws-1',
       running: false,
       pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      botSettings: { cacheTtlMinutes: 60 },
     }))
 
     let bot = renderState()
     await flush()
     bot = renderState()
 
-    const rolled = await bot.rollover('idle-expired')
-    expect(rolled).toBe(true)
+    const rolling = bot.rollover('idle-expired')
+    const during = bot.onSubmit()
+    expect(await rolling).toBe(true)
+    expect(await during).toEqual({ rolled: true, sessionId: 's-2' })
+    expect(await bot.onSubmit()).toEqual({ rolled: true, sessionId: 's-2' })
     expect(archiveSession).not.toHaveBeenCalled()
     expect(catalog).toHaveBeenCalledTimes(1)
     expect(liveSession.projections.faceOf).toHaveBeenCalledWith('modelSelection')
@@ -219,105 +222,132 @@ describe('useBotConversation', () => {
     expect(bot.rollingFailed).toBe(false)
   })
 
-  it('syncs persisted latestRecap on focus, visibilitychange, and post-turn without 60s polling or prepareHandoff', async () => {
-    const windowListeners = new Map<string, Set<() => void>>()
-    const documentListeners = new Map<string, Set<() => void>>()
-    let visibilityState: 'visible' | 'hidden' = 'hidden'
-    vi.stubGlobal('window', {
-      addEventListener: (event: string, fn: () => void) => {
-        if (!windowListeners.has(event)) windowListeners.set(event, new Set())
-        windowListeners.get(event)!.add(fn)
-      },
-      removeEventListener: (event: string, fn: () => void) => {
-        windowListeners.get(event)?.delete(fn)
-      },
+  it('checks rollover triggers on turn completion and uses the latest activity for submit expiry', async () => {
+    const now = 10_000_000
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    let lastActivityAt = now - 5 * 60_000
+    const call = vi.fn(async (_channel: string, endpoint: string) => {
+      if (endpoint === 'bot.state') return { ok: true, value: baseState() }
+      if (endpoint === 'bot.check') return { ok: true, value: { hasMessages: true, ratio: 0.3, lastActivityAt } }
+      throw new Error(endpoint)
     })
-    vi.stubGlobal('document', {
-      get visibilityState() { return visibilityState },
-      addEventListener: (event: string, fn: () => void) => {
-        if (!documentListeners.has(event)) documentListeners.set(event, new Set())
-        documentListeners.get(event)!.add(fn)
-      },
-      removeEventListener: (event: string, fn: () => void) => {
-        documentListeners.get(event)?.delete(fn)
-      },
-    })
-    const intervalSpy = vi.spyOn(globalThis, 'setInterval')
+    const createSession = vi.fn(async () => { throw new Error('offline') })
+    const ctx = { connection: { rpc: { call } }, uiWorkspace: { createSession } } as unknown as ShellContext
+    const session = makeSession('s-1')
+    const render = (running: boolean, cacheTtlMinutes = 5) => runHook(() => useBotConversation({
+      ctx, session, workspaceId: 'work', workspaceIdFor: () => 'work', running, pendingCount: 0, botSettings: { cacheTtlMinutes },
+    }))
+    render(true)
+    render(false)
+    await flush()
+    expect(call.mock.calls.map(([, endpoint]) => endpoint)).toEqual(['bot.state', 'bot.check'])
+    await render(false).onSubmit()
+    lastActivityAt -= 1
+    await render(false, 0).onSubmit()
+    expect(createSession).not.toHaveBeenCalled()
+    await render(false).onSubmit()
+    expect(createSession).toHaveBeenCalledOnce()
+  })
 
-    let recapVersion = 0
-    const rpcCall = vi.fn(async (_channel: string, endpoint: string) => {
-      if (endpoint === 'bot.state') {
-        const recap = recapVersion > 0
-          ? { sessionId: 's-1', afterSeq: 10, text: `回顾 v${recapVersion}`, createdAt: 5000 + recapVersion }
-          : undefined
-        return {
-          ok: true,
-          value: baseState({
-            recaps: recap ? [recap] : [],
-            ...(recap ? { latestRecap: recap } : {}),
-          }),
-        }
-      }
-      if (endpoint === 'bot.check') {
-        return { ok: true, value: { hasMessages: true, promptChanged: false, wrapUpRequested: false, ratio: 0.2 } }
+  it('hands off the live window, viewport and draft, then fills gaps without duplicating the tail', async () => {
+    const ids = ['a', 'b', 'c', 'd', 'e']
+    const reads: string[] = []
+    const call = vi.fn(async (_channel: string, endpoint: string, body: Record<string, string>) => {
+      if (endpoint === 'bot.state') return { ok: true, value: baseState({
+        current: body.sessionId,
+        segments: ids.map((sessionId, startedAt) => ({ sessionId, startedAt, reason: 'context-full' as const })),
+      }) }
+      if (endpoint === 'bot.history') {
+        const id = body.segmentSessionId!
+        reads.push(id)
+        if (id === 'c') return { ok: true, value: { missing: true, rows: [] } }
+        if (id === 'b' && reads.length === 3) throw new Error('read failed')
+        const rows = [1, 2].map((seq) => ({ seq, role: 'user', text: id + seq }))
+        return { ok: true, value: { rows } }
       }
       return { ok: true, value: {} }
     })
-
-    const session = makeSession('s-1')
     const ctx = {
-      connection: { rpc: { call: rpcCall } },
-      remote: { models: { catalog: vi.fn() }, session: { selectModel: vi.fn() } },
-      sessions: { binding: vi.fn(() => ({ session })) },
-      uiWorkspace: { createSession: vi.fn(), openSession: vi.fn() },
-      workspaces: { archiveSession: vi.fn() },
+      connection: { rpc: { call } },
+      remote: {
+        models: { catalog: async () => ({ ok: true, value: sampleCatalog }) },
+        session: { selectModel: async () => ({ ok: true, value: { selected: sampleCatalog.default } }) },
+      },
+      uiWorkspace: { createSession: async () => 'e', openSession: vi.fn() },
     } as unknown as ShellContext
-
-    const renderWith = (running: boolean) => runHook<BotConversationState>(() => useBotConversation({
-      ctx,
-      workspaceId: 'ws-1',
-      session,
-      workspaceIdFor: () => 'ws-1',
-      running,
-      pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+    const viewport = { scrollTop: 93, pinned: false, composer: { draft: '还没写完' } }
+    const render = (id: string) => runHook(() => useBotConversation({
+      ctx, workspaceId: 'work', session: makeSession(id), workspaceIdFor: () => 'work', running: false, pendingCount: 0,
+      botSettings: { cacheTtlMinutes: 60 },
+      captureView: () => ({ viewport, partial: true, rows: [{ id: 'user:2', role: 'user', text: 'd2', seq: 2 }] }),
     }))
-
-    renderWith(false)
+    const original = render('d')
+    const checking = original.onSubmit()
+    expect(await original.rollover('context-full')).toBe(true)
+    expect(await checking).toEqual({ rolled: true, sessionId: 'e' })
+    unmount()
+    slots = []
+    const next = render('e')
+    expect(next.initialViewport).toEqual(viewport)
+    expect(next.history[0]?.rows[0]?.text).toBe('d2')
     await flush()
-    expect(intervalSpy).not.toHaveBeenCalled()
+    for (let i = 0; i < 3; i++) await render('e').loadEarlier()
+    expect(render('e').historyFailed).toBe(true)
+    await render('e').loadEarlier()
+    await render('e').loadEarlier()
+    const result = render('e')
+    expect(result.historyFailed).toBe(false)
+    expect(result.hasEarlier).toBe(false)
+    expect(reads).toEqual(['d', 'c', 'b', 'b', 'a'])
+    expect(result.history.flatMap((segment) => segment.rows.map((row) => row.text))).toEqual(['a1', 'a2', 'b1', 'b2', 'd1', 'd2'])
+  })
 
-    /* Focus refresh picks up host-persisted latestRecap at 0ms. */
-    recapVersion = 1
-    for (const listener of windowListeners.get('focus') ?? []) listener()
+  it('completes the newest partial page before reading prior segments after successive rollovers', async () => {
+    const ids = ['a', 'b', 'c', 'd']
+    const reads: string[] = []
+    const call = async (_channel: string, endpoint: string, body: Record<string, string>) => {
+      if (endpoint === 'bot.state') return { ok: true, value: baseState({
+        current: body.sessionId,
+        segments: ids.map((sessionId, startedAt) => ({ sessionId, startedAt, reason: 'context-full' as const })),
+      }) }
+      if (endpoint === 'bot.history') {
+        const id = body.segmentSessionId!
+        reads.push(id)
+        return { ok: true, value: { rows: [1, 2].map((seq) => ({ seq, role: 'user', text: id + seq })) } }
+      }
+      return { ok: true, value: {} }
+    }
+    let target = 1
+    const ctx = {
+      connection: { rpc: { call } },
+      remote: {
+        models: { catalog: async () => ({ ok: true, value: sampleCatalog }) },
+        session: { selectModel: async () => ({ ok: true, value: { selected: sampleCatalog.default } }) },
+      },
+      uiWorkspace: { createSession: async () => ids[target++], openSession: vi.fn() },
+    } as unknown as ShellContext
+    const render = (id: string) => runHook(() => useBotConversation({
+      ctx, workspaceId: 'work', session: makeSession(id), workspaceIdFor: () => 'work', running: false, pendingCount: 0,
+      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      captureView: () => ({
+        viewport: { scrollTop: 42, pinned: false }, partial: id !== 'c',
+        rows: [{ id: 'user:2', role: 'user', text: id + '2', seq: 2 }],
+      }),
+    }))
+    for (const id of ['a', 'b', 'c']) {
+      expect(await render(id).rollover('context-full')).toBe(true)
+      unmount()
+      slots = []
+    }
+    const texts = () => render('d').history.flatMap(segment => segment.rows.map(row => row.text))
+    expect(texts()).toEqual(['b2', 'c2'])
     await flush()
-    let bot = renderWith(false)
-    expect(bot.state?.latestRecap?.text).toBe('回顾 v1')
-
-    /* Hidden visibilitychange does NOT refresh; visible visibilitychange DOES. */
-    recapVersion = 2
-    visibilityState = 'hidden'
-    for (const listener of documentListeners.get('visibilitychange') ?? []) listener()
-    await flush()
-    bot = renderWith(false)
-    expect(bot.state?.latestRecap?.text).toBe('回顾 v1')
-
-    visibilityState = 'visible'
-    for (const listener of documentListeners.get('visibilitychange') ?? []) listener()
-    await flush()
-    bot = renderWith(false)
-    expect(bot.state?.latestRecap?.text).toBe('回顾 v2')
-
-    /* Post-turn (running: true -> false) refreshes bot.state even without rollover. */
-    recapVersion = 3
-    renderWith(true)
-    renderWith(false)
-    await flush()
-    bot = renderWith(false)
-    expect(bot.state?.latestRecap?.text).toBe('回顾 v3')
-
-    /* Never invokes client-side bot.prepareHandoff polling. */
-    expect(rpcCall.mock.calls.some(([, endpoint]) => endpoint === 'bot.prepareHandoff')).toBe(false)
+    await render('d').loadEarlier()
+    expect(texts()).toEqual(['b1', 'b2', 'c2'])
+    await render('d').loadEarlier()
+    expect(texts()).toEqual(['a1', 'a2', 'b1', 'b2', 'c2'])
+    expect(reads).toEqual(['b', 'a'])
+    expect(render('d').hasEarlier).toBe(false)
   })
 
   it('stitches history segments once without re-triggering on history state updates', async () => {
@@ -332,7 +362,6 @@ describe('useBotConversation', () => {
               { sessionId: 's-1', startedAt: 1000, reason: 'first' },
               { sessionId: 's-2', startedAt: 2000, reason: 'context-full' },
             ],
-            recaps: [{ sessionId: 's-1', afterSeq: 1, text: '上段回顾', createdAt: 1500 }],
           }),
         }
       }
@@ -358,133 +387,23 @@ describe('useBotConversation', () => {
       workspaceIdFor: () => 'ws-1',
       running: false,
       pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      botSettings: { cacheTtlMinutes: 60 },
     }))
 
     renderState()
     await flush()
-    renderState()
-    await flush()
+    const before = renderState()
+    expect(before.hasEarlier).toBe(true)
+    expect(before.history).toEqual([])
+    await Promise.all([before.loadEarlier(), before.loadEarlier()])
     const bot = renderState()
-    await flush()
-    renderState()
-
+    expect(bot.hasEarlier).toBe(false)
+    await bot.loadEarlier()
     const historyCalls = rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.history')
     expect(historyCalls).toHaveLength(1)
     expect(bot.history).toHaveLength(1)
     expect(bot.history[0]?.sessionId).toBe('s-1')
-    expect(bot.history[0]?.rows).toEqual(historyRows)
-    expect(bot.history[0]?.recapText).toBe('上段回顾')
-  })
-
-  it('syncs latestRecap from bot.check in onSubmit, refreshes on foreground return after idle gap, and on panel visibility (#2)', async () => {
-    const windowListeners = new Map<string, Set<() => void>>()
-    const addSpy = vi.fn((event: string, fn: () => void, _opts?: unknown) => {
-      if (!windowListeners.has(event)) windowListeners.set(event, new Set())
-      windowListeners.get(event)!.add(fn)
-    })
-    vi.stubGlobal('window', {
-      addEventListener: addSpy,
-      removeEventListener: (event: string, fn: () => void) => {
-        windowListeners.get(event)?.delete(fn)
-      },
-    })
-    vi.stubGlobal('document', {
-      visibilityState: 'visible',
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    })
-    const intervalSpy = vi.spyOn(globalThis, 'setInterval')
-    let now = 1_000_000
-    vi.spyOn(Date, 'now').mockImplementation(() => now)
-
-    let stateVersion = 0
-    const rpcCall = vi.fn(async (_channel: string, endpoint: string) => {
-      if (endpoint === 'bot.state') {
-        stateVersion += 1
-        const recap = stateVersion > 1
-          ? { sessionId: 's-1', afterSeq: 10 + stateVersion, text: `状态回顾 v${stateVersion}`, createdAt: now }
-          : undefined
-        return {
-          ok: true,
-          value: baseState({
-            recaps: recap ? [recap] : [],
-            ...(recap ? { latestRecap: recap } : {}),
-          }),
-        }
-      }
-      if (endpoint === 'bot.check') {
-        return {
-          ok: true,
-          value: {
-            hasMessages: true,
-            promptChanged: false,
-            wrapUpRequested: false,
-            ratio: 0.2,
-            latestRecap: { sessionId: 's-1', afterSeq: 5, text: '提交检查带回的回顾', createdAt: now },
-          },
-        }
-      }
-      return { ok: true, value: {} }
-    })
-
-    const session = makeSession('s-1')
-    const ctx = {
-      connection: { rpc: { call: rpcCall } },
-      remote: { models: { catalog: vi.fn() }, session: { selectModel: vi.fn() } },
-      sessions: { binding: vi.fn(() => ({ session })) },
-      uiWorkspace: { createSession: vi.fn(), openSession: vi.fn() },
-      workspaces: { archiveSession: vi.fn() },
-    } as unknown as ShellContext
-
-    const renderWith = (hidden = false) => runHook<BotConversationState>(() => useBotConversation({
-      ctx,
-      workspaceId: 'ws-1',
-      session,
-      workspaceIdFor: () => 'ws-1',
-      running: false,
-      pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
-      hidden,
-    }))
-
-    let bot = renderWith(false)
-    await flush()
-    bot = renderWith(false)
-    expect(intervalSpy).not.toHaveBeenCalled()
-    expect(addSpy).toHaveBeenCalledWith('pointerdown', expect.any(Function), { passive: true })
-    expect(addSpy).toHaveBeenCalledWith('keydown', expect.any(Function), { passive: true })
-
-    /* 1. onSubmit syncs latestRecap from bot.check even when no rollover occurs. */
-    const submitOutcome = await bot.onSubmit()
-    expect(submitOutcome).toEqual({ rolled: false })
-    bot = renderWith(false)
-    expect(bot.state?.latestRecap?.text).toBe('提交检查带回的回顾')
-
-    /* 2. Activity before idleRecapMinutes does NOT trigger refresh. */
-    const stateCallsBefore = rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.state').length
-    now += 10 * 60_000
-    for (const listener of windowListeners.get('pointerdown') ?? []) listener()
-    await flush()
-    expect(rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.state').length).toBe(stateCallsBefore)
-
-    /* 3. Activity after >= idleRecapMinutes triggers ONE refresh (not repeated on immediate next keydown). */
-    now += 15 * 60_000
-    for (const listener of windowListeners.get('keydown') ?? []) listener()
-    now += 200
-    for (const listener of windowListeners.get('pointerdown') ?? []) listener()
-    await flush()
-    expect(rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.state').length).toBe(stateCallsBefore + 1)
-    bot = renderWith(false)
-    expect(bot.state?.latestRecap?.text).toBe('状态回顾 v2')
-
-    /* 4. Partner panel visibility hidden: true -> false triggers refresh. */
-    renderWith(true)
-    await flush()
-    const callsWhileHidden = rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.state').length
-    renderWith(false)
-    await flush()
-    expect(rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.state').length).toBe(callsWhileHidden + 1)
+    expect(bot.history[0]?.rows).toMatchObject([{ seq: 1, role: 'user', text: '旧段问题' }])
   })
 
   it('aborts rollover and archives newId when auto-rollover selectModel fails (#3)', async () => {
@@ -515,7 +434,7 @@ describe('useBotConversation', () => {
       workspaceIdFor: () => 'ws-1',
       running: false,
       pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      botSettings: { cacheTtlMinutes: 60 },
     }))
 
     let bot = renderState()
@@ -580,7 +499,7 @@ describe('useBotConversation', () => {
       workspaceIdFor: () => 'ws-1',
       running: false,
       pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      botSettings: { cacheTtlMinutes: 60 },
     }))
 
     let bot = renderState()
@@ -589,15 +508,17 @@ describe('useBotConversation', () => {
     await flush()
     bot = renderState()
 
-    /* Even though state.current is 's-2' while UI still displays 's-1', 's-1' must NEVER be stitched into history,
-       and s-0's markerAt must use s-1's startedAt (1000) from the full segments list rather than s-2's (2000). */
+    // The host points at s-2, but s-1 is still displayed. Only s-0 may be prepended.
+    await bot.loadEarlier()
+    bot = renderState()
     expect(bot.history.map((segment) => segment.sessionId)).toEqual(['s-0'])
-    expect(bot.history[0]?.markerAt).toBe(1000)
-    expect(bot.hiddenSegments).toBe(0)
+    expect(bot.hasEarlier).toBe(false)
 
     /* Rollover fails at openSession AFTER bot.attach succeeded: must NOT archive 's-2'. */
-    const firstAttempt = await bot.rollover('context-full')
-    expect(firstAttempt).toBe(false)
+    const firstAttempt = bot.rollover('context-full')
+    const duringFailure = bot.onSubmit()
+    expect(await firstAttempt).toBe(false)
+    expect(await duringFailure).toEqual({ rolled: false, blocked: true })
     expect(archiveSession).not.toHaveBeenCalled()
     bot = renderState()
     expect(bot.rollingFailed).toBe(true)
@@ -610,90 +531,6 @@ describe('useBotConversation', () => {
     expect(rpcCall.mock.calls.filter(([, endpoint]) => endpoint === 'bot.attach')).toHaveLength(1)
     expect(openSession).toHaveBeenCalledTimes(2)
     expect(openSession).toHaveBeenLastCalledWith('s-2')
-  })
-
-  it('merges recaps monotonically so out-of-order bot.state and bot.check never regress latestRecap (#3)', async () => {
-    const r1 = { sessionId: 's-1', afterSeq: 5, text: '回顾 v1', createdAt: 1000 }
-    const r2 = { sessionId: 's-1', afterSeq: 10, text: '回顾 v2', createdAt: 2000 }
-    const r2Later = { sessionId: 's-1', afterSeq: 10, text: '回顾 v2b', createdAt: 2500 }
-    const seg2Recap = { sessionId: 's-2', afterSeq: 1, text: '新段回顾', createdAt: 3000 }
-
-    expect(mergeRecap(undefined, r1)).toBe(r1)
-    expect(mergeRecap(r1, undefined)).toBe(r1)
-    expect(mergeRecap(r2, r1)).toBe(r2)
-    expect(mergeRecap(r1, r2)).toBe(r2)
-    expect(mergeRecap(r2, r2Later)).toBe(r2Later)
-    expect(mergeRecap(r2Later, r2)).toBe(r2Later)
-    expect(mergeRecap(r2, seg2Recap)).toBe(seg2Recap)
-    expect(mergeRecap(seg2Recap, r2)).toBe(seg2Recap)
-
-    /* Out-of-order integration: bot.state starts first (with undefined latestRecap),
-       bot.check resolves mid-flight with r2, then stale bot.state resolves afterwards —
-       latestRecap must NOT regress back to undefined or older r1. */
-    let resolveStaleState!: (value: { ok: true; value: BotStateView }) => void
-    let stateCallCount = 0
-    let checkRecap = r2
-    const rpcCall = vi.fn((_channel: string, endpoint: string) => {
-      if (endpoint === 'bot.state') {
-        stateCallCount += 1
-        if (stateCallCount === 1) {
-          return Promise.resolve({ ok: true, value: baseState() })
-        }
-        return new Promise<{ ok: true; value: BotStateView }>((resolve) => {
-          resolveStaleState = resolve
-        })
-      }
-      if (endpoint === 'bot.check') {
-        return Promise.resolve({
-          ok: true,
-          value: { hasMessages: true, promptChanged: false, wrapUpRequested: false, latestRecap: checkRecap },
-        })
-      }
-      return Promise.resolve({ ok: true, value: {} })
-    })
-
-    const session = makeSession('s-1')
-    const ctx = {
-      connection: { rpc: { call: rpcCall } },
-      remote: { models: { catalog: vi.fn() }, session: { selectModel: vi.fn() } },
-      sessions: { binding: vi.fn(() => ({ session })) },
-      uiWorkspace: { createSession: vi.fn(), openSession: vi.fn() },
-      workspaces: { archiveSession: vi.fn() },
-    } as unknown as ShellContext
-
-    const renderState = () => runHook<BotConversationState>(() => useBotConversation({
-      ctx,
-      workspaceId: 'ws-1',
-      session,
-      workspaceIdFor: () => 'ws-1',
-      running: false,
-      pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
-    }))
-
-    let bot = renderState()
-    await flush()
-    bot = renderState()
-
-    /* Start a refresh that will resolve late with undefined latestRecap. */
-    const staleRefresh = bot.refresh()
-    /* Meanwhile onSubmit runs bot.check and populates r2. */
-    await bot.onSubmit()
-    bot = renderState()
-    expect(bot.state?.latestRecap).toEqual(r2)
-
-    /* Stale bot.state resolves with no latestRecap: r2 must be preserved! */
-    resolveStaleState({ ok: true, value: baseState() })
-    await staleRefresh
-    bot = renderState()
-    expect(bot.state?.latestRecap).toEqual(r2)
-    expect(bot.state?.recaps).toContainEqual(r2)
-
-    /* A subsequent stale bot.check carrying older r1 must NOT regress r2 either. */
-    checkRecap = r1
-    await bot.onSubmit()
-    bot = renderState()
-    expect(bot.state?.latestRecap).toEqual(r2)
   })
 
   it('re-attaches pendingOpenRef segment when retrying rollover with a different targetModel (#5)', async () => {
@@ -733,7 +570,7 @@ describe('useBotConversation', () => {
       workspaceIdFor: () => 'ws-1',
       running: false,
       pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      botSettings: { cacheTtlMinutes: 60 },
     }))
 
     let bot = renderState()
@@ -803,7 +640,7 @@ describe('useBotConversation', () => {
       workspaceIdFor: () => 'ws-1',
       running: false,
       pendingCount: 0,
-      botSettings: { idleRecapMinutes: 15, cacheTtlMinutes: 60 },
+      botSettings: { cacheTtlMinutes: 60 },
     }))
 
     let bot = renderState()
