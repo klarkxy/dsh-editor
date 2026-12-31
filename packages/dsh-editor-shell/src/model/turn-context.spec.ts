@@ -8,6 +8,7 @@ import {
   normalizeDocumentPath,
   rewriteAuthorRequest,
   sendTurnWithContext,
+  settleDeliveredTurns,
 } from './turn-context.ts'
 
 const doc = (text: string, savedText = text) => ({ path: '正文/001.md', text, savedText })
@@ -22,9 +23,21 @@ describe('diffDocumentChanges', () => {
     expect(diffDocumentChanges('一', '一\n二')).toEqual([{ line: 2, removed: '', added: '二' }])
   })
 
+  it('keeps a trailing deletion on the last existing line', () => {
+    expect(diffDocumentChanges('一\n二', '一')).toEqual([{ line: 1, removed: '二', added: '' }])
+    expect(diffDocumentChanges('一\n二\n三', '一')).toEqual([{ line: 1, removed: '二\n三', added: '' }])
+  })
+
   it('returns nothing when the text is identical', () => {
     expect(diffDocumentChanges('一\n二', '一\n二')).toEqual([])
     expect(diffDocumentChanges('', '')).toEqual([])
+  })
+
+  it('leaves out a blank line added or removed on its own', () => {
+    expect(diffDocumentChanges('一\n\n二', '一\n二')).toEqual([])
+    expect(diffDocumentChanges('一\n二', '一\n\n二')).toEqual([])
+    /* 拆段时整行被替换，空行随改后文本一起给出。 */
+    expect(diffDocumentChanges('甲乙', '甲\n\n乙')).toEqual([{ line: 1, removed: '甲乙', added: '甲\n\n乙' }])
   })
 
   it('keeps a moved paragraph as a deletion plus an insertion', () => {
@@ -64,6 +77,12 @@ describe('buildEditorTurnEnvelope', () => {
     expect(parseProjectContextEnvelope(JSON.stringify(envelope))).toEqual(envelope)
   })
 
+  it('stays parseable when only a blank line changed', () => {
+    const envelope = buildEditorTurnEnvelope({ userRequest: '改', document: doc('一\n二'), baseline: '一\n\n二' })
+    expect(envelope?.active_document).toEqual({ status: 'unchanged', unsaved: false })
+    expect(parseProjectContextEnvelope(JSON.stringify(envelope))).toEqual(envelope)
+  })
+
   it('normalizes backslashes and refuses paths that cannot travel', () => {
     expect(buildEditorTurnEnvelope({ userRequest: 'x', document: { path: '正文\\001.md', text: '', savedText: '' } })?.active_path)
       .toBe('正文/001.md')
@@ -100,21 +119,18 @@ describe('buildEditorTurnEnvelope', () => {
 })
 
 describe('createTurnBaselineStore', () => {
-  it('compares with the last accepted send and repeats changes after a failed send', () => {
+  it('compares with the last committed send', () => {
     const store = createTurnBaselineStore()
     const first = store.prepare('w1', '第一轮', doc('一\n二'))
     expect(JSON.parse(first.text)).toMatchObject({ user_request: '第一轮', active_document: { status: 'unknown' } })
     first.commit()
 
-    const failed = store.prepare('w1', '第二轮', doc('一\n二改'))
-    expect(JSON.parse(failed.text).active_document).toMatchObject({
+    const second = store.prepare('w1', '第二轮', doc('一\n二改'))
+    expect(JSON.parse(second.text).active_document).toMatchObject({
       status: 'changed',
       changes: [{ line: 2, removed: '二', added: '二改' }],
     })
-    /* 未提交：基线不动，重试仍带上同一处变化。 */
-    const retried = store.prepare('w1', '第二轮', doc('一\n二改'))
-    expect(retried.text).toBe(failed.text)
-    retried.commit()
+    second.commit()
 
     expect(JSON.parse(store.prepare('w1', '第三轮', doc('一\n二改')).text).active_document)
       .toEqual({ status: 'unchanged', unsaved: false })
@@ -132,8 +148,18 @@ describe('createTurnBaselineStore', () => {
 
   it('sends the plain request without a document or with a path that cannot travel', () => {
     const store = createTurnBaselineStore()
-    expect(store.prepare('w1', '只说话').text).toBe('只说话')
-    expect(store.prepare('w1', '只说话', { path: 'C:/x.md', text: '', savedText: '' }).text).toBe('只说话')
+    expect(store.prepare('w1', '只说话')).toMatchObject({ text: '只说话', tracked: false })
+    expect(store.prepare('w1', '只说话', { path: 'C:/x.md', text: '', savedText: '' })).toMatchObject({ text: '只说话', tracked: false })
+  })
+
+  it('keeps sending envelopes after a turn that only moved a blank line', () => {
+    const store = createTurnBaselineStore()
+    store.prepare('w1', '一', doc('一\n\n二')).commit()
+    const blank = store.prepare('w1', '二', doc('一\n二'))
+    expect(parseProjectContextEnvelope(blank.text)).toBeDefined()
+    blank.commit()
+    expect(JSON.parse(store.prepare('w1', '三', doc('一\n二改')).text).active_document.changes)
+      .toEqual([{ line: 2, removed: '二', added: '二改' }])
   })
 
   it('evicts the oldest document beyond the per-work limit', () => {
@@ -147,39 +173,81 @@ describe('createTurnBaselineStore', () => {
 })
 
 describe('sendTurnWithContext', () => {
-  it('wraps the request, advances on acceptance, and repeats the changes after a rejected send', async () => {
+  const harness = () => {
     const store = createTurnBaselineStore()
     const sent: string[] = []
-    let accepted = false
+    let accepted = true
     const send = async (wire: string) => { sent.push(wire); return { ok: accepted } }
-    const turn = (userRequest: string, text: string) => sendTurnWithContext({ scope: 'w1', userRequest, document: doc(text), send, store })
+    const turn = (userRequest: string, text: string) => sendTurnWithContext({
+      scope: 'w1', userRequest, document: doc(text), seenRowKeys: ['s1:user:1'], send, store,
+    })
+    const row = (id: string, text: string) => ({ id, role: 'user', text })
+    return { store, sent, turn, row, setAccepted: (value: boolean) => { accepted = value } }
+  }
+
+  it('advances the baseline only once the request shows up in the conversation', async () => {
+    const { store, sent, turn, row, setAccepted } = harness()
+    const status = (index: number) => JSON.parse(sent[index]!).active_document
 
     await turn('一', '甲')
-    expect(JSON.parse(sent[0]!).active_document.status).toBe('unknown')
+    expect(status(0).status).toBe('unknown')
+    /* 接受不等于送达：对话里已有的同名旧行不算，基线不动。 */
+    store.deliver('w1', 's1', [row('user:1', '一')])
     await turn('二', '甲改')
-    expect(JSON.parse(sent[1]!).active_document.status).toBe('unknown')
+    expect(status(1).status).toBe('unknown')
+    store.deliver('w1', 's1', [row('user:1', '一'), row('user:2', '二')])
+    await turn('三', '甲再改')
+    expect(status(2).changes).toEqual([{ line: 1, removed: '甲改', added: '甲再改' }])
 
-    accepted = true
-    await turn('三', '甲改')
-    expect(JSON.parse(sent[2]!).active_document.status).toBe('unknown')
-    await turn('四', '甲再改')
-    expect(JSON.parse(sent[3]!).active_document.changes).toEqual([{ line: 1, removed: '甲改', added: '甲再改' }])
-
-    accepted = false
+    setAccepted(false)
+    await turn('四', '甲三改')
+    expect(status(3).changes).toEqual([{ line: 1, removed: '甲改', added: '甲三改' }])
+    setAccepted(true)
     await turn('五', '甲三改')
-    expect(JSON.parse(sent[4]!).active_document.changes).toEqual([{ line: 1, removed: '甲再改', added: '甲三改' }])
-    accepted = true
+    expect(status(4).changes).toEqual([{ line: 1, removed: '甲改', added: '甲三改' }])
+    store.deliver('w1', 's1', [row('user:1', '一'), row('user:2', '二'), row('user:3', '三'), row('user:5', '五')])
     await turn('六', '甲三改')
-    expect(JSON.parse(sent[5]!).active_document.changes).toEqual([{ line: 1, removed: '甲再改', added: '甲三改' }])
-    await turn('七', '甲三改')
-    expect(JSON.parse(sent[6]!).active_document.status).toBe('unchanged')
+    expect(status(5).status).toBe('unchanged')
+  })
+
+  it('re-reports the changes of a queued message the author removes', async () => {
+    const { store, sent, turn, row } = harness()
+    await turn('一', '甲')
+    store.deliver('w1', 's1', [row('user:1', '一'), row('user:2', '一')])
+    /* 搭档运行中排队、随后被作者移除：这条消息从未进入对话。 */
+    await turn('二', '甲改')
+    store.deliver('w1', 's1', [row('user:1', '一'), row('user:2', '一')])
+    await turn('三', '甲改')
+    expect(JSON.parse(sent[2]!).active_document.changes).toEqual([{ line: 1, removed: '甲', added: '甲改' }])
   })
 
   it('sends the plain request when no document is open', async () => {
     const sent: string[] = []
-    const result = await sendTurnWithContext({ scope: 'w1', userRequest: '只说话', send: async (wire) => { sent.push(wire); return { ok: true } } })
+    const result = await sendTurnWithContext({
+      scope: 'w1', userRequest: '只说话', seenRowKeys: [],
+      send: async (wire) => { sent.push(wire); return { ok: true } },
+    })
     expect(sent).toEqual(['只说话'])
     expect(result).toEqual({ ok: true })
+  })
+})
+
+describe('settleDeliveredTurns', () => {
+  it('settles one waiting turn per new row and treats another session as new', () => {
+    const committed: string[] = []
+    const turn = (request: string, name: string) => ({
+      request,
+      seen: new Set(['s1:user:1']),
+      commit: () => { committed.push(name) },
+    })
+    const pending = [turn('继续', 'first'), turn('继续', 'second'), turn('别的', 'third')]
+    const rows = [{ id: 'user:1', role: 'user', text: '继续' }, { id: 'user:2', role: 'user', text: '继续' }]
+
+    expect(settleDeliveredTurns(pending, 's1', rows)).toEqual([pending[1], pending[2]])
+    expect(committed).toEqual(['first'])
+    expect(settleDeliveredTurns(pending, 's2', rows)).toEqual([pending[2]])
+    expect(committed).toEqual(['first', 'first', 'second'])
+    expect(settleDeliveredTurns([], 's1', rows)).toEqual([])
   })
 })
 

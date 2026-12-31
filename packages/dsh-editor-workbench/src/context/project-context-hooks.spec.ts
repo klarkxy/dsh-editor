@@ -56,10 +56,14 @@ describe('rules and history on the actual host contracts', () => {
     expect(retireLegacyContext(resumed)).toBe(0)
     expect(resumed.deriveMessages()).toEqual(s.deriveMessages())
   })
-  it('does not transform V3 or plain user JSON', () => {
+  it('does not transform V3, V4 or plain user JSON', () => {
     const s = session()
-    for (const text of ['{"version":2}', '{"schema":"dsh-editor.project-context","version":3,"user_request":"继续"}']) s.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }), { surfaceOp: 'append' })
+    const turn = JSON.stringify({ schema: 'dsh-editor.project-context', version: 4, user_request: '接着写', active_path: '正文/001.md', active_document: { status: 'changed', unsaved: true, changes: [{ line: 2, removed: '二', added: '二改' }] } })
+    const texts = ['{"version":2}', '{"schema":"dsh-editor.project-context","version":3,"user_request":"继续"}', turn]
+    for (const text of texts) s.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }), { surfaceOp: 'append' })
     expect(retireLegacyContext(s)).toBe(0)
+    expect(s.deriveMessages().map(m => m.content[0])).toEqual(texts.map(text => ({ type: 'text', text })))
+    expect(JSON.stringify(s.deriveMessages())).toContain('active_document')
   })
   it('loads current root rules once, preserving literal templates and global preferences', async () => {
     const files = createMemoryContext({ 'AGENTS.md': '规则 {{model}} 与 {{ 未闭合', '世界书/不要读.md': 'SECRET' })

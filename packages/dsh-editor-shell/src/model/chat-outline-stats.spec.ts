@@ -59,6 +59,21 @@ describe('parseTurnOutline & formatOutlineState', () => {
       ],
     })
   })
+
+  it('shows the author request of an editor envelope, also from a truncated official preview', () => {
+    const envelope = JSON.stringify({
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'changed', unsaved: true, changes: [{ line: 2, removed: '二', added: '二改' }] },
+    })
+    expect(sanitizeOutlinePrompt(envelope)).toBe('接着写')
+    expect(sanitizeOutlinePrompt(envelope.slice(0, envelope.indexOf(',"active_path"')))).toBe('接着写')
+    expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_req')).toBe('')
+    expect(sanitizeOutlinePrompt('第一轮提问')).toBe('第一轮提问')
+    expect(sanitizeOutlinePrompt({ schema: 'dsh-editor.project-context' })).toBe('')
+  })
 })
 
 describe('parseSessionStats & formatStatsState', () => {

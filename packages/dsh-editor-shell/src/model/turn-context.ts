@@ -14,13 +14,23 @@ export type ActiveDocumentSnapshot = { path: string; text: string; savedText: st
 export type PreparedTurn = {
   /** Wire text for the author message: the plain request, or the per-turn envelope. */
   text: string
-  /** Call once the host accepted the message; until then the baseline stays so the same changes are reported again. */
+  /** True when the turn carries document context, so its delivery decides the next baseline. */
+  tracked: boolean
+  /** Records the document state this turn reported. */
   commit(): void
 }
 
+export type TurnRow = { id: string; role: string; text: string }
+
+type PendingTurn = { request: string; seen: ReadonlySet<string>; commit(): void }
+
 export type TurnBaselineStore = {
-  /** `scope` identifies the work, so the comparison is with the previous turn and not with the previous chat mount. */
+  /** `scope` identifies the work, so the comparison is with the previous delivered turn and not with the previous chat mount. */
   prepare(scope: string, userRequest: string, document?: ActiveDocumentSnapshot): PreparedTurn
+  /** Registers an accepted turn; its baseline advances only once the request shows up in the conversation. */
+  accept(scope: string, request: string, prepared: PreparedTurn, seenRowKeys: Iterable<string>): void
+  /** Settles registered turns against the author rows currently in the conversation. */
+  deliver(scope: string, sessionId: string, rows: readonly TurnRow[]): void
 }
 
 /** Upper bound for the exact line diff; larger rewrites are reported as one replaced region. */
@@ -28,6 +38,8 @@ const MAX_LCS_CELLS = 1_000_000
 const MAX_DOCUMENTS_PER_SCOPE = 8
 const MAX_SCOPES = 4
 const MAX_CHARS_PER_SCOPE = 2_000_000
+/** Older waiting turns are dropped; their changes are then reported again, which is safe. */
+const MAX_PENDING_PER_SCOPE = 16
 
 export function normalizeDocumentPath(path: string): string | undefined {
   const normalized = path.replace(/\\/g, '/')
@@ -63,7 +75,11 @@ function lcsOps(left: readonly string[], right: readonly string[]): DiffOp[] {
   return ops
 }
 
-/** Line-level changes between two document states; `line` is 1-based in the current document. */
+/**
+ * Line-level changes between two document states. `line` is 1-based in the current
+ * document and always points at an existing line; a blank line added or removed on its
+ * own carries no text and is left out.
+ */
 export function diffDocumentChanges(before: string, after: string): EditorTurnChange[] {
   const left = splitLines(before)
   const right = splitLines(after)
@@ -85,9 +101,12 @@ export function diffDocumentChanges(before: string, after: string): EditorTurnCh
   let hunkLine = line
   const flush = () => {
     if (!removed.length && !added.length) return
-    changes.push({ line: hunkLine, removed: removed.join('\n'), added: added.join('\n') })
+    const removedText = removed.join('\n')
+    const addedText = added.join('\n')
     removed = []
     added = []
+    if (!removedText && !addedText) return
+    changes.push({ line: Math.min(hunkLine, right.length), removed: removedText, added: addedText })
   }
   for (const op of ops) {
     if (op.kind === 'equal') { flush(); line++; continue }
@@ -163,40 +182,73 @@ export function rewriteAuthorRequest(wireText: string, nextRequest: string): str
   return JSON.stringify({ ...envelope, user_request: nextRequest })
 }
 
+/**
+ * Commits the registered turns whose request arrived as an author row the turn had not
+ * seen when it was sent; returns the ones still waiting. Each new row settles one turn.
+ */
+export function settleDeliveredTurns(pending: readonly PendingTurn[], sessionId: string, rows: readonly TurnRow[]): PendingTurn[] {
+  if (!pending.length) return []
+  const consumed = new Set<string>()
+  const waiting: PendingTurn[] = []
+  for (const entry of pending) {
+    const request = entry.request.trim()
+    const hit = rows.find((row) => row.role === 'user'
+      && !consumed.has(row.id)
+      && !entry.seen.has(`${sessionId}:${row.id}`)
+      && row.text.trim() === request)
+    if (hit) { consumed.add(hit.id); entry.commit() }
+    else waiting.push(entry)
+  }
+  return waiting
+}
+
 export function createTurnBaselineStore(): TurnBaselineStore {
   const scopes = new Map<string, Map<string, string>>()
+  const waiting = new Map<string, PendingTurn[]>()
+  const remember = (scope: string, path: string, text: string) => {
+    let documents = scopes.get(scope)
+    if (!documents) { documents = new Map(); scopes.set(scope, documents) }
+    documents.delete(path)
+    documents.set(path, text)
+    let chars = 0
+    for (const value of documents.values()) chars += value.length
+    while (documents.size > MAX_DOCUMENTS_PER_SCOPE || (chars > MAX_CHARS_PER_SCOPE && documents.size > 1)) {
+      const oldest = documents.keys().next()
+      if (oldest.done) break
+      chars -= documents.get(oldest.value)!.length
+      documents.delete(oldest.value)
+    }
+    while (scopes.size > MAX_SCOPES) {
+      const oldest = scopes.keys().next()
+      if (oldest.done) break
+      scopes.delete(oldest.value)
+    }
+  }
   return {
     prepare(scope, userRequest, document) {
       const path = document ? normalizeDocumentPath(document.path) : undefined
-      const envelope = document && path
-        ? buildEditorTurnEnvelope({ userRequest, document, baseline: scopes.get(scope)?.get(path) })
-        : undefined
+      if (!document || !path) return { text: userRequest, tracked: false, commit() {} }
+      const envelope = buildEditorTurnEnvelope({ userRequest, document, baseline: scopes.get(scope)?.get(path) })
       const text = envelope ? JSON.stringify(envelope) : ''
-      /* A malformed envelope would replace the author message with noise; send the plain request instead. */
-      if (!document || !envelope || !path || !parseProjectContextEnvelope(text)) return { text: userRequest, commit() {} }
-      const textAtSend = document.text
-      return {
-        text,
-        commit() {
-          let documents = scopes.get(scope)
-          if (!documents) { documents = new Map(); scopes.set(scope, documents) }
-          documents.delete(path)
-          documents.set(path, textAtSend)
-          let chars = 0
-          for (const value of documents.values()) chars += value.length
-          while (documents.size > MAX_DOCUMENTS_PER_SCOPE || (chars > MAX_CHARS_PER_SCOPE && documents.size > 1)) {
-            const oldest = documents.keys().next()
-            if (oldest.done) break
-            chars -= documents.get(oldest.value)!.length
-            documents.delete(oldest.value)
-          }
-          while (scopes.size > MAX_SCOPES) {
-            const oldest = scopes.keys().next()
-            if (oldest.done) break
-            scopes.delete(oldest.value)
-          }
-        },
-      }
+      const commit = () => remember(scope, path, document.text)
+      if (envelope && parseProjectContextEnvelope(text)) return { text, tracked: true, commit }
+      /* 变化没能通过信封校验时只报路径：模型据此读文件，基线照常推进，避免此后每轮都退回纯文本。 */
+      const bare = JSON.stringify({ schema: PROJECT_CONTEXT_SCHEMA, version: EDITOR_TURN_ENVELOPE_VERSION, user_request: userRequest, active_path: path })
+      if (!parseProjectContextEnvelope(bare)) return { text: userRequest, tracked: false, commit() {} }
+      return { text: bare, tracked: true, commit }
+    },
+    accept(scope, request, prepared, seenRowKeys) {
+      if (!prepared.tracked) return
+      const list = waiting.get(scope) ?? []
+      list.push({ request, seen: new Set(seenRowKeys), commit: prepared.commit })
+      waiting.set(scope, list.slice(-MAX_PENDING_PER_SCOPE))
+    },
+    deliver(scope, sessionId, rows) {
+      const list = waiting.get(scope)
+      if (!list?.length) return
+      const rest = settleDeliveredTurns(list, sessionId, rows)
+      if (rest.length) waiting.set(scope, rest)
+      else waiting.delete(scope)
     },
   }
 }
@@ -204,16 +256,23 @@ export function createTurnBaselineStore(): TurnBaselineStore {
 /** Shared across chat mounts and segment rollovers: "since the previous turn" must survive both. */
 export const editorTurnBaselines = createTurnBaselineStore()
 
-/** Reads the editor at send time, wraps the request, and advances the baseline only once the host accepted it. */
+/**
+ * Reads the editor at send time and wraps the request. Host acceptance only registers the
+ * turn; the baseline moves when the chat observes the request in the conversation, so a
+ * rejected send or a queued message the author removes reports its changes again.
+ */
 export async function sendTurnWithContext(input: {
   scope: string
   userRequest: string
   document?: ActiveDocumentSnapshot
+  /** Keys (`sessionId:rowId`) of the rows already in the conversation of the session being sent to. */
+  seenRowKeys: Iterable<string>
   send(wireText: string): Promise<{ ok: boolean } | undefined>
   store?: TurnBaselineStore
 }): Promise<{ ok: boolean } | undefined> {
-  const prepared = (input.store ?? editorTurnBaselines).prepare(input.scope, input.userRequest, input.document)
+  const store = input.store ?? editorTurnBaselines
+  const prepared = store.prepare(input.scope, input.userRequest, input.document)
   const result = await input.send(prepared.text)
-  if (result?.ok) prepared.commit()
+  if (result?.ok) store.accept(input.scope, input.userRequest, prepared, input.seenRowKeys)
   return result
 }

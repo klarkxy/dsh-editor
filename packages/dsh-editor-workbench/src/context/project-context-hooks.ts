@@ -28,7 +28,8 @@ export function retireLegacyContext(session: Pick<Session, 'surface' | 'eventAt'
     const block = event.data.content[0]
     if (block?.type !== 'text') continue
     const envelope = parseProjectContextEnvelope(block.text)
-    if (!envelope || envelope.version === 3) continue
+    /* V3 任务坐标与 V4 每轮信封都按原样交给模型；只退役 V1/V2 的旧注入包。 */
+    if (!envelope || !('project_context' in envelope)) continue
     session.append('user/message', createUserMessage({ source: event.data.source, content: [{ type: 'text', text: envelope.user_request }] }), {
       surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq],
     })

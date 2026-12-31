@@ -1,4 +1,4 @@
-import { BOT_INIT_SENTINEL } from 'dsh-editor-workbench/contracts'
+import { BOT_INIT_SENTINEL, parseProjectContextEnvelope } from 'dsh-editor-workbench/contracts'
 import type { SessionStatsProjection, TurnOutlineEntry } from '../dsh-compat.ts'
 import type { Locale } from '../i18n/index.ts'
 
@@ -45,13 +45,29 @@ function normalizePreview(text: unknown): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+const ENVELOPE_PREFIX = '{"schema":"dsh-editor.project-context"'
+
+/**
+ * Author requests travel inside an editor envelope. The outline shows the request,
+ * also when the official projection only kept a truncated prefix of the envelope.
+ */
+function outlineRequestText(text: string): string {
+  const envelope = parseProjectContextEnvelope(text)
+  if (envelope) return envelope.user_request
+  if (!text.trimStart().startsWith(ENVELOPE_PREFIX)) return text
+  const match = /"user_request"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
+  if (!match) return ''
+  try { return JSON.parse(match[1]!) as string } catch { return '' }
+}
+
 /**
  * Official `turnOutline` does not know Editor-owned hidden prompts.
  * Drop work-init (and truncated prefixes of that sentinel) so the outline
  * does not re-expose text that `chatRows` already hides.
  */
 export function sanitizeOutlinePrompt(text: unknown): string {
-  const normalized = normalizePreview(text)
+  if (typeof text !== 'string') return ''
+  const normalized = normalizePreview(outlineRequestText(text))
   if (!normalized) return ''
   if (normalized.startsWith(BOT_INIT_SENTINEL)) return ''
   if (normalized.startsWith('【DSH') && BOT_INIT_SENTINEL.startsWith(normalized)) return ''
