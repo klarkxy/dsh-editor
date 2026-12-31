@@ -1,5 +1,7 @@
 import type { ReactElement, ReactNode } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { createMessageCardRegistry } from '../seats.ts'
+import type { ShellMessageCardContext, ShellMessageCardPayload } from '../seats.ts'
 import {
   ChatProcessBlock,
   ChatRowView,
@@ -16,6 +18,7 @@ import '../app/assistant/assistant.styles.ts'
 import {
   clusterChatRows,
   isChatStepRow,
+  messageCardFor,
   processDetailRows,
   stepPreview,
   toolStepTitle,
@@ -330,5 +333,97 @@ describe('message quotes in ChatRowView and UserBubbleText', () => {
     expect(html).toContain('data-chat-quote-source=""')
     expect(html).toContain('data-testid="dsh-chat-assistant-body"')
     expect(html).toContain('可以先收紧第一段的动作描写。')
+  })
+})
+
+describe('deep-view message card lookup and payload', () => {
+  const cardContext: ShellMessageCardContext = {
+    sessionId: 'session-1',
+    locale: 'zh',
+    onApplied: () => {},
+    refresh: () => {},
+    note: () => {},
+  }
+
+  it('matches by tool name first and falls back to meta.owner for history rows', () => {
+    const registry = createMessageCardRegistry()
+    const showView = { toolName: 'show_view', owners: ['dsh-deep-view'], render: () => null }
+    const canvas = { toolName: 'show_canvas', owners: ['deep-view/canvas'], render: () => null }
+    registry.register(showView)
+    registry.register(canvas)
+    expect(messageCardFor(row({ id: 'a', role: 'tool', text: '', toolName: 'show_view' }), registry)).toBe(showView)
+    expect(messageCardFor(row({ id: 'b', role: 'tool', text: '', meta: { owner: 'deep-view/canvas' } }), registry)).toBe(canvas)
+    expect(messageCardFor(row({ id: 'c', role: 'tool', text: '', meta: { owner: 'dsh-deep-view' } }), registry)).toBe(showView)
+    expect(messageCardFor(row({ id: 'd', role: 'tool', text: '', meta: { owner: 'other' } }), registry)).toBeUndefined()
+    expect(messageCardFor(row({ id: 'e', role: 'tool', text: '', meta: 'not-an-object' }), registry)).toBeUndefined()
+    expect(messageCardFor(row({ id: 'f', role: 'tool', text: '', toolName: 'show_view' }))).toBeUndefined()
+
+    /* A row claimed by a card is not folded into a process step group. */
+    expect(isChatStepRow(row({ id: 'g', role: 'tool', text: '', toolName: 'show_view', content: 'ok' }), registry)).toBe(false)
+    expect(isChatStepRow(row({ id: 'h', role: 'tool', text: '', meta: { owner: 'deep-view/canvas' }, content: 'ok' }), registry)).toBe(false)
+    expect(isChatStepRow(row({ id: 'i', role: 'tool', text: '', toolName: 'read', content: 'ok' }), registry)).toBe(true)
+  })
+
+  it('hands a registered card the call id, meta, answer, argsRaw and error flag', () => {
+    const registry = createMessageCardRegistry()
+    const render = vi.fn((_props: ShellMessageCardPayload) => null)
+    registry.register({ toolName: 'ask_view', owners: ['dsh-deep-view'], render })
+    const meta = { owner: 'dsh-deep-view', version: 1, viewId: 'v1', awaitReply: true }
+    const answer = { id: 'v1', action: 'submit', values: { pick: 'a' } }
+    const html = renderToStaticMarkup(createElement(ChatRowView, {
+      row: row({
+        id: 'tool-result:2', seq: 2, role: 'tool', text: '等待回答', toolName: 'ask_view',
+        callId: 'call-1', meta, answer, argsRaw: '{"title":"选一个"}', isError: false,
+      }),
+      ctx: {} as never,
+      sessionId: 'session-1',
+      locale: 'zh',
+      cardTick: 0,
+      enter: false,
+      messageCards: registry,
+      messageCardContext: cardContext,
+      onApplied: () => {},
+    }))
+    expect(render).toHaveBeenCalledTimes(1)
+    expect(render.mock.calls[0]?.[0]).toEqual({
+      result: '等待回答',
+      context: cardContext,
+      callId: 'call-1',
+      meta,
+      answer,
+      argsRaw: '{"title":"选一个"}',
+      isError: false,
+    })
+    /* render returned null: Chat keeps the default tool row. */
+    expect(html).toContain('<article class="chat-row tool">')
+    expect(html).toContain('等待回答')
+  })
+
+  it('renders a card found by owner when the tool name is gone', () => {
+    const registry = createMessageCardRegistry()
+    registry.register({
+      toolName: 'show_widget',
+      owners: ['deep-view/widget'],
+      render: (props: ShellMessageCardPayload) => createElement('div', {
+        'data-deep-view-card': String(props.callId),
+        'data-has-meta': String(props.meta !== undefined),
+      }),
+    })
+    const html = renderToStaticMarkup(createElement(ChatRowView, {
+      row: row({
+        id: 'tool-result:9', seq: 9, role: 'tool', text: '已展示',
+        callId: 'call-9', meta: { owner: 'deep-view/widget', version: 1, viewId: 'w1' }, isError: false,
+      }),
+      ctx: {} as never,
+      sessionId: 'session-1',
+      locale: 'zh',
+      cardTick: 0,
+      enter: false,
+      messageCards: registry,
+      messageCardContext: cardContext,
+      onApplied: () => {},
+    }))
+    expect(html).toContain('data-deep-view-card="call-9"')
+    expect(html).toContain('data-has-meta="true"')
   })
 })

@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Box, ChevronRightIcon, EmptyState, ListRow, ToolIcon } from '../ui/index.ts'
-import type { SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
+import type { EditorSessionReference, SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
 import type { CompletionPreference, EditorCoreHandle, EditorCoreStatus } from 'dsh-manuscript/client/editor-core'
 import { CENTER_OVERLAYS_SLOT, SIDEBAR_TOOLS_SLOT } from '../root-registration.ts'
 import type { ShellCommandRegistry, ShellProposalCardProps, ShellToolSeatContext } from '../seats.ts'
@@ -171,6 +171,7 @@ export const ChatColumn = memo(function ChatColumn(props: {
   activePath?: string
   getActiveDocTitle?(): string | undefined
   renderSlot?: SettingsRenderSlot
+  sessionRef?: EditorSessionReference | null
   hidden: boolean
   overlay?: boolean
   onConfigure(): void
@@ -193,6 +194,7 @@ export const ChatColumn = memo(function ChatColumn(props: {
         activePath={props.activePath}
         getActiveDocTitle={props.getActiveDocTitle}
         renderSlot={props.renderSlot}
+        sessionRef={props.sessionRef}
         hidden={props.hidden}
         overlay={props.overlay}
         onConfigure={props.onConfigure}

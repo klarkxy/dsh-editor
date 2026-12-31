@@ -240,16 +240,43 @@ export type ShellMessageCardContext = {
   note(message: string): void
 }
 
+/**
+ * Data Chat hands to a registered tool card for one row or running call.
+ * The first two fields are the original contract; the rest expose the DSH
+ * presentation facts a view card needs (tool-result `meta`, the committed
+ * answer, and pending call arguments).
+ */
+export type ShellMessageCardPayload = {
+  /** The payload Chat already has for the row: the parsed receipt, otherwise the raw body/text. */
+  result: unknown
+  context: ShellMessageCardContext
+  /** DSH tool-result or running call id. */
+  callId?: string
+  /** DSH tool-result `meta` (`output.presentationMeta`) when the result persisted one. */
+  meta?: unknown
+  /** Committed answer for this card: `meta.answer`, or the following user message's `source.deepView.answer`. */
+  answer?: unknown
+  /** Raw running-call arguments while the tool result is pending. */
+  argsRaw?: string
+  /** The settled tool result was flagged as an error. */
+  isError?: boolean
+  /** True while the card renders a running call that has no tool-result node yet. */
+  pending?: boolean
+}
+
 export type ShellMessageCard = {
-  /** `node.call.name` on the conversation tool-result; Chat looks up cards by this key only. */
+  /** `node.call.name` on the conversation tool-result; Chat looks up cards by this key. */
   toolName: string
   /**
-   * Render that tool's result. `result` is the payload Chat already has for the row:
-   * the parsed receipt when the adapter recognized one, otherwise the raw body/text.
-   * A node replaces the default tool row. `null` declines this payload and Chat
-   * keeps the default tool row.
+   * Optional `meta.owner` values this card renders for history rows whose
+   * `node.call` is gone. Chat matches by owner only when the tool name is unknown.
    */
-  render(props: { result: unknown; context: ShellMessageCardContext }): ReactNode | null
+  owners?: readonly string[]
+  /**
+   * Render that tool's result. A node replaces the default tool row. `null`
+   * declines this payload and Chat keeps the default tool row.
+   */
+  render(props: ShellMessageCardPayload): ReactNode | null
 }
 
 export type ShellMessageCardRegistry = {
@@ -257,6 +284,8 @@ export type ShellMessageCardRegistry = {
   register(card: ShellMessageCard): () => void
   /** The card for this tool, or `undefined` when none is registered. */
   get(toolName: string): ShellMessageCard | undefined
+  /** The card claiming `meta.owner`, or `undefined` when none is registered. */
+  getByOwner(owner: string): ShellMessageCard | undefined
   /** Notify Chat (or tests) after register/dispose. Returns an unsubscribe function. */
   subscribe(listener: () => void): () => void
 }
@@ -323,6 +352,12 @@ export function createMessageCardRegistry(): ShellMessageCardRegistry {
     },
     get(toolName) {
       return cards.get(toolName)
+    },
+    getByOwner(owner) {
+      for (const card of cards.values()) {
+        if (card.owners?.includes(owner)) return card
+      }
+      return undefined
     },
     subscribe(listener) {
       listeners.add(listener)

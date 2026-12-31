@@ -17,6 +17,7 @@ import { type ShellContext } from './client/shared.ts'
 import { registerShellRoot } from './client/root.tsx'
 import { provideEditorUiWorkspace } from './client/ui-workspace.ts'
 import { bindOfficialConversation } from './client/chat.tsx'
+import { registerDeepViewMessageCards, type DeepViewCardsService } from './client/deep-view-cards.tsx'
 import { COMMANDS_SERVICE, MESSAGE_CARDS_SERVICE, createCommandRegistry, createMessageCardRegistry } from './seats.ts'
 
 export const name = 'dsh-editor-shell-client'
@@ -126,6 +127,13 @@ export function apply(ctx: Context): void {
     const messageCards = createMessageCardRegistry()
     ctx.provide(COMMANDS_SERVICE, commands)
     ctx.provide(MESSAGE_CARDS_SERVICE, messageCards)
+    /* Deep-view cards exist only while the plugin's client service is active; without
+       it nothing registers and the chat keeps plain code fences and default tool rows. */
+    ctx.inject(['dshDeepView'], (deepCtx) => {
+      const service = (deepCtx as { dshDeepView?: DeepViewCardsService }).dshDeepView
+      if (!service || typeof service.Card !== 'function') return
+      return registerDeepViewMessageCards(messageCards, service)
+    })
     ctx.inject(['sidebarRight'], (previewCtx) => registerShellRoot(previewCtx as ShellContext, {
       writingScope,
       migrateWriting: migrateWritingPreferences,

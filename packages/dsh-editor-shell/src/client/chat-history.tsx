@@ -1,7 +1,7 @@
 import { Component, Fragment, useEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { Box, Button, Flex, isImeEvent, Notice, ScrollArea, Text, TextArea } from '../ui/index.ts'
-import { resumeQueue, toolCallObject, toolRunningKey, turnFailureCopy, updateQueue, type PendingInteraction, type partialView } from '../adapter.ts'
-import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle } from '../dsh-compat.ts'
+import { resumeQueue, runningCallRow, toolCallObject, toolRunningKey, turnFailureCopy, updateQueue, type PendingInteraction, type partialView } from '../adapter.ts'
+import type { ChatTranscript, EditorSessionReference, QueueAction, SessionFace, SessionId, SessionLifecycle } from '../dsh-compat.ts'
 import type { DurableQueueItem } from '../model/submission-policy.ts'
 import type { ProjectContextReceiptBundle } from 'dsh-editor-workbench/contracts'
 import type { ShellMessageCardContext, ShellMessageCardRegistry } from '../seats.ts'
@@ -28,6 +28,8 @@ type ChatHistoryProps = {
   locale: Locale
   hidden: boolean
   renderSlot?: SettingsRenderSlot
+  /** Retained session reference for session-scoped slots (fence layers). */
+  sessionRef?: EditorSessionReference | null
   snapshot: SessionLifecycle & { hasMore?: boolean; loadingOlder?: boolean }
   historyRef: RefObject<HTMLDivElement>
   bottomPinnedRef: MutableRefObject<boolean>
@@ -361,19 +363,35 @@ export function ChatQueueSection({
 
 /** Render the transcript without owning its subscription or scroll-follow lifetime. */
 export function ChatHistory({
-  ctx, session, locale, hidden, renderSlot, snapshot, historyRef, bottomPinnedRef, historyBlocks,
+  ctx, session, locale, hidden, renderSlot, sessionRef, snapshot, historyRef, bottomPinnedRef, historyBlocks,
   messageCards, messageCardTick, messageCardContext, handleApplied, isNewMessage, partial,
   hasPartial, visibleCalls, queuedSubmissions, durableQueued, durableSteering, pendingItems, outgoing, outgoingIsCanonical,
   hasTurnError, turnSeqByRowId, empty, stitched, firstRowKey, onHistoryScroll, retryHistory,
 }: ChatHistoryProps) {
   const liveOpen = snapshot.running
   const liveSteps = <Fragment>
-    {visibleCalls.map((call) => <ChatStepItem
-      key={`running:${call.callId}`}
-      className="tool"
-      busy
-      label={t(toolRunningKey(call.name))}
-      preview={toolCallObject(call.name, call.argsRaw)} />)}
+    {visibleCalls.map((call) => {
+      /* A registered card (deep-view ask_view/show_view) must mount while the call is
+         still running: a blocking ask_view only resolves through its live card. */
+      const card = messageCards?.get(call.name)
+      if (card) {
+        const row = runningCallRow(call)
+        const rendered = card.render({
+          result: undefined,
+          context: messageCardContext,
+          ...(row.callId !== undefined ? { callId: row.callId } : {}),
+          ...(row.argsRaw !== undefined ? { argsRaw: row.argsRaw } : {}),
+          pending: true,
+        })
+        if (rendered != null) return <Fragment key={`running:${call.callId}`}>{rendered}</Fragment>
+      }
+      return <ChatStepItem
+        key={`running:${call.callId}`}
+        className="tool"
+        busy
+        label={t(toolRunningKey(call.name))}
+        preview={toolCallObject(call.name, call.argsRaw)} />
+    })}
     {partial.thinking ? <ChatStepItem
       key="partial-thinking"
       className="thinking"
@@ -414,6 +432,8 @@ export function ChatHistory({
                 turnSeq={turnSeqByRowId?.get(block.row.id)}
                 messageCards={messageCards}
                 messageCardContext={messageCardContext}
+                renderSlot={renderSlot}
+                sessionRef={sessionRef}
                 onApplied={handleApplied} />
             )
             const blockTurnSeq = block.rows
@@ -499,7 +519,7 @@ export function ChatHistory({
             key="partial-text"
             enter={isNewMessage('partial-text')}>
             <Text size="2" as="div">
-              <Markdown text={partial.text} />
+              <Markdown text={partial.text} renderSlot={renderSlot} session={sessionRef} streaming />
             </Text>
           </ChatEntry> : hasPartial && !partial.thinking ? <ChatEntry
             className="chat-row assistant"

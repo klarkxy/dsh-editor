@@ -1,4 +1,5 @@
 import {
+  createElement,
   isValidElement,
   useEffect,
   useRef,
@@ -14,6 +15,7 @@ import { ChatHistory, ChatQueueSection } from './chat-history.tsx'
 import { ChatStepItem } from './chat-cards.tsx'
 import type { EditorRemote, SessionFace } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
+import { createMessageCardRegistry, type ShellMessageCardContext, type ShellMessageCardPayload } from '../seats.ts'
 
 vi.mock('react', async (importOriginal) => ({
   ...await importOriginal<typeof import('react')>(),
@@ -409,5 +411,58 @@ describe('ChatQueueSection actions', () => {
       ['正在啃资料…', '项目总览.md'],
       ['正在捣鼓…', undefined],
     ])
+  })
+
+  it('mounts a registered card for a running call and falls back to the tool step when it declines', () => {
+    const registry = createMessageCardRegistry()
+    const messageCardContext: ShellMessageCardContext = { sessionId: 'session-1', locale: 'zh', onApplied: vi.fn(), refresh: vi.fn(), note: vi.fn() }
+    const render = vi.fn((props: ShellMessageCardPayload) => props.callId === 'call-live'
+      ? createElement('div', {
+          'data-live-card': props.callId,
+          'data-pending': String(props.pending),
+          'data-args': String(props.argsRaw),
+        })
+      : null)
+    registry.register({ toolName: 'ask_view', owners: ['dsh-deep-view'], render })
+    const tree = ChatHistory({
+      ctx: {} as ShellContext,
+      session: { sessionId: 'session-1' } as SessionFace,
+      locale: 'zh',
+      hidden: false,
+      snapshot: { sessionId: 'session-1', running: true, pendingSubmissions: [], openState: 'open', promptError: null },
+      historyRef: { current: null },
+      bottomPinnedRef: { current: true },
+      historyBlocks: [],
+      messageCards: registry,
+      messageCardTick: 0,
+      messageCardContext,
+      handleApplied: vi.fn(),
+      isNewMessage: () => false,
+      partial: { text: '', thinking: '' },
+      hasPartial: false,
+      visibleCalls: [
+        { callId: 'call-live', name: 'ask_view', argsRaw: '{"title":"选一个"}' },
+        { callId: 'call-declined', name: 'ask_view' },
+      ],
+      queuedSubmissions: [],
+      pendingItems: [],
+      outgoing: null,
+      outgoingIsCanonical: false,
+      hasTurnError: false,
+    })
+    const live = elements(tree).find((el) => el.props['data-live-card'] === 'call-live')
+    expect(live?.props['data-pending']).toBe('true')
+    expect(live?.props['data-args']).toBe('{"title":"选一个"}')
+    expect(render).toHaveBeenCalledTimes(2)
+    expect(render.mock.calls[0]?.[0]).toMatchObject({
+      callId: 'call-live',
+      argsRaw: '{"title":"选一个"}',
+      pending: true,
+      result: undefined,
+      context: messageCardContext,
+    })
+    expect(render.mock.calls[0]?.[0]).not.toHaveProperty('meta')
+    const running = elements(tree).filter((el) => el.type === ChatStepItem && el.props.busy === true)
+    expect(running).toHaveLength(1)
   })
 })

@@ -5,11 +5,16 @@ import type { ShellContext } from './shared.ts'
 import { OFFICIAL_INPUT_SLOT, type OfficialInputActions } from '../model/official-surfaces.ts'
 import type { SettingsRenderSlot } from './settings-plugins.tsx'
 
-type SessionProvider = ComponentType<{ session: unknown; children?: ReactNode }>
+export type OfficialSessionProvider = ComponentType<{ session: unknown; children?: ReactNode }>
+type SessionProvider = OfficialSessionProvider
 export type OfficialRootProps = { shortcuts?: Shortcuts; renderSlot?: SettingsRenderSlot; SessionProvider?: SessionProvider }
 const OfficialRoot = createContext<OfficialRootProps>({})
 export function OfficialSurfaceProvider({ value, children }: { value: OfficialRootProps; children: ReactNode }) {
   return <OfficialRoot.Provider value={value}>{children}</OfficialRoot.Provider>
+}
+/** The renderer-supplied session scope provider, for session-scoped slots outside the official input. */
+export function useOfficialSessionProvider(): SessionProvider | undefined {
+  return useContext(OfficialRoot).SessionProvider
 }
 
 const noCatalog = Object.freeze([])

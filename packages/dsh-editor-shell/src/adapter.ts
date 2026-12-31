@@ -8,6 +8,7 @@ import type {
   QueueAction,
   QuestionResponsePayload,
   RpcResult,
+  RunningToolCall,
   SessionFace,
   SessionId,
   SessionModels,
@@ -140,6 +141,36 @@ export type ChatRow = {
   /** Payload for a registered message card. Today: the parsed `novel_memory_update` receipt. */
   result?: unknown
   projectContextReceipt?: ProjectContextReceiptBundle
+  /** DSH tool-result or running call id; presentation cards address the call by it. */
+  callId?: string
+  /** DSH tool-result `meta` (`output.presentationMeta`) for registered presentation cards. */
+  meta?: unknown
+  /** Raw arguments of a running call before its tool result exists. */
+  argsRaw?: string
+  /** DSH flagged the settled tool result as an error. */
+  isError?: boolean
+  /** Committed card answer: `meta.answer`, or the following user message's `source.deepView.answer`. */
+  answer?: unknown
+  /** DSH user/steering message provenance (e.g. `source.deepView`). */
+  source?: unknown
+}
+
+const DEEP_VIEW_OWNER = 'dsh-deep-view'
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+/** Row for a running tool call; `argsRaw` feeds a live card while the tool result does not exist yet. */
+export function runningCallRow(call: RunningToolCall): ChatRow {
+  return {
+    id: `running:${call.callId}`,
+    role: 'tool',
+    text: '',
+    toolName: call.name,
+    callId: call.callId,
+    ...(call.argsRaw !== undefined ? { argsRaw: call.argsRaw } : {}),
+  }
 }
 
 /* 上游 TurnErrorNode 的 LlmError code → 面向作者的动作指引;没有归类的 code
@@ -320,10 +351,15 @@ export function toolResultRow(node: Extract<ConversationNode, { kind: 'tool-resu
     return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: memoryUpdate.summary, detail: t('adapter.memoryUpdate'), toolName, result: memoryUpdate }
   }
   const object = toolCallObject(toolName ?? '', node.call?.argsRaw)
-  if (node.isError) {
-    return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t('adapter.notExecuted'), detail: name, object, content: truncateToolContent(body) || undefined, error: true, reason: toolErrorReason(name, body), toolName }
+  const presentation = {
+    callId: node.callId,
+    isError: node.isError === true,
+    ...(node.meta !== undefined ? { meta: node.meta } : {}),
   }
-  return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t(toolOutcomeKey(toolName ?? '')), detail: name, object, content: truncateToolContent(body) || undefined, toolName }
+  if (node.isError) {
+    return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t('adapter.notExecuted'), detail: name, object, content: truncateToolContent(body) || undefined, error: true, reason: toolErrorReason(name, body), toolName, ...presentation }
+  }
+  return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t(toolOutcomeKey(toolName ?? '')), detail: name, object, content: truncateToolContent(body) || undefined, toolName, ...presentation }
 }
 
 const TOOL_CONTENT_LIMIT = 4000
@@ -384,12 +420,14 @@ export function chatRows(snapshot: ChatTranscript): ChatRow[] {
       if (isNovelIndexJobPrompt(text)) continue
       if (text.startsWith(BOT_INIT_SENTINEL)) continue
       const envelope = parseProjectContextEnvelope(text)
+      const source = 'source' in node ? node.source : undefined
       rows.push({
         ...common,
         role: 'user',
         text: envelope?.user_request ?? text,
         /* V3 轻量请求没有注入清单，不挂空回执；V1/V2 历史消息仍展示旧回执。 */
         projectContextReceipt: envelope && envelope.version !== 3 ? projectContextReceipt(envelope) : undefined,
+        ...(source !== undefined ? { source } : {}),
       })
       continue
     }
@@ -420,7 +458,35 @@ export function chatRows(snapshot: ChatTranscript): ChatRow[] {
     }
     else if (node.kind === 'model-retry') rows.push({ ...common, role: 'notice', text: t('chat.retrying') })
   }
-  return markRecoveredToolErrors(rows)
+  return attachCardAnswers(markRecoveredToolErrors(rows))
+}
+
+/**
+ * A deep-view reply is a durable user message whose `source.deepView` carries
+ * the committed answer; attach it to the awaiting card it answered so the
+ * settled card renders the same answer as the official chat. Only cards seen
+ * since the previous user message can be answered.
+ */
+function attachCardAnswers(rows: ChatRow[]): ChatRow[] {
+  let cards: ChatRow[] = []
+  const answers = new Map<string, unknown>()
+  for (const row of rows) {
+    if (row.role === 'user') {
+      const deepView = asRecord(asRecord(row.source)?.deepView)
+      const answer = asRecord(deepView?.answer)
+      if (deepView?.owner === DEEP_VIEW_OWNER && deepView.version === 1 && typeof answer?.id === 'string') {
+        const card = cards.find((candidate) => asRecord(candidate.meta)?.viewId === answer.id)
+        if (card && asRecord(card.meta)?.answer === undefined) answers.set(card.id, answer)
+      }
+      cards = []
+      continue
+    }
+    if (row.role !== 'tool') continue
+    const meta = asRecord(row.meta)
+    if (meta?.owner === DEEP_VIEW_OWNER && meta.awaitReply === true) cards.push(row)
+  }
+  if (answers.size === 0) return rows
+  return rows.map((row) => answers.has(row.id) ? { ...row, answer: answers.get(row.id) } : row)
 }
 
 /** 同一轮里同名工具后来成功了，就不要把先前的失败条一直当警报摊开。 */

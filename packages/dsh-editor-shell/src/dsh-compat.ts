@@ -131,9 +131,11 @@ export type AssistantBlock = {
 }
 
 export type ConversationNode =
-  | { kind: 'user' | 'steering'; seq: number; content: readonly unknown[] }
+  /** `source` carries DSH message provenance; a deep-view answer lives at `source.deepView`. */
+  | { kind: 'user' | 'steering'; seq: number; content: readonly unknown[]; source?: unknown }
   | { kind: 'assistant'; seq: number; blocks: readonly AssistantBlock[]; interrupted?: true }
-  | { kind: 'tool-result'; seq: number; callId: string; call: { name: string; argsRaw?: string } | null; content: readonly unknown[]; isError?: boolean }
+  /** `meta` is DSH's persisted `output.presentationMeta` for the tool result. */
+  | { kind: 'tool-result'; seq: number; callId: string; call: { name: string; argsRaw?: string } | null; content: readonly unknown[]; isError?: boolean; meta?: unknown }
   | { kind: 'turn-error'; seq: number; message?: string; code?: string }
   | { kind: 'model-retry'; seq: number }
   | { kind: string; seq: number; [key: string]: unknown }
