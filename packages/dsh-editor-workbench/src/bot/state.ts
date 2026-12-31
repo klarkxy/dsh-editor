@@ -27,7 +27,6 @@ export type BotState = {
 }
 
 export const BOT_STATE_FILE = '.dsh-editor/bot.json'
-const MAX_SEGMENTS = 200
 const MAX_RECAPS = 50
 
 export function emptyBotState(): BotState {
@@ -78,7 +77,7 @@ export function parseBotState(text: string): BotState {
     || !Array.isArray(raw.segments) || !Array.isArray(raw.recaps)) {
     throw new Error('invalid bot state')
   }
-  const segments = raw.segments.map(normalizeSegment).filter((item): item is BotSegment => Boolean(item)).slice(-MAX_SEGMENTS)
+  const segments = raw.segments.map(normalizeSegment).filter((item): item is BotSegment => Boolean(item))
   const recaps = raw.recaps.map(normalizeRecap).filter((item): item is BotRecap => Boolean(item)).slice(-MAX_RECAPS)
   return {
     schema: 1,
@@ -106,7 +105,7 @@ export async function loadBotState(root: string): Promise<BotState> {
 }
 
 export async function saveBotState(root: string, state: BotState): Promise<void> {
-  const capped: BotState = { ...state, segments: state.segments.slice(-MAX_SEGMENTS), recaps: state.recaps.slice(-MAX_RECAPS) }
+  const capped: BotState = { ...state, recaps: state.recaps.slice(-MAX_RECAPS) }
   await ensureMetadataDirectory(root)
   await writeMetadataTextAtomic(root, BOT_STATE_FILE, JSON.stringify(capped, null, 2) + '\n')
 }

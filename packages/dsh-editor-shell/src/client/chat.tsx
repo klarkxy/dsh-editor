@@ -69,7 +69,8 @@ import { chatEmptyPrompt, partnerSuggestionKind, partnerSuggestionTitle } from '
 import { PartnerHeader } from '../app/assistant/partner-header.tsx'
 import { BOT_INIT_SENTINEL } from 'dsh-editor-workbench/contracts'
 import { blocksText } from '../adapter.ts'
-import { botSegmentMarkerTime, recapForSegment } from '../model/bot-conversation.ts'
+import { earlierHistorySource } from '../model/bot-conversation.ts'
+import { ChatSearch } from './chat-search.tsx'
 import { PartnerEmptyState, PartnerSetupState } from '../app/assistant/partner-empty.tsx'
 import { useAuxRailActionsHost } from '../app/shell/aux-rail.tsx'
 import { ChatHistory } from './chat-history.tsx'
@@ -86,7 +87,7 @@ import {
 import { decideOutlineJump, historyWindowFingerprint } from '../model/chat-outline-jump.ts'
 import type { ChatOutgoing } from '../model/chat-history.ts'
 import { ModelPicker, type ModelPickerDiagnostics, type ModelPickerState } from './chat-model-picker.tsx'
-import { useBotConversation, useBotSettings } from './bot-conversation.ts'
+import { useBotConversation, useBotSettings, type ComposerHandoff } from './bot-conversation.ts'
 import type { SettingsRenderSlot } from './settings-plugins.tsx'
 import { ProposalCard } from './chat-proposal.tsx'
 import {
@@ -308,6 +309,8 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   const nativeInput = useRef<OfficialInputActions | null>(null)
   const draftRef = useRef(draft)
   draftRef.current = draft
+  const handoff = useRef<ComposerHandoff>({ draft: '' })
+  handoff.current.draft = draft
   const [nativeInputReady, setNativeInputReady] = useState(false)
   const [voiceActive, setVoiceActive] = useState(false)
   const bindNativeInput = useCallback((actions: OfficialInputActions | null) => {
@@ -460,17 +463,6 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       })
     }
   }, [jumpEpoch, rows, transcript.nodes, snapshot.hasMore, snapshot.loadingOlder, snapshot.historyLoadStatus, session, scrollToTurnSeq])
-  /* 流式更新跟随到底部；用户主动上翻阅读时松开，回到底部附近再重新跟随。
-     依赖全部是记忆化数据:只有历史内容真的变化才补 scrollTop,draft 输入等
-     无关重渲染不再触发;用 layout effect 在绘制前完成,避免跟随时闪一帧。
-     回合结束后历史底部保持跟随。 */
-  const prevRunningForScroll = useRef(false)
-  useLayoutEffect(() => {
-    const el = historyRef.current
-    prevRunningForScroll.current = snapshot.running
-    if (!el || !bottomPinnedRef.current) return
-    el.scrollTop = el.scrollHeight
-  }, [rows, partial, outgoing, visibleCalls, durableQueued, durableSteering, queuedSubmissions, pendingItems, snapshot.running])
   const historyPrimed = useRef(false)
   const primedEmpty = useRef(false)
   const initialMessageIds = useRef(new Set<string>())
@@ -502,20 +494,84 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     pendingCount: pendingItems.length,
     botSettings,
     hidden,
+    captureView: () => {
+      // Only a send settling after this point needs its failure forwarded.
+      handoff.current.failed = undefined
+      return {
+        rows, partial: Boolean(snapshot.hasMore),
+        viewport: { scrollTop: historyRef.current?.scrollTop ?? 0, pinned: bottomPinnedRef.current, composer: handoff.current },
+      }
+    },
   })
-  const lastUserAt = transcript.nodes.reduce((max, node) => (node.kind === 'user' || node.kind === 'steering') && (node as { time?: number }).time ? Math.max(max, (node as { time?: number }).time ?? 0) : max, 0)
+  // Wait for the native input's first projection before restoring a rollover draft.
+  // The old submit may settle on either side of that mount.
+  const restoredDraft = useRef(false)
+  useLayoutEffect(() => {
+    const previous = bot.initialViewport?.composer
+    if (!previous || !nativeInputReady) return
+    if (!restoredDraft.current) {
+      restoredDraft.current = true
+      if (previous.draft && !draftRef.current) setDraft(previous.draft)
+    }
+    previous.onFailure = (value) => {
+      setDraft((current) => current || previous.draft || value)
+      setNote(t('chat.sendFailedRetry'))
+      previous.failed = undefined
+    }
+    if (previous.failed) previous.onFailure(previous.failed)
+    return () => { previous.onFailure = undefined }
+  }, [bot.initialViewport, nativeInputReady, setDraft])
+  const restoreViewport = useRef(bot.initialViewport)
+  useLayoutEffect(() => {
+    const el = historyRef.current
+    if (!el || hidden) return
+    const viewport = restoreViewport.current
+    if (viewport) {
+      restoreViewport.current = undefined
+      bottomPinnedRef.current = viewport.pinned
+      el.scrollTop = viewport.scrollTop
+    }
+    if (bottomPinnedRef.current) el.scrollTop = el.scrollHeight
+  }, [hidden, bot.history, rows, partial, outgoing, visibleCalls, durableQueued, durableSteering, queuedSubmissions, pendingItems, snapshot.running])
+
+  const liveRead = useRef(false)
+  const [lastReadWindow, setLastReadWindow] = useState<string>()
+  const liveWindow = historyWindowFingerprint(transcript.nodes)
+  const historyFailed = snapshot.hasMore
+    ? lastReadWindow === 'error' || lastReadWindow === liveWindow || snapshot.historyLoadStatus === 'error'
+    : bot.historyFailed
+  const readEarlier = useCallback((retry = false) => {
+    const el = historyRef.current
+    if (!el || hidden || liveRead.current || pendingJumpSeqRef.current !== null || snapshot.openState !== 'open') return
+    const source = earlierHistorySource({
+      clientHeight: el.clientHeight, scrollTop: el.scrollTop, hasMore: snapshot.hasMore,
+      loading: snapshot.loadingOlder || snapshot.historyLoadStatus === 'loading',
+      failed: historyFailed, hasEarlier: bot.hasEarlier, retry,
+    })
+    if (source === 'previous') void bot.loadEarlier()
+    if (source !== 'live') return
+    liveRead.current = true
+    setLastReadWindow(undefined)
+    // Recheck short pages even when the subscription rendered before the RPC settled.
+    // A resolved read with no progress must also wait for explicit retry.
+    void loadOlder(session).then(
+      () => setLastReadWindow(liveWindow),
+      () => setLastReadWindow('error'),
+    ).finally(() => { liveRead.current = false })
+  }, [hidden, session, snapshot.openState, snapshot.hasMore, snapshot.loadingOlder, snapshot.historyLoadStatus, historyFailed, liveWindow, bot.hasEarlier, bot.loadEarlier])
+  useEffect(() => {
+    readEarlier()
+  }, [readEarlier, bot.history, lastReadWindow])
+  useEffect(() => {
+    const el = historyRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => readEarlier())
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [readEarlier])
   const initTurnActive = snapshot.running
     && transcript.nodes.some((node) => node.kind === 'user' && blocksText(((node as { content?: readonly unknown[] }).content ?? []) as readonly unknown[]).startsWith(BOT_INIT_SENTINEL))
     && !rows.some((row) => row.role === 'assistant')
-  const currentRecap = (() => {
-    if (!bot.state) return undefined
-    const segmentId = bot.state.current ?? session.sessionId
-    const latest = bot.state.latestRecap
-    if (latest && latest.sessionId === segmentId) {
-      if (!lastUserAt || latest.createdAt > lastUserAt) return latest.text
-    }
-    return bot.state.current ? recapForSegment(bot.state, bot.state.current, lastUserAt || undefined)?.text : undefined
-  })()
   const messageCardContext = useMemo<ShellMessageCardContext>(() => ({
     sessionId: session.sessionId,
     locale,
@@ -530,7 +586,10 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     note: setNote,
   }), [session.sessionId, locale, onWritten, onMoved, onLocate, activePath])
   /* 空白对话:输入框只留占位提示,不贴说明文字。 */
+  const firstPrevious = bot.history.find((segment) => segment.rows.length)
   const showEmptyHistory = rows.length === 0
+    && Boolean(bot.state) && !bot.hasEarlier && !firstPrevious && !historyFailed
+    && !snapshot.hasMore && !snapshot.loadingOlder && snapshot.openState === 'open' && chatAttached
     && !outgoing
     && !snapshot.running
     && durableQueued.length === 0
@@ -566,7 +625,6 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     fillComposerDraft(rewriteRequest.text)
     onRewriteConsumed?.(rewriteRequest.id)
   }, [rewriteRequest, workspaceId, session.sessionId, onRewriteConsumed, hidden, connected, nativeInputReady, voiceActive, bot.rolling, draft, snapshot.running, snapshot.removed, outgoing?.state])
-  useEffect(() => { if (bot.rollingFailed) setNote(t('chat.botRolloverFailed')) }, [bot.rollingFailed])
   useEffect(() => {
     setOutgoing(null)
   }, [session.sessionId])
@@ -612,6 +670,17 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     setOutgoing({ text: value, state: 'sending', afterRows: rows.length, existingQueueKeys })
     setDraft('')
     setNote('')
+    const transfer = handoff.current
+    transfer.draft = ''
+    const sendFailed = (blocked = false) => {
+      setOutgoing((current) => current?.text === value ? blocked ? null : { ...current, state: 'failed' } : current)
+      if (transfer.onFailure) transfer.onFailure(value)
+      else {
+        transfer.failed = value
+        setDraft((current) => current || value)
+        setNote(t('chat.sendFailedRetry'))
+      }
+    }
     bot.markActivity()
     void submitConversationMessage({
       session,
@@ -624,16 +693,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       sendMessage: (face, text, mode) => send(face, text, mode),
     }).then((result) => {
       if (!result || !result.ok) {
-        if (result?.blocked) {
-          setOutgoing((current) => current?.text === value ? null : current)
-          setDraft((current) => current || value)
-          setNote(t('chat.botRolloverFailed'))
-          return
-        }
-        setOutgoing((current) => current?.text === value ? { ...current, state: 'failed' } : current)
-        /* 失败时把草稿还给输入框,避免瞬时故障丢掉整段文字。 */
-        setDraft((current) => current || value)
-        setNote(t('chat.sendFailedRetry'))
+        sendFailed(result?.blocked)
         return
       }
       /* 忙碌期间的排队/插话由宿主 inbox 投影接管，换段发送的目标会话已切换：
@@ -643,11 +703,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         return
       }
       setOutgoing((current) => current?.text === value ? { ...current, state: 'accepted' } : current)
-    }).catch(() => {
-      setOutgoing((current) => current?.text === value ? { ...current, state: 'failed' } : current)
-      setDraft((current) => current || value)
-      setNote(t('chat.sendFailedRetry'))
-    })
+    }).catch(() => sendFailed())
   }
   /* §5 空状态建议：点击只填入草稿并聚焦输入框，绝不发送。 */
   const fillComposerDraft = (text: string) => {
@@ -770,38 +826,26 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     doc?.getSelection()?.removeAllRanges()
     dismissSelectionQuote()
   }, [dismissSelectionQuote, quoteIntoComposer, selectionQuote])
-  const stitched = <>
+  const stitched = useMemo(() => <>
+    {bot.history.flatMap((segment) => clusterChatRows(segment.rows, messageCards).map((block) => block.kind === 'steps'
+      ? <ChatProcessBlock key={`${segment.sessionId}:${block.rows[0]!.id}`} rows={block.rows} enter={false} />
+      : <ChatRowView
+          key={`${segment.sessionId}:${block.row.id}`}
+          row={block.row}
+          ctx={ctx}
+          sessionId={session.sessionId}
+          locale={locale}
+          cardTick={messageCardTick}
+          enter={false}
+          messageCards={messageCards}
+          messageCardContext={messageCardContext}
+          onApplied={handleApplied} />))}
     {initTurnActive ? <div className="chat-bot-init"><ActivityDots /> {t('chat.botInitializing')}</div> : null}
-    {bot.hiddenSegments > 0 ? <UiButton
-      type="button" variant="secondary" size="sm"
-      className="chat-bot-earlier"
-      onClick={() => bot.showEarlier(2)}>{t('chat.botLoadEarlier')}</UiButton> : null}
-    {bot.history.filter((segment) => !segment.missing).map((segment) => <div key={segment.sessionId} className="chat-bot-segment">
-      {segment.failed ? <div className="chat-bot-failed">{t('chat.botHistoryFailed')}</div>
-        : (segment.rows ?? []).map((row) => <ChatRowView
-            key={row.seq}
-            row={{ id: `bot-segment:${row.seq}`, role: row.role, text: row.text, writingChange: row.writingChange }}
-            ctx={ctx}
-            sessionId={session.sessionId}
-            locale={locale}
-            cardTick={messageCardTick}
-            enter={false}
-            messageCards={messageCards}
-            messageCardContext={messageCardContext}
-            onApplied={handleApplied} />)}
-      <div className="chat-bot-marker">
-        <span>{t('chat.botSegmentMarker', { time: botSegmentMarkerTime(segment.markerAt ?? 0, locale) })}</span>
-        {segment.recapText ? <details className="chat-bot-recap"><summary>{t('chat.botRecapShow')}</summary>{segment.recapText}</details> : null}
-      </div>
-    </div>)}
-    {currentRecap ? <div className="chat-bot-current-recap">
-      <div className="chat-bot-recap-title">{t('chat.botRecapTitle')}</div>
-      <div className="chat-bot-text">{currentRecap}</div>
-    </div> : null}
-  </>
+  </>, [bot.history, messageCards, ctx, session.sessionId, locale, messageCardTick, messageCardContext, handleApplied, initTurnActive])
   const suggestionKind = partnerSuggestionKind(activePath)
   const partnerHeader = <PartnerHeader
     trailing={<>
+      <ChatSearch ctx={ctx} sessionId={session.sessionId} locale={locale} />
       <ChatOutlineTrigger
         key={session.sessionId}
         locale={locale}
@@ -830,6 +874,8 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       <ChatHistory
         ctx={ctx} session={session} locale={locale} hidden={hidden} renderSlot={renderSlot}
         snapshot={snapshot} historyRef={historyRef} bottomPinnedRef={bottomPinnedRef} stitched={stitched}
+        firstRowKey={firstPrevious ? `${firstPrevious.sessionId}:${firstPrevious.rows[0]!.id}` : rows[0]?.id}
+        onHistoryScroll={readEarlier} retryHistory={historyFailed ? () => readEarlier(true) : undefined}
         historyBlocks={historyBlocks} messageCards={messageCards} messageCardTick={messageCardTick}
         messageCardContext={messageCardContext} handleApplied={handleApplied} isNewMessage={isNewMessage}
         partial={partial} hasPartial={Boolean(transcript.partial)} visibleCalls={visibleCalls}
@@ -876,10 +922,6 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         </div>
       ) : null}
       <form className="composer" onSubmit={submit}>
-        {bot.rolling ? <div className="composer-status" role="status">
-          <ActivityDots />
-          {t('chat.botRolling')}
-        </div> : null}
         {!connected ? <div className="composer-status" role="status">
           <ActivityDots />
           {t('chat.reconnecting')}

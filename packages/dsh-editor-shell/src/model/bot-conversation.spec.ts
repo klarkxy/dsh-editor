@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { botSegmentMarkerTime, botSettingsError, cacheTtlLabel, cacheTtlOptionMinutes, idleRecapDue, recapForSegment, rolloverGuardBlocked, rolloverReasonAfterTurn, rolloverReasonOnSubmit } from './bot-conversation.ts'
-import { emptyBotState } from './bot-test-helpers.ts'
+import { botSettingsError, cacheTtlLabel, cacheTtlOptionMinutes, earlierHistorySource, idleRecapDue, rolloverGuardBlocked, rolloverReasonAfterTurn, rolloverReasonOnSubmit } from './bot-conversation.ts'
 import type { BotCheckResult } from 'dsh-editor-workbench/contracts'
 
 const check = (over: Partial<BotCheckResult> = {}): BotCheckResult => ({
@@ -48,20 +47,11 @@ describe('idleRecapDue', () => {
   })
 })
 
-describe('guard and recaps', () => {
+describe('rollover guard', () => {
   it('blocks on any pending surface', () => {
     /* 提案板已删除：待处理提案不再阻塞 rollover，只有未决交互继续阻塞。 */
     expect(rolloverGuardBlocked({ ...guard, pendingInteractions: true })).toBe(true)
     expect(rolloverGuardBlocked(guard)).toBe(false)
-  })
-  it('recap visibility is per-segment and after the last author message', () => {
-    const state = { ...emptyBotState(), recaps: [
-      { sessionId: 's1', afterSeq: 1, text: '旧回顾', createdAt: 100 },
-      { sessionId: 's1', afterSeq: 5, text: '新回顾', createdAt: 200 },
-    ] }
-    expect(recapForSegment(state, 's1', 150)?.text).toBe('新回顾')
-    expect(recapForSegment(state, 's1', 250)).toBeUndefined()
-    expect(recapForSegment(state, 's2')).toBeUndefined()
   })
 })
 
@@ -74,13 +64,18 @@ describe('settings validation', () => {
   })
 })
 
-describe('botSegmentMarkerTime', () => {
-  const now = new Date(2026, 10, 4, 15, 30)
-  it('shows HH:mm on the same day, month+day+time otherwise', () => {
-    expect(botSegmentMarkerTime(new Date(2026, 10, 4, 8, 5).getTime(), 'zh', now)).toBe('08:05')
-    expect(botSegmentMarkerTime(new Date(2026, 10, 4, 8, 5).getTime(), 'en', now)).toContain('08')
-    expect(botSegmentMarkerTime(new Date(2026, 9, 20, 8, 5).getTime(), 'zh', now)).toContain('20')
-    expect(botSegmentMarkerTime(new Date(2026, 9, 20, 8, 5).getTime(), 'zh', now)).toContain('08:05')
+describe('earlierHistorySource', () => {
+  const view = { scrollTop: 0, clientHeight: 300, hasEarlier: true, failed: false }
+  it('loads live pages before previous sessions and stops at the beginning', () => {
+    expect(earlierHistorySource({ ...view, hasMore: true })).toBe('live')
+    expect(earlierHistorySource(view)).toBe('previous')
+    expect(earlierHistorySource({ ...view, hasEarlier: false })).toBeUndefined()
+  })
+  it('does not loop on errors, hidden views, in-flight reads or distant pages', () => {
+    for (const override of [{ failed: true }, { clientHeight: 0 }, { loading: true }, { scrollTop: 500 }]) {
+      expect(earlierHistorySource({ ...view, ...override })).toBeUndefined()
+    }
+    expect(earlierHistorySource({ ...view, failed: true, retry: true })).toBe('previous')
   })
 })
 

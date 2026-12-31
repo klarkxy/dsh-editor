@@ -129,7 +129,7 @@ export type WorkbenchRequestMap = {
   'bot.check': { sessionId: string }
   'bot.prepareHandoff': { sessionId: string }
   'bot.attach': { sessionId: string; fromSessionId?: string; reason?: string; targetModel?: { provider: string; model: string } }
-  'bot.history': { sessionId: string; segmentSessionId: string }
+  'bot.history': { sessionId: string; segmentSessionId: string; query?: string }
   'bot.initialize': { sessionId: string; confirm?: boolean; release?: boolean; renew?: boolean; claimToken?: string }
 }
 

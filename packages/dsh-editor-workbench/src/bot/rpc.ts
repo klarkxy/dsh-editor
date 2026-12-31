@@ -6,7 +6,7 @@ import type { WorkbenchHandlers } from '../rpc/types.ts'
 import { str } from '../rpc/types.ts'
 import { BOT_INIT_SENTINEL } from '../contracts/channel.ts'
 import { loadBotState, segmentOf, updateBotState, type BotRecap, type BotSegment, type BotState } from './state.ts'
-import { transcriptDisplayRows, transcriptRows, type SessionEventLike } from './transcript.ts'
+import { transcriptDisplayRows, transcriptRows, transcriptMatchIndex, type SessionEventLike } from './transcript.ts'
 import { buildHandoff } from './pipeline.ts'
 import { buildInitDigest, buildInitPrompt } from './digest.ts'
 import { summarizeSession } from './summary.ts'
@@ -489,8 +489,10 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
         const state = await loadBotState(root)
         if (!segmentOf(state, segmentSessionId)) throw new Error(`bot.history: ${segmentSessionId} is not a segment of this work`)
         try {
-          const rows = transcriptDisplayRows(await deps.readEvents(segmentSessionId))
-          return { rows: rows.slice(-400) }
+          const events = await deps.readEvents(segmentSessionId)
+          const query = body.query
+          if (typeof query !== 'string') return { rows: transcriptDisplayRows(events) }
+          return { rows: transcriptRows(events).filter(row => transcriptMatchIndex(row.text, query) >= 0) }
         } catch (error) {
           if (isMissingSessionError(error)) return { rows: [], missing: true }
           throw error

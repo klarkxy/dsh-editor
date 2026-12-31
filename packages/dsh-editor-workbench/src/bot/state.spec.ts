@@ -40,15 +40,14 @@ describe('bot state', () => {
     await rm(root, { recursive: true })
   })
 
-  it('caps segments at 200 and recaps at 50', async () => {
+  it('keeps every segment addressable and caps recaps at 50', async () => {
     const root = await work()
     const state = emptyBotState()
     for (let index = 0; index < 230; index++) state.segments.push({ sessionId: `s${index}`, startedAt: index, reason: 'first' })
     for (let index = 0; index < 70; index++) state.recaps.push({ sessionId: 's1', afterSeq: index, text: 'r', createdAt: index })
     await saveBotState(root, state)
     const loaded = await loadBotState(root)
-    expect(loaded.segments.length).toBe(200)
-    expect(loaded.segments[0]!.sessionId).toBe('s30')
+    expect(loaded.segments).toEqual(state.segments)
     expect(loaded.recaps.length).toBe(50)
     await rm(root, { recursive: true })
   })

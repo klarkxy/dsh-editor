@@ -63,6 +63,33 @@ describe('bot.attach first', () => {
 })
 
 describe('bot.history', () => {
+  it('returns the full segment and all literal case-insensitive text matches, excluding receipts and context from search', async () => {
+    const { root, access } = await setup([{ sessionId: 'old' }], 'old')
+    const receipt = {
+      marker: 'dsh-editor.writing-change', version: 1, id: 'a'.repeat(32),
+      kind: 'edit', summary: 'M.改了一句', status: 'applied', paths: ['正文/001.md'], count: 1,
+    }
+    const events: SessionEventLike[] = [
+      ...Array.from({ length: 401 }, (_, seq) => ({ ...MSG(seq), data: { source: { kind: 'user' }, content: [{ type: 'text', text: `M.${seq}` }] } })),
+      MSG(401),
+      { seq: 402, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'm.回复' }] } } },
+      { seq: 403, type: 'user/message', data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'M.隐藏' }] } },
+      { seq: 404, type: 'tool/call', data: { name: 'writing_change', callId: 'c' } },
+      { seq: 405, type: 'tool/result', data: { message: { toolCallId: 'c', content: [{ type: 'text', text: JSON.stringify(receipt) }] } } },
+    ]
+    const handler = botHandlers(ctx, depsWith({ old: { ok: events } }))['bot.history']
+    const history = (query?: string) => handler.run({ body: { segmentSessionId: 'old', query }, access } as never) as Promise<{ rows: { seq: number; text: string }[] }>
+    const all = await history()
+    expect(all.rows).toHaveLength(404)
+    expect(all.rows[0]?.text).toBe('M.0')
+    expect(all.rows.at(-1)).toMatchObject({ role: 'tool', writingChange: receipt })
+    const matches = await history('m.')
+    expect(matches.rows).toHaveLength(402)
+    expect(matches.rows[0]?.text).toBe('M.0')
+    expect(matches.rows.at(-1)).toMatchObject({ role: 'assistant', text: 'm.回复' })
+    expect(await history('隐藏')).toEqual({ rows: [] })
+    await rm(root, { recursive: true })
+  })
   it('returns missing:true when the segment session log is gone', async () => {
     const { root, access } = await setup([{ sessionId: 'gone' }], 'gone')
     const handlers = botHandlers(ctx, depsWith({}))

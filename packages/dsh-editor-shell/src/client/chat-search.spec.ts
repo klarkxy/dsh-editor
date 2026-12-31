@@ -1,0 +1,42 @@
+import { describe, expect, it, vi } from 'vitest'
+import { searchHistory } from './chat-search.tsx'
+import type { ShellContext } from './shared.ts'
+
+function context(call: ReturnType<typeof vi.fn>) {
+  return { connection: { rpc: { call } } } as unknown as ShellContext
+}
+
+const state = { ok: true, value: { segments: ['first', 'broken', 'latest'].map(sessionId => ({ sessionId })) } }
+
+describe('work conversation search', () => {
+  it('scans unloaded history newest first, keeps partial hits, and masks before taking snippets', async () => {
+    const credential = `sk-${'a1'.repeat(36)}`
+    const call = vi.fn().mockResolvedValueOnce(state)
+      .mockResolvedValueOnce({ ok: true, value: { rows: [
+        { seq: 1, role: 'user', text: `${credential} 年终` },
+        { seq: 2, role: 'assistant', text: '年终总结' },
+        { seq: 3, role: 'tool', text: '年终' },
+      ] } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: true, value: { rows: [{ seq: 1, role: 'user', text: '去年年终' }] } })
+    const append = vi.fn()
+    expect(await searchHistory(context(call), 'latest', '年终', new AbortController().signal, append)).toBe(false)
+    expect(call.mock.calls.slice(1).map(([, , body]) => body.segmentSessionId)).toEqual(['latest', 'broken', 'first'])
+    const hits = append.mock.calls.flatMap(([batch]) => batch)
+    expect(hits.map(hit => hit.id)).toEqual(['latest:2', 'latest:1', 'first:1'])
+    expect(hits[1].preview).not.toContain('a1a1a1')
+    expect(hits[1].text).not.toContain(credential)
+  })
+
+  it('ignores stale results and cancels remaining reads on query change', async () => {
+    const controller = new AbortController()
+    const call = vi.fn().mockResolvedValueOnce(state).mockImplementationOnce(() => {
+      controller.abort()
+      return { ok: true, value: { rows: [{ seq: 1, role: 'user', text: 'old' }] } }
+    })
+    const append = vi.fn()
+    await searchHistory(context(call), 'latest', 'old', controller.signal, append)
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(append).not.toHaveBeenCalled()
+  })
+})
