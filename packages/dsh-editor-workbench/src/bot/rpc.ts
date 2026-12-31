@@ -6,7 +6,7 @@ import type { WorkbenchHandlers } from '../rpc/types.ts'
 import { str } from '../rpc/types.ts'
 import { BOT_INIT_SENTINEL } from '../contracts/channel.ts'
 import { loadBotState, segmentOf, updateBotState, type BotRecap, type BotSegment, type BotState } from './state.ts'
-import { transcriptDisplayRows, transcriptRows, type SessionEventLike } from './transcript.ts'
+import { transcriptDisplayRows, transcriptRows, transcriptMatchIndex, type SessionEventLike } from './transcript.ts'
 import { buildHandoff } from './pipeline.ts'
 import { buildInitDigest, buildInitPrompt } from './digest.ts'
 import { summarizeSession } from './summary.ts'
@@ -54,7 +54,8 @@ export type BotRpcDeps = {
   usableWindow?(session: Session): Promise<number | undefined>
   /** Usable window for an explicit `(provider, model)` route when known. */
   usableWindowForModel?(provider: string, model: string): Promise<number | undefined>
-  /** Coordination hooks for the host-side debounced idle recap runner. */
+  /** Include post-turn work still resolving its workspace before coordinator.prepare. */
+  pendingRecap?(sessionId: string): Promise<void> | undefined
   handoffCoordinator?: HandoffCoordinator
   onHandoffPrepared?(sessionId: string, coversThroughSeq: number, lastEventSeq?: number): void
   onSessionRolledOver?(fromSessionId: string): void
@@ -160,12 +161,6 @@ function parseTargetModel(raw: unknown): { provider: string; model: string } | u
   return provider && model ? { provider, model } : undefined
 }
 
-class HandoffRebuildSignal extends Error {
-  constructor() {
-    super('rebuild handoff with fresh transcript')
-  }
-}
-
 async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return await promise
   if (signal.aborted) {
@@ -200,6 +195,17 @@ async function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Pr
 export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
   const visible = (files: WorkspaceFileContext) => listVisiblePaths(files)
   const coordinator = deps.handoffCoordinator ?? new HandoffCoordinator()
+  const prepare = (sessionId: string, root: string, signal?: AbortSignal) => coordinator.prepare({
+    sessionId,
+    root,
+    signal,
+    acquireSession: () => deps.liveSession(sessionId),
+    sessionRunning: (id) => deps.sessionRunning(id),
+    hasPendingInteractions: deps.hasPendingInteractions,
+    readEvents: (id) => deps.readEvents(id),
+    summarize: (session, s, opts) => summarizeSession(ctx, session, s, opts),
+    now: deps.now,
+  })
   const initClaims = new Map<string, InitClaim>()
   const now = () => deps.now?.() ?? Date.now()
   const activeClaim = (root: string): InitClaim | undefined => {
@@ -267,17 +273,7 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
       async run({ body, access, signal }) {
         const sessionId = str(body, 'sessionId')
         const root = access.workspace.path
-        const outcome = await coordinator.prepare({
-          sessionId,
-          root,
-          signal,
-          acquireSession: () => deps.liveSession(sessionId),
-          sessionRunning: (id) => deps.sessionRunning(id),
-          hasPendingInteractions: deps.hasPendingInteractions,
-          readEvents: (id) => deps.readEvents(id),
-          summarize: (session, s, opts) => summarizeSession(ctx, session, s, opts),
-          now: deps.now,
-        })
+        const outcome = await prepare(sessionId, root, signal)
         if (outcome.status === 'committed') {
           deps.onHandoffPrepared?.(sessionId, outcome.coversThroughSeq, outcome.lastEventSeq)
           return { recap: outcome.recap }
@@ -328,7 +324,7 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           })
         }
         const reason = reasonRaw as BotSegment['reason']
-        let prior = await loadBotState(root)
+        const prior = await loadBotState(root)
         const isTargetRetry = prior.current === sessionId && Boolean(segmentOf(prior, sessionId))
         if (isTargetRetry) {
           if (await deps.hasTurns(sessionId)) {
@@ -356,97 +352,51 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
           }
         }
 
-        let rows = transcriptRows(await deps.readEvents(fromSessionId))
-        let built: Awaited<ReturnType<typeof buildHandoff>> | undefined
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const lastSeq = rows.at(-1)?.seq
-          try {
-            built = await buildHandoff({
-              transcript: rows,
-              storedHandoff: prior.handoff,
-              sourceSessionId: fromSessionId,
-              state: prior,
-              targetUsableWindow,
-              summarize: async () => {
-                if (signal?.aborted) throw new Error('bot.attach: aborted')
-                const inflight = coordinator.getInflight(fromSessionId)
-                if (inflight && lastSeq !== undefined && inflight.coversThroughSeq >= lastSeq) {
-                  const reused = await awaitWithSignal(inflight.promise, signal)
-                  if (reused.status === 'committed') {
-                    if (!isTargetRetry && (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId))) {
-                      throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
-                    }
-                    return reused.handoffSummary
-                  }
-                  if (reused.status === 'already-covered') {
-                    const latest = await loadBotState(root)
-                    if (latest.handoff?.sessionId === fromSessionId && latest.handoff.coversThroughSeq >= lastSeq) {
-                      return latest.handoff.summary
-                    }
-                  }
-                  /* Shared handoff returned skipped (busy / cancelled / stale / failed):
-                     re-check segment ownership, running state, and latest events instead of
-                     blindly summarizing a stale pre-wait transcript snapshot. */
-                  const latest = await loadBotState(root)
-                  if (!isTargetRetry && latest.current !== fromSessionId) {
-                    throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
-                  }
-                  if (!isTargetRetry && (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId))) {
-                    throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
-                  }
-                  const freshRows = transcriptRows(await deps.readEvents(fromSessionId))
-                  const freshLastSeq = freshRows.at(-1)?.seq
-                  if (freshLastSeq !== lastSeq || freshRows.length !== rows.length) {
-                    rows = freshRows
-                    prior = latest
-                    if (attempt === 0) throw new HandoffRebuildSignal()
-                    return undefined
-                  }
-                  if (latest.handoff?.sessionId === fromSessionId && latest.handoff.coversThroughSeq >= lastSeq) {
-                    return latest.handoff.summary
-                  }
-                } else {
-                  /* Re-check fresh disk state in case an idle recap committed right after
-                     our initial loadBotState and already removed itself from `inflight`. */
-                  const latest = await loadBotState(root)
-                  if (!isTargetRetry && latest.current !== fromSessionId) {
-                    throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
-                  }
-                  if (!isTargetRetry && (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId))) {
-                    throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
-                  }
-                  if (
-                    latest.handoff?.sessionId === fromSessionId
-                    && lastSeq !== undefined
-                    && latest.handoff.coversThroughSeq >= lastSeq
-                    && latest.handoff.summary
-                  ) {
-                    return latest.handoff.summary
-                  }
-                }
-                if (signal?.aborted) throw new Error('bot.attach: aborted')
-                const held = await deps.liveSession(fromSessionId)
-                if (!held) return undefined
-                try {
-                  return (await summarizeSession(ctx, held.session, signal))?.handoff
-                } finally {
-                  held.release()
-                }
-              },
-            })
-            break
-          } catch (error) {
-            if (error instanceof HandoffRebuildSignal) continue
-            throw error
-          }
-        }
-        const finalBuilt = built ?? { mode: 'verbatim' as const }
+        const rows = transcriptRows(await deps.readEvents(fromSessionId))
+        const lastSeq = rows.at(-1)?.seq
+        // A prepare commits under updateBotState too. Always join it outside that lock.
+        const pending = deps.pendingRecap?.(fromSessionId)
+          ?? (lastSeq === undefined ? undefined : coordinator.pendingFor(fromSessionId, root, lastSeq))
+        if (pending) await awaitWithSignal(pending.then(() => undefined, () => undefined), signal)
+        const built = await buildHandoff({
+          transcript: rows,
+          storedHandoff: prior.handoff,
+          sourceSessionId: fromSessionId,
+          state: prior,
+          targetUsableWindow,
+          summarize: async () => {
+            if (signal?.aborted) throw new Error('bot.attach: aborted')
+            if (pending || isTargetRetry) return undefined
+            // Coordinate on-demand summaries with prepares that started after our initial read.
+            const outcome = await prepare(fromSessionId, root, signal).catch(() => undefined)
+            if (outcome?.status === 'committed' && outcome.coversThroughSeq === lastSeq) return outcome.handoffSummary
+            return undefined
+          },
+        })
         const attached = await updateBotState(root, async (state) => {
           const existingSeg = segmentOf(state, sessionId)
-          if (state.current === sessionId && existingSeg) {
-            if (await deps.hasTurns(sessionId)) {
-              return { handoffMode: existingSeg.handoffMode }
-            }
+          const retry = state.current === sessionId && existingSeg
+          if (!retry && state.current !== fromSessionId) {
+            throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
+          }
+          if (retry && (await deps.hasTurns(sessionId) || retry.handoffMode === 'stored' || retry.handoffMode === 'summarized')) {
+            return { handoffMode: retry.handoffMode }
+          }
+          // Even a successful prepare may have been overtaken by another completed turn.
+          // Rebuild only from committed state and original dialogue while holding the lock.
+          const fresh = transcriptRows(await deps.readEvents(fromSessionId))
+          const finalBuilt = fresh.at(-1)?.seq !== lastSeq || state.handoff?.sessionId === fromSessionId && built.mode !== 'summarized'
+            ? await buildHandoff({
+              transcript: fresh,
+              storedHandoff: state.handoff,
+              sourceSessionId: fromSessionId,
+              state,
+              targetUsableWindow,
+              summarize: async () => undefined,
+            })
+            : built
+          if (signal?.aborted) throw new Error('bot.attach: aborted')
+          if (retry) {
             /* A frozen prompt snapshot taken before the retry must not shadow the recalculated handoff. */
             discardFrozenPrompt(sessionId)
             existingSeg.reason = reason
@@ -456,9 +406,6 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
             delete state.wrapUpRequested
             if (state.handoff?.sessionId === fromSessionId) delete state.handoff
             return { handoffMode: finalBuilt.mode }
-          }
-          if (state.current !== fromSessionId) {
-            throw new Error(`bot.attach: source segment '${fromSessionId}' is no longer current`)
           }
           if (await deps.sessionRunning(fromSessionId) || deps.hasPendingInteractions?.(fromSessionId)) {
             throw new Error(`bot.attach: source segment '${fromSessionId}' is busy`)
@@ -489,8 +436,13 @@ export function botHandlers(ctx: Context, deps: BotRpcDeps): WorkbenchHandlers {
         const state = await loadBotState(root)
         if (!segmentOf(state, segmentSessionId)) throw new Error(`bot.history: ${segmentSessionId} is not a segment of this work`)
         try {
-          const rows = transcriptDisplayRows(await deps.readEvents(segmentSessionId))
-          return { rows: rows.slice(-400) }
+          const events = await deps.readEvents(segmentSessionId)
+          const query = body.query
+          if (typeof query !== 'string') return { rows: transcriptDisplayRows(events) }
+          const before = typeof body.beforeSeq === 'number' ? body.beforeSeq : Infinity
+          const limit = typeof body.limit === 'number' && Number.isInteger(body.limit) ? Math.max(1, Math.min(100, body.limit)) : Infinity
+          const matches = transcriptRows(events).filter(row => row.seq < before && transcriptMatchIndex(row.text, query) >= 0)
+          return { rows: matches.slice(-limit), ...(matches.length > limit ? { hasMore: true } : {}) }
         } catch (error) {
           if (isMissingSessionError(error)) return { rows: [], missing: true }
           throw error

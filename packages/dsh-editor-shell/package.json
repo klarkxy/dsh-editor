@@ -90,7 +90,7 @@
       {
         "id": "ui-bot",
         "title": "搭档对话",
-        "description": "写作搭档的闲置回顾与缓存有效期",
+        "description": "写作搭档的对话缓存有效期",
         "locked": true
       }
     ]

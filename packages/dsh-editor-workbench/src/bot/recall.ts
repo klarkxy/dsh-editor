@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { transcriptRows, type BotHistoryRow, type SessionEventLike } from './transcript.ts'
+import { transcriptMatchIndex, transcriptRows, type BotHistoryRow, type SessionEventLike } from './transcript.ts'
 import { loadBotState, saveBotState, segmentOf } from './state.ts'
 
 export type BotToolDeps = {
@@ -12,9 +12,7 @@ export type BotToolDeps = {
   currentSeqCeiling?(sessionId: string): number
 }
 
-function snippet(text: string, needle: string, around = 120): string {
-  const index = text.indexOf(needle)
-  if (index < 0) return text.slice(0, around)
+function snippet(text: string, index: number, around = 120): string {
   const start = Math.max(0, index - Math.floor(around / 2))
   const end = Math.min(text.length, start + around)
   return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
@@ -39,7 +37,7 @@ const textOutput = {
 export function createConversationSearchTool(ctx: Context, deps: BotToolDeps) {
   return defineTool({
     name: 'conversation_search',
-    description: '在本作品之前的对话段里按字面文本查找原文片段（用户消息与搭档回复）。',
+    description: '在本作品当前段和历史段（含已压缩的对话）中按字面查找作者消息与搭档回复，忽略大小写。',
     parameters: {
       query: { type: 'string', required: true, description: '要查找的原文片段' },
       limit: { type: 'number', description: '最多返回条数（≤20）' },
@@ -56,17 +54,30 @@ export function createConversationSearchTool(ctx: Context, deps: BotToolDeps) {
       const state = await loadBotState(root)
       const segments = [...state.segments].reverse()
       const out: string[] = []
+      let missing = 0
       outer: for (let index = 0; index < segments.length; index++) {
         const segment = segments[index]!
-        const rows = transcriptRows(await deps.readEvents(segment.sessionId))
+        let events: SessionEventLike[]
+        try {
+          events = await deps.readEvents(segment.sessionId)
+        } catch (error) {
+          if ((error as { code?: string } | null)?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+            missing++
+            continue
+          }
+          throw error
+        }
+        const rows = transcriptRows(events)
         const ceiling = segment.sessionId === caller ? deps.currentSeqCeiling?.(caller) : undefined
         for (const row of [...rows].reverse()) {
           if (ceiling !== undefined && row.seq >= ceiling) continue
-          if (!row.text.includes(query)) continue
-          out.push(formatRow(index + 1, segment.sessionId, row, snippet(row.text, query)))
+          const match = transcriptMatchIndex(row.text, query)
+          if (match < 0) continue
+          out.push(formatRow(index + 1, segment.sessionId, row, snippet(row.text, match)))
           if (out.length >= limit) break outer
         }
       }
+      if (missing) out.push(`部分历史记录缺失，已跳过 ${missing} 段。`)
       return { text: out.length ? out.join('\n') : `没有找到「${query}」。` }
     },
   })
@@ -88,8 +99,10 @@ export function createConversationReadTool(ctx: Context, deps: BotToolDeps) {
       const caller = exec.agent?.session.id
       const target = typeof args.sessionId === 'string' ? args.sessionId : ''
       const seq = typeof args.seq === 'number' ? Math.trunc(args.seq) : NaN
-      const before = Math.min(Math.max(Math.trunc(args.before ?? 3) || 3, 0), 10)
-      const after = Math.min(Math.max(Math.trunc(args.after ?? 3) || 3, 0), 10)
+      const windowSize = (value?: number) => typeof value === 'number' && Number.isFinite(value)
+        ? Math.min(Math.max(Math.trunc(value), 0), 10) : 3
+      const before = windowSize(args.before)
+      const after = windowSize(args.after)
       if (!caller || !target || !Number.isFinite(seq)) return { text: '参数不完整。' }
       const root = await deps.workRoot(caller)
       if (!root) return { text: '当前会话不属于任何作品。' }

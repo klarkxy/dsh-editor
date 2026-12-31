@@ -2,20 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { normalizeAuthorPreferences } from '../contracts.ts'
-import {
-  BOT_SETTINGS_DEFAULTS,
-  BOT_SETTINGS_NAMESPACE,
-  decodeBotSettings,
-  type BotSettings,
-} from '../contracts/bot-settings.ts'
 import { promptFingerprint } from './freeze.ts'
-
-export {
-  BOT_SETTINGS_DEFAULTS,
-  BOT_SETTINGS_NAMESPACE,
-  decodeBotSettings,
-  type BotSettings,
-}
 
 type SettingsService = { describe(): Array<{ ns: string; value: unknown }> }
 
@@ -27,22 +14,6 @@ export function optionalService<T>(ctx: Context, name: string): T | undefined {
   const getter = (ctx as { get?: (key: string) => unknown }).get
   if (typeof getter === 'function') return getter.call(ctx, name) as T | undefined
   return (ctx as unknown as Record<string, unknown>)[name] as T | undefined
-}
-
-/** Read the host `ui-bot` settings namespace, falling back to defaults. */
-export function readBotSettings(ctx: Context): BotSettings {
-  const settings = optionalService<SettingsService>(ctx, 'settings')
-  const entry = settings?.describe?.().find((item) => item.ns === BOT_SETTINGS_NAMESPACE)
-  return decodeBotSettings(entry?.value)
-}
-
-/**
- * Whether host-side debounced idle recap should be armed for the configured
- * `ui-bot` timings. `cacheTtlMinutes === 0` represents "never expires".
- */
-export function shouldScheduleIdleRecap(settings: BotSettings): boolean {
-  if (settings.idleRecapMinutes <= 0) return false
-  return settings.cacheTtlMinutes === 0 || settings.idleRecapMinutes < settings.cacheTtlMinutes
 }
 
 /** Whether the ui-limit-break namespace is on, read through the settings service. */

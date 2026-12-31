@@ -6,7 +6,7 @@
 - [产品原则](product-principles.md)：作者工作流与产品取舍。
 - [架构决策](architecture.md)：运行时权威、信任边界、包边界与发布约定。
 - [桌面更新审查与恢复](update-audit.md)：下载校验、Windows 安装交接、恢复入口与验证边界。
-- [搭档对话设计](bot-conversation.md)：一部作品一个搭档、换段与交接、闲置回顾、缓存与回读。
+- [搭档对话设计](bot-conversation.md)：一部作品一个搭档、换段与交接、轮末回顾、缓存与回读。
 - [界面设计](ui-design.md)：「原稿」设计系统契约——tokens、样式分层、`src/ui/` 组件、主题作用域与验证门禁（上游许可证归属保留）。
 - [UI 施工约定](ui-agent-guide.md)：给 Agent 的组件用法、改动边界、防偏移检查与验收证据。
 - [界面行为契约](ui-behavior-contracts.md)：外观改动不得改变的行为、实现位置、现有测试覆盖与缺口。

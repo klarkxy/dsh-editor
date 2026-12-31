@@ -315,6 +315,12 @@ defineStyles('dsh.surfaces', 'dsh-chat-outline', `
   display: flex; flex-direction: column; gap: var(--dsh-ui-space-3);
   width: min(19rem, calc(100vw - 32px)); max-width: 100%; min-width: 0;
 }
+.dsh-chat-search__text {
+  color: var(--dsh-ui-text); font-size: var(--dsh-ui-text-sm);
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--dsh-ui-leading-normal);
+}
+.dsh-chat-outline details[open] summary .dsh-chat-search__text { display: none; }
+.dsh-chat-outline details[open] > .dsh-chat-search__text { padding: 0 var(--dsh-ui-space-2) var(--dsh-ui-space-2); }
 .dsh-chat-outline__section {
   display: flex; flex-direction: column; gap: var(--dsh-ui-space-2); min-width: 0;
 }

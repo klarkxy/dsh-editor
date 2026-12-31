@@ -31,6 +31,24 @@ describe('transcriptRows', () => {
     expect(rows[0]).toMatchObject({ role: 'user', text: '第一句', time: 0 })
   })
 
+  it('keeps authored markup and nested assistant text while dropping injected DSH context and replacements', () => {
+    const request = '请保留 <system-reminder>原文</system-reminder> 和 <handoff>引文</handoff>'
+    const events: SessionEventLike[] = [
+      user(0, JSON.stringify({ schema: 'dsh-editor.project-context', version: 3, user_request: request, active_path: '隐藏.md' })),
+      { seq: 1, type: 'user/message', data: { source: { kind: 'runtime-context', form: 'snapshot', sections: [] }, content: [{ type: 'text', text: '<system-reminder>隐藏</system-reminder>' }] } },
+      { seq: 2, type: 'user/message', data: { source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: '隐藏' }] } },
+      { seq: 3, type: 'system/message', data: { message: { content: [{ type: 'text', text: '<handoff>隐藏</handoff>' }] } } },
+      user(4, request, { surfaceOp: { op: 'replace', startSeq: 0, endSeq: 0 } }),
+      { seq: 5, type: 'assistant/message', data: { interrupted: true, message: { content: [
+        { type: 'reasoning', text: '隐藏' }, { type: 'text', text: '回复' }, { type: 'tool-call', name: 'read' }, { type: 'text', text: '原文' },
+      ] } } },
+    ]
+    expect(transcriptDisplayRows(events)).toEqual([
+      { seq: 0, role: 'user', text: request, time: 0 },
+      { seq: 5, role: 'assistant', text: '回复原文', time: 0 },
+    ])
+  })
+
   it('excludes compaction checkpoints, tool calls and the init sentinel', () => {
     const events: SessionEventLike[] = [
       user(0, '正常消息'),
@@ -42,6 +60,16 @@ describe('transcriptRows', () => {
     ]
     const rows = transcriptRows(events)
     expect(rows.map((row) => row.seq)).toEqual([0, 3])
+  })
+  it('reads the author request out of an editor envelope', () => {
+    const wire = JSON.stringify({
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'unchanged', unsaved: false },
+    })
+    expect(transcriptRows([user(0, wire), assistant(1, '好')])[0]).toMatchObject({ role: 'user', text: '接着写' })
   })
 })
 

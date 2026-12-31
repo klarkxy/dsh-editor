@@ -138,7 +138,8 @@ export type ConversationNode =
   | { kind: 'model-retry'; seq: number }
   | { kind: string; seq: number; [key: string]: unknown }
 
-export type RunningToolCall = { callId: string; name: string }
+/** Upstream tool-call root; `argsRaw` only arrives once the call has started. */
+export type RunningToolCall = { callId: string; name: string; argsRaw?: string }
 
 export type ChatTranscript = {
   nodes: readonly ConversationNode[]

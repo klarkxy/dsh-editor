@@ -6,6 +6,7 @@ import { Session } from '@deepseek-ai/dsh-session-store'
 import { renderPrompt, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { describe, expect, it, vi } from 'vitest'
 import { emptyBotState, type BotState } from '../bot/state.ts'
+import { transcriptRows } from '../bot/transcript.ts'
 import { writeTextFile } from 'dsh-manuscript/host-api'
 import { createMemoryContext } from '../test-helpers.ts'
 import { compileProjectContext, compileProjectContextV2 } from '../contracts.ts'
@@ -54,12 +55,17 @@ describe('rules and history on the actual host contracts', () => {
     expect(JSON.stringify(s.deriveMessages())).not.toContain('STALE_SECRET')
     const resumed = createSession(s.id, s.snapshotEvents(), s.header, 'restore')
     expect(retireLegacyContext(resumed)).toBe(0)
+    expect(transcriptRows(resumed.snapshotEvents()).map(row => row.text)).toEqual(['原用户请求', '普通对话', '后续请求'])
     expect(resumed.deriveMessages()).toEqual(s.deriveMessages())
   })
-  it('does not transform V3 or plain user JSON', () => {
+  it('does not transform V3, V4 or plain user JSON', () => {
     const s = session()
-    for (const text of ['{"version":2}', '{"schema":"dsh-editor.project-context","version":3,"user_request":"继续"}']) s.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }), { surfaceOp: 'append' })
+    const turn = JSON.stringify({ schema: 'dsh-editor.project-context', version: 4, user_request: '接着写', active_path: '正文/001.md', active_document: { status: 'changed', unsaved: true, changes: [{ line: 2, removed: '二', added: '二改' }] } })
+    const texts = ['{"version":2}', '{"schema":"dsh-editor.project-context","version":3,"user_request":"继续"}', turn]
+    for (const text of texts) s.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }), { surfaceOp: 'append' })
     expect(retireLegacyContext(s)).toBe(0)
+    expect(s.deriveMessages().map(m => m.content[0])).toEqual(texts.map(text => ({ type: 'text', text })))
+    expect(JSON.stringify(s.deriveMessages())).toContain('active_document')
   })
   it('loads current root rules once, preserving literal templates and global preferences', async () => {
     const files = createMemoryContext({ 'AGENTS.md': '规则 {{model}} 与 {{ 未闭合', '世界书/不要读.md': 'SECRET' })
@@ -70,6 +76,9 @@ describe('rules and history on the actual host contracts', () => {
     expect(renderPrompt(first)).toContain('全局偏好')
     const second = await assembleProjectRules(ctx, first, { session: s })
     expect(second.sections.filter(x => x.name === 'dsh-editor:project-rules')).toHaveLength(1)
+    expect(second.sections.filter(x => x.name === 'dsh-editor:turn-envelope')).toHaveLength(1)
+    expect(renderPrompt(first)).toContain('user_request')
+    expect(renderPrompt(first)).toContain('active_document')
     const target = await files.fs.resolve('AGENTS.md', { cwd: files.cwd }); const version = (await files.fs.stat(target))!.version
     await writeTextFile(files, 'AGENTS.md', '更新后的规则', version)
     expect(renderPrompt(await assembleProjectRules(ctx, emptyAssembly(), { session: s }))).toContain('更新后的规则')

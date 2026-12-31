@@ -18,6 +18,18 @@
 - 读取：任一官方搜索提供者可用且 `ready(undefined)` 没有返回 `false` 时，委托给官方 `http` 读取提供者。未连接时先请求 r.jina.ai（要求 HTTP 2xx、`code === 200` 且 `data.content` 非空，正文上限约 10 万字符）；解析到本机或内网地址的主机名、单标签主机名、IP 字面量、带用户名密码的 URL，以及查询串带密钥参数的 URL（参数名按分隔符与大小写分词后含 token、secret、passw、pwd、auth、session、sessid、sign、sig、credential、jwt、bearer、otp、ticket、sso、verifier、csrf、key、code、sid、pin、hash、salt、seed、nonce 等词，含 apikey、idtoken、sessionid、phpsessid 等连写形式；或参数值是 JWT；参数值本身是地址或查询串时同样检查）不转发给第三方，直接交给 `http`；解析器对所有域名都返回 fake-ip 地址 198.18.0.0/15 时（本地代理常见）地址判断不成立，只按主机名形态拦截；主机名解析超过 5 秒或被调用方取消时同样留在本机；阅读器失败时回退到 `http`，调用方取消则以 `WEB_ABORTED` 结束。
 - 官方提供者注册表从 `ctx.web` 的私有 `searchProviders` / `fetchProviders` Map 读取；运行时结构不符时按「官方未连接」处理，并通过 `ctx.logger.warn` 记录一次警告。
 
+## 写作搭档的插件工具
+
+本包在 Host 的 `tools` 服务可用时注册只读原生工具 `editor_plugins`（src/plugin-tools.ts），检索能力移植自公共插件 `@klarkxy/dsh-dev-index` 的 `dsh_plugins`，不依赖该插件：
+
+- `search`：在 klarkxy 收录目录（默认）、npm 公共注册表或 GitHub 仓库中找候选；目录与 npm 结果带 `editorCurated` 标记。
+- `fetch_npm` / `fetch_github`：读某个 npm 包确切版本的元数据；把仓库钉到确切提交并读出 `package.json` 与 `dsh.plugin.json`。
+- `check`：安装前检查一个规格能否被 DSH Editor 兼容，给出 `compatible` / `incompatible` / `unverified`、逐条依据与可安装的规格。
+
+DSH 版本与平台要求用官方 `@deepseek-ai/dsh-app-boot` 的 `evaluatePluginCompatibility` 与 `assertBundlePlatform`，与官方插件管理器安装时是同一套判定，并读取 profile 的版本豁免；主机是否接受该规格读官方 `pluginManager.inspect`。Editor 侧只报告静态可确认的信号（策展收录、退役与内置名单、`dshEditor.inserts` 写作预设工具入口、`dsh.client` 配置界面）：有静态阻断时判为 `incompatible`；其余情形（未策展、来自 GitHub 提交、运行版本偏离钉住版本、清单读不到或版本要求未满足）判为 `unverified`，「写作搭档能用上」以实测为准（src/plugin-compat.ts）。
+
+GitHub 访问为匿名 REST，不借用本机 `gh` 登录，因此没有 dsh-dev-index 的 `github-code` 代码搜索。工具不安装插件：把 `install.spec` 交给作者，由作者在「设置 → 插件 → 添加插件」中检查并确认。工具模块与可选 peer `@deepseek-ai/dsh-tools` 惰性加载，加载或注册失败只记警告，不影响本核心包。
+
 ## 架构指针
 
 官方 Host 服务 `pluginManager` 的 `listPlugins` / `listBundles` 是已安装清单的唯一权威；本包不提供 inventory RPC。有限核心守卫就地包装这两份列表以标记只读，并拒绝直接 `setPluginEnabled` / `setBundleEnabled` / `removeBundle`（src/core-lock.ts），dispose 时恢复原方法。`/dsh-editor-plugins` 有 `catalog.list` 与 `marketplace.search`（src/index.ts、src/contracts.ts）。旧版 `<dshHome>/dsh-plugins.json` 中残留的 `presets` 记录读取时忽略。

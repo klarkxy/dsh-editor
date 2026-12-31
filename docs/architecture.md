@@ -43,3 +43,5 @@ commit、push、tag、release 与签名须获授权。桌面发布先建 draft R
 ## 公共插件源码归属
 
 公共插件由 dsh-plugins 维护。Editor 不预装第三方公共插件；网页搜索由 DSH 原生工具承担（未连接 DeepSeek 凭据时回退到 DuckDuckGo 搜索与 r.jina.ai 网页读取），当前标题、需求记录、会话纪要、知乎与其他社区插件按需经编辑器「添加插件」对话框安装。AI Services、Model Center、Memory、Self-improvement 与 Fusion 已退役；写作模型选择使用原生 DSH 接口和现有写作偏好。仓库归属与随包交付独立；详见[迁移与发布交接](public-plugin-migration.md)。
+
+Editor 自带只读原生工具 `editor_plugins` 供写作搭档检索插件并做安装前兼容性检查，DSH 侧要求以官方判定为准；它不安装插件，安装仍由作者在「添加插件」对话框确认。边界见 [dsh-editor-plugins](../packages/dsh-editor-plugins/README.md)。

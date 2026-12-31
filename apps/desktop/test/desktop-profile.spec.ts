@@ -205,7 +205,7 @@ describe('profile deployment', () => {
       const second = await deployOwnedProfile(root, template, undefined, deployIdentity({ profileSha256: 'fresh-v2' }))
       const secondPatch = await readFile(join(second.path, 'cordis.patch.yml'), 'utf8')
       expect(secondPatch).toMatch(/- id: auxiliary-model-session-title\r?\n\s+disabled: true/)
-      expect(secondPatch).toMatch(/idleRecapMinutes:\s*15\r?\n/)
+      expect(secondPatch).toMatch(/idleRecapMinutes:\s*15\.5\r?\n/)
       expect(secondPatch).toMatch(/cacheTtlMinutes:\s*60\r?\n/)
     } finally {
       await rm(root, { recursive: true, force: true })

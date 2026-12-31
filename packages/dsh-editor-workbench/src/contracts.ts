@@ -38,13 +38,6 @@ export {
 } from './memory/author-memory.ts'
 
 export {
-  BOT_SETTINGS_DEFAULTS,
-  BOT_SETTINGS_NAMESPACE,
-  decodeBotSettings,
-  type BotSettings,
-} from './contracts/bot-settings.ts'
-
-export {
   BOT_INIT_SENTINEL,
   WORKBENCH_RPC_CHANNEL,
   type BotCheckResult,
@@ -107,6 +100,8 @@ export type { RestoreProbeResponse, SnapshotChange, SnapshotResponse } from './c
 export type { ArchiveListResponse, ArchiveResponse } from './contracts/archive.ts'
 
 export {
+  EDITOR_TURN_ENVELOPE_VERSION,
+  EDITOR_TURN_MAX_CHARS,
   PROJECT_CONTEXT_CURRENT_VERSION,
   PROJECT_CONTEXT_MAX_CHARS_PER_FILE,
   PROJECT_CONTEXT_MAX_TOTAL_CHARS,
@@ -118,6 +113,7 @@ export {
   compileProjectContext,
   compileProjectContextV2,
   formatWorldbookTriggerLines,
+  isEditorDocumentPath,
   parseProjectContextEnvelope,
   parseWorldbookFrontmatter,
   parseWorldbookTriggerLines,
@@ -125,6 +121,10 @@ export {
   worldbookEditorMetadata,
   writeWorldbookFrontmatter,
   type EditorTaskEnvelope,
+  type EditorTurnChange,
+  type EditorTurnDocument,
+  type EditorTurnEnvelope,
+  type EditorTurnStatus,
   type ProjectChapterContext,
   type ProjectContextCompilation,
   type ProjectContextEnvelope,

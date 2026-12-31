@@ -118,7 +118,6 @@ export async function migratePiAiCacheRetention(profileDir: string): Promise<voi
 
 // Mirrors packages/dsh-editor-shell/src/bot-settings.ts defaults and bounds.
 const UI_BOT_SETTINGS_DEFAULTS = {
-  idleRecapMinutes: 15,
   cacheTtlMinutes: 60,
 } as const
 
@@ -126,10 +125,6 @@ function isJsTagged(node: unknown): boolean {
   if (!node || typeof node !== 'object' || !('tag' in node)) return false
   const tag = (node as { tag?: unknown }).tag
   return typeof tag === 'string' && (tag === '!!js' || tag.endsWith(':js') || tag.includes('yaml.org,2002:js'))
-}
-
-function isValidIdleRecapMinutes(value: unknown): boolean {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 240
 }
 
 function isValidCacheTtlMinutes(value: unknown): boolean {
@@ -146,13 +141,6 @@ function resolveUiBotFieldValue(map: YAMLMap, key: string, document: Document): 
 
 function normalizeUiBotSection(config: YAMLMap, document: Document): boolean {
   let changed = false
-  if (config.has('idleRecapMinutes')) {
-    const field = resolveUiBotFieldValue(config, 'idleRecapMinutes', document)
-    if (!field.skip && !isValidIdleRecapMinutes(field.value)) {
-      config.set('idleRecapMinutes', UI_BOT_SETTINGS_DEFAULTS.idleRecapMinutes)
-      changed = true
-    }
-  }
   if (config.has('cacheTtlMinutes')) {
     const field = resolveUiBotFieldValue(config, 'cacheTtlMinutes', document)
     if (!field.skip && !isValidCacheTtlMinutes(field.value)) {

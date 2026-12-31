@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { answerApproval, answerQuestions, blocksText, chatRows, internalIndexTurnActive, isLegacyProposalResult, parseAuthorProposal, parseProposalMarker, partialView, pendingRows, readModels, resumeQueue, send, stop, toolResultRow, turnFailureCopy, updateQueue, visibleRunningCalls } from './adapter.ts'
+import { answerApproval, answerQuestions, blocksText, chatRows, internalIndexTurnActive, isLegacyProposalResult, parseAuthorProposal, parseProposalMarker, partialView, pendingRows, readModels, resumeQueue, send, stop, toolCallObject, toolOutcomeKey, toolResultRow, toolRunningKey, turnFailureCopy, updateQueue, visibleRunningCalls } from './adapter.ts'
 import { compileProjectContext, compileProjectContextV2 } from 'dsh-editor-workbench/contracts'
 import { buildNovelIndexPrompt } from './novel-index.ts'
 
@@ -100,6 +100,33 @@ describe('DSH snapshot adapter', () => {
     expect(otherTool.toolName).toBe('write')
     expect(otherTool.result).toBeUndefined()
   })
+  it('keeps author text but excludes DSH context producers on replay', () => {
+    const text = '<system-reminder>\n保留这段原文\n</system-reminder>'
+    const content = [{ type: 'text', text }]
+    const source = { kind: 'user', rpcId: 'req-1' }
+    const nodes = [
+      { kind: 'context', seq: 1, source: { kind: 'runtime-context' }, content },
+      { kind: 'user', seq: 2, source: { kind: 'time-context', form: 'snapshot' }, content },
+      { kind: 'user', seq: 3, source: { kind: 'compact-checkpoint', compactionId: 'c' }, content: [{ type: 'text', text: '摘要' }] },
+      { kind: 'user', seq: 4, source: { kind: 'retry' }, content: [] },
+      { kind: 'user', seq: 5, source, content },
+      { kind: 'steering', seq: 6, source, content: [{ type: 'text', text: '<handoff>交接</handoff>' }] },
+    ]
+    expect(chatRows({ nodes }).map(row => row.text)).toEqual([text, '<handoff>交接</handoff>'])
+    expect(internalIndexTurnActive({ nodes: [
+      { kind: 'user', seq: 0, content: [{ type: 'text', text: buildNovelIndexPrompt() }] },
+      ...nodes.slice(0, 4),
+    ] })).toBe(true)
+  })
+  it('hides rollover calls and results while keeping accompanying prose and ordinary tools', () => {
+    const call = { name: 'conversation_wrap_up', callId: 'wrap', argsRaw: '{}' }
+    const read = { name: 'read', callId: 'read' }
+    expect(visibleRunningCalls([call, read])).toEqual([read])
+    expect(chatRows({ nodes: [
+      { kind: 'assistant', seq: 1, blocks: [{ kind: 'text', text: '这一章写完了。' }, { kind: 'tool-call', ...call }] },
+      { kind: 'tool-result', seq: 2, callId: call.callId, call, content: [{ type: 'text', text: '已记下：本轮结束后会整理对话。' }] },
+    ] }).map(row => row.text)).toEqual(['这一章写完了。'])
+  })
   it('renders published prose while hiding unknown runtime details', () => {
     const snapshot = { nodes: [
       { kind: 'user', seq: 1, content: [{ type: 'text', text: '审这一段' }] },
@@ -140,8 +167,8 @@ describe('DSH snapshot adapter', () => {
       { kind: 'tool-result', seq: 3, callId: 'read-2', call: { name: 'read', argsRaw: '{}' }, content: [{ type: 'text', text: '读取失败原因' }], isError: true },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'tool-result:2', seq: 2, role: 'tool', text: '已阅读作品资料', detail: 'read', content: '文件正文', toolName: 'read' },
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '这项操作没有执行', detail: 'read', content: '读取失败原因', error: true, reason: '读取失败原因', toolName: 'read' },
+      { id: 'tool-result:2', seq: 2, role: 'tool', text: '看完啦', detail: 'read', object: '项目总览.md', content: '文件正文', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '没搞定', detail: 'read', content: '读取失败原因', error: true, reason: '读取失败原因', toolName: 'read' },
     ])
     const guarded = toolResultRow({
       kind: 'tool-result', seq: 5, callId: 'ask', call: { name: 'ask_user_question', argsRaw: '{}' },
@@ -163,8 +190,8 @@ describe('DSH snapshot adapter', () => {
     ] }
     expect(chatRows(snapshot as never)).toEqual([
       { id: 'user:1', seq: 1, role: 'user', text: '核对场面', projectContextReceipt: undefined },
-      { id: 'tool-result:2', seq: 2, role: 'tool', text: '已改用其他方式继续', detail: 'read', content: 'Only project-relative Markdown files may be read.', error: true, recovered: true, reason: '没读到这份文件：请用作品里的相对路径，例如 正文/001.md。', toolName: 'read' },
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '已阅读作品资料', detail: 'read', content: '正文', toolName: 'read' },
+      { id: 'tool-result:2', seq: 2, role: 'tool', text: '换个路子，成了', detail: 'read', content: 'Only project-relative Markdown files may be read.', error: true, recovered: true, reason: '没读到这份文件：请用作品里的相对路径，例如 正文/001.md。', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: '正文', toolName: 'read' },
     ])
   })
   it('hides only the index prompt itself and keeps the indexing process visible', () => {
@@ -178,7 +205,7 @@ describe('DSH snapshot adapter', () => {
       { kind: 'turn-error', seq: 6 },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'internal', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: 'internal', toolName: 'read' },
       { id: 'assistant:4', seq: 4, role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
       { id: 'turn-error:6', seq: 6, role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
     ])
@@ -194,11 +221,11 @@ describe('DSH snapshot adapter', () => {
       { kind: 'step-finished', seq: 10 },
     ] }
     expect(chatRows(authorSnapshot as never)).toEqual([
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'internal', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: 'internal', toolName: 'read' },
       { id: 'assistant:4', seq: 4, role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
       { id: 'turn-error:6', seq: 6, role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
       { id: 'user:7', seq: 7, role: 'user', text: '讨论下一章', projectContextReceipt: undefined },
-      { id: 'tool-result:9', seq: 9, role: 'tool', text: '已阅读作品资料', detail: 'read', content: 'raw', toolName: 'read' },
+      { id: 'tool-result:9', seq: 9, role: 'tool', text: '看完啦', detail: 'read', content: 'raw', toolName: 'read' },
     ])
     expect(internalIndexTurnActive(authorSnapshot as never)).toBe(false)
     expect(chatRows({ nodes: [
@@ -311,6 +338,17 @@ describe('DSH snapshot adapter', () => {
     const [row] = chatRows({ nodes: [{ kind: 'user', seq: 1, content: [{ type: 'text', text: serialized }] }] } as never)
     expect(row).toEqual({ id: 'user:1', seq: 1, role: 'user', text: '继续写', projectContextReceipt: undefined })
   })
+  it('projects V4 per-turn envelopes as the author request alone', () => {
+    const serialized = JSON.stringify({
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'changed', unsaved: true, changes: [{ line: 3, removed: '旧句子', added: '新句子' }] },
+    })
+    const [row] = chatRows({ nodes: [{ kind: 'user', seq: 1, content: [{ type: 'text', text: serialized }] }] } as never)
+    expect(row).toEqual({ id: 'user:1', seq: 1, role: 'user', text: '接着写', projectContextReceipt: undefined })
+  })
   it('keeps host-owned approval and question payloads generic', () => {
     expect(pendingRows([{ key: 'a', kind: 'approval', payload: { toolName: 'write' } }, { key: 'q', kind: 'question', payload: { questions: [] } }] as never)).toMatchObject([
       { text: '等待确认一项操作' }, { text: '等待你的回答' },
@@ -335,14 +373,37 @@ describe('DSH snapshot adapter', () => {
       content: [{ type: 'text', text: '写入被拒绝' }], isError: true, error: { name: 'Denied', code: 'sandbox-denied' },
       subCalls: [{ callId: 'child', name: '检查路径', argsRaw: '', turn: 1, step: 1, time: 1, callView: null, subCalls: [] }],
     } as never)
-    expect(row).toMatchObject({ role: 'tool', text: '这项操作没有执行', detail: '写入', content: '写入被拒绝' })
+    expect(row).toMatchObject({ role: 'tool', text: '没搞定', detail: '写入', content: '写入被拒绝' })
     expect(JSON.stringify(row)).not.toContain('Denied')
     expect(JSON.stringify(row)).not.toContain('检查路径')
     const long = toolResultRow({
       kind: 'tool-result', seq: 9, callId: 'long', call: null,
       content: [{ type: 'text', text: 'x'.repeat(1300) }], isError: false, subCalls: [],
     } as never)
-    expect(long).toMatchObject({ text: '操作已完成', detail: '工具 long' })
+    expect(long).toMatchObject({ text: '搞定', detail: '工具 long' })
+  })
+
+  it('names each tool in its own words and shows a short, credential-masked target', () => {
+    expect(toolOutcomeKey('read')).toBe('adapter.readNotes')
+    expect(toolOutcomeKey('glob')).toBe('adapter.searchedNotes')
+    expect(toolOutcomeKey('web_fetch')).toBe('adapter.fetchedWeb')
+    expect(toolOutcomeKey('pwsh')).toBe('adapter.done')
+    expect(toolRunningKey('grep')).toBe('chat.searchingNotes')
+    expect(toolRunningKey('web_search')).toBe('chat.searchingWeb')
+    expect(toolRunningKey('pwsh')).toBe('chat.processing')
+
+    expect(toolCallObject('read', '{"path":"正文/001.md"}')).toBe('正文/001.md')
+    expect(toolCallObject('grep', '{"pattern":"  主角\\n名字 "}')).toBe('主角 名字')
+    expect(toolCallObject('web_search', '{"query":"流年 歌词"}')).toBe('流年 歌词')
+    expect(toolCallObject('web_fetch', '{"url":"https://user:secret@www.qupu123.com/jipu/p74090.html?token=1"}')).toBe('www.qupu123.com')
+    const masked = toolCallObject('read', JSON.stringify({ path: 'sk-test-1234567890abcdefghij' }))
+    expect(masked).toMatch(/^sk-test-\*+$/)
+    expect(masked).not.toContain('1234567890')
+    expect(toolCallObject('read', '{"path":"' + 'x'.repeat(80) + '"}')).toHaveLength(48)
+    expect(toolCallObject('read', 'not json')).toBeUndefined()
+    expect(toolCallObject('read', '{"path":"   "}')).toBeUndefined()
+    expect(toolCallObject('web_fetch', '{"url":"not a url"}')).toBeUndefined()
+    expect(toolCallObject('pwsh', '{"command":"rm"}')).toBeUndefined()
   })
 })
 

@@ -156,6 +156,41 @@ describe('native manager host integration', () => {
       expect(manager.setPluginEnabled).toBe(original)
     } finally { vi.unstubAllEnvs() }
   })
+
+  it('registers the read-only plugin tool once the tools service is available and detaches on dispose', async () => {
+    const paths = await fixture()
+    const registered: Array<{ name: string }> = []
+    const disposers: Array<() => void> = []
+    const injected: Array<(scope: unknown) => (() => void) | void> = []
+    let fiberDisposed = 0
+    const host = {
+      connection: {},
+      webServer: { register: vi.fn(() => () => {}) },
+      logger: { warn: vi.fn() },
+      get: () => undefined,
+      effect: (work: () => () => void) => { disposers.push(work()) },
+      inject: (_deps: readonly string[], callback: (scope: unknown) => (() => void) | void) => {
+        injected.push(callback)
+        return { dispose: () => { fiberDisposed += 1 } }
+      },
+    }
+    vi.stubEnv('DSH_HOME', paths.home)
+    try {
+      apply(host as never)
+      expect(injected).toHaveLength(1)
+      const detach = injected[0]!({
+        get: (key: string) => key === 'tools'
+          ? { register: (tool: { name: string }) => { registered.push(tool); return () => { registered.length = 0 } } }
+          : undefined,
+      })
+      await vi.waitFor(() => expect(registered.map(tool => tool.name)).toEqual(['editor_plugins']))
+      detach?.()
+      expect(registered).toEqual([])
+      for (const dispose of disposers.reverse()) dispose()
+      expect(fiberDisposed).toBe(1)
+      expect(host.logger.warn).not.toHaveBeenCalled()
+    } finally { vi.unstubAllEnvs() }
+  })
 })
 
 describe('local distribution discovery', () => {

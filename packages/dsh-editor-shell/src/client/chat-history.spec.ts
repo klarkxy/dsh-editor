@@ -2,7 +2,7 @@ import { isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { ScrollArea, Text } from '../ui/index.ts'
-import { ChatHistory, ChatQueueSection } from './chat-history.tsx'
+import { ChatHistory, ChatQueueSection, HistoryAnchor } from './chat-history.tsx'
 import { ChatEntry, ChatProcessBlock, ChatProcessStack, ChatRowView, ChatStepItem, PendingCard } from './chat-cards.tsx'
 import { ChatSecretText } from './chat-secret-text.tsx'
 import { clusterChatRows } from '../model/chat-cards.ts'
@@ -107,6 +107,42 @@ describe('ChatHistory boundary', () => {
     expect(input.bottomPinnedRef.current).toBe(false)
     onScroll({ currentTarget: { scrollHeight: 1000, scrollTop: 670, clientHeight: 300 } })
     expect(input.bottomPinnedRef.current).toBe(true)
+  })
+
+  it('preserves the old row offset on prepend and accounts for browser scroll anchoring', () => {
+    let top = 42
+    const anchor = { getBoundingClientRect: () => ({ top }) }
+    const view = {
+      scrollTop: 60, getBoundingClientRect: () => ({ top: 12 }), contains: (node: unknown) => node === anchor,
+      firstElementChild: { firstElementChild: { nextElementSibling: anchor } },
+    }
+    const current = { firstRowKey: 'a', historyRef: { current: view as unknown as HTMLDivElement }, bottomPinnedRef: { current: false }, children: null }
+    const previous = { ...current, firstRowKey: 'b' }
+    const boundary = new HistoryAnchor(current)
+    const snapshot = boundary.getSnapshotBeforeUpdate(previous)
+    top += 210
+    boundary.componentDidUpdate(previous, null, snapshot)
+    expect(view.scrollTop).toBe(270)
+    const anchored = boundary.getSnapshotBeforeUpdate(previous)
+    view.scrollTop += 50
+    boundary.componentDidUpdate(previous, null, anchored)
+    expect(view.scrollTop).toBe(320)
+    current.bottomPinnedRef.current = true
+    expect(boundary.getSnapshotBeforeUpdate(previous)).toBeNull()
+  })
+
+  it('offers an explicit retry only for a failed read and keeps scroll loading active', () => {
+    const onHistoryScroll = vi.fn()
+    const retryHistory = vi.fn()
+    const input = props({ snapshot: { ...props().snapshot, hasMore: true }, onHistoryScroll })
+    expect(renderToStaticMarkup(ChatHistory(input))).not.toContain('加载更早消息')
+    const scroll = elements(ChatHistory(input)).find((element) => element.type === ScrollArea)!
+    const onScroll = scroll.props.onScroll as (event: { currentTarget: Partial<HTMLDivElement> }) => void
+    onScroll({ currentTarget: { scrollHeight: 800, scrollTop: 0, clientHeight: 300 } })
+    expect(onHistoryScroll).toHaveBeenCalledOnce()
+    const html = renderToStaticMarkup(ChatHistory({ ...input, retryHistory }))
+    expect(html).toContain('更早的对话暂时无法显示')
+    expect(html).toContain('重试')
   })
 
   it('marks turn anchor entries with data-turn-seq from turnSeqByRowId', () => {

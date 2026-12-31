@@ -1,6 +1,7 @@
-import { BOT_INIT_SENTINEL } from 'dsh-editor-workbench/contracts'
+import { BOT_INIT_SENTINEL, parseProjectContextEnvelope } from 'dsh-editor-workbench/contracts'
 import type { SessionStatsProjection, TurnOutlineEntry } from '../dsh-compat.ts'
 import type { Locale } from '../i18n/index.ts'
+import { buildNovelIndexPrompt } from '../novel-index.ts'
 
 export type OutlineItemView = {
   readonly turn: number
@@ -45,14 +46,62 @@ function normalizePreview(text: unknown): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
+const ENVELOPE_PREFIX = '{"schema":"dsh-editor.project-context"'
+const REQUEST_PREFIX = '{"user_request":"'
+
+/** Best-effort unescape of a JSON string body that the official preview cut short. */
+function unescapePartial(raw: string): string {
+  return raw.replace(/\\(u[0-9a-fA-F]{4}|u[0-9a-fA-F]{0,3}|.)?/g, (_match, body: string | undefined) => {
+    if (body === undefined) return ''
+    if (body === 'n') return '\n'
+    if (body === 't') return '\t'
+    if (body === 'r') return '\r'
+    if (body === 'b' || body === 'f') return ''
+    if (body.startsWith('u')) return body.length === 5 ? String.fromCharCode(Number.parseInt(body.slice(1), 16)) : ''
+    return body
+  })
+}
+
 /**
- * Official `turnOutline` does not know Editor-owned hidden prompts.
- * Drop work-init (and truncated prefixes of that sentinel) so the outline
- * does not re-expose text that `chatRows` already hides.
+ * A clipped envelope preview starts with the envelope's own first key and either still
+ * shows the schema key or ends in the ellipsis DSH appends when it clips a prompt.
+ * Author text that merely looks like JSON is left alone.
+ */
+function isEnvelopePreview(text: string): boolean {
+  if (!text.startsWith(REQUEST_PREFIX) && !text.startsWith(ENVELOPE_PREFIX)) return false
+  return text.includes('"schema"') || /…$|\.\.\.$/.test(text)
+}
+
+/**
+ * Author requests travel inside an editor envelope. The outline shows the request,
+ * also when the official projection only kept a truncated prefix of the envelope.
+ */
+function outlineRequestText(text: string): string {
+  const envelope = parseProjectContextEnvelope(text)
+  if (envelope) return envelope.user_request
+  const body = text.trimStart()
+  if (!isEnvelopePreview(body)) return text
+  const whole = /"user_request"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(body)
+  if (whole) {
+    try { return JSON.parse(whole[1]!) as string } catch { return '' }
+  }
+  const partial = /"user_request"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(body)
+  return partial ? unescapePartial(partial[1]!) : ''
+}
+
+// DSH turnOutline clips the normalized prompt to 49 characters plus an ellipsis.
+const indexPrompt = normalizePreview(buildNovelIndexPrompt())
+const indexPreview = `${indexPrompt.slice(0, 49).trimEnd()}…`
+
+/**
+ * DSH filters context producers upstream. Only suppress Editor-owned prompts here:
+ * the work-init prompt (and truncated prefixes of its sentinel) that `chatRows` hides,
+ * and the index prompt the official projection clips.
  */
 export function sanitizeOutlinePrompt(text: unknown): string {
-  const normalized = normalizePreview(text)
-  if (!normalized) return ''
+  if (typeof text !== 'string') return ''
+  const normalized = normalizePreview(outlineRequestText(text))
+  if (!normalized || normalized === indexPrompt || normalized === indexPreview) return ''
   if (normalized.startsWith(BOT_INIT_SENTINEL)) return ''
   if (normalized.startsWith('【DSH') && BOT_INIT_SENTINEL.startsWith(normalized)) return ''
   return normalized

@@ -27,7 +27,7 @@ async function setup() {
     readEvents: async (id) => events.get(id) ?? [],
     workRoot: async (id) => (id === 'cur' || id === 'old' ? root : undefined),
   }
-  return { root, deps }
+  return { root, deps, events }
 }
 
 const exec = { agent: { session: { id: 'cur' } } }
@@ -40,6 +40,41 @@ describe('conversation_search', () => {
     const result = tool.output.render({}, value)[0]! as { text: string }
     expect(result.text).toContain('荷花')
     expect(result.text).toContain('old')
+    await rm(root, { recursive: true })
+  })
+
+  it('searches current and compressed original replies and reads their exact seq without hidden context', async () => {
+    const { root, deps, events } = await setup()
+    events.set('cur', [user(0, '当前 A.B')])
+    events.set('old', [
+      user(0, '早先的问题'),
+      { seq: 1, type: 'assistant/message', surfaceOp: 'append', data: { message: { content: [{ type: 'text', text: '旧回复 a.B' }] } } },
+      { seq: 2, type: 'user/message', surfaceOp: { op: 'replace', startSeq: 0, endSeq: 1 }, data: { source: { kind: 'compact-checkpoint' }, content: [{ type: 'text', text: '隐藏 a.b' }] } },
+      { seq: 3, type: 'user/message', data: { source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '隐藏 a.b' }] } },
+    ])
+    const found = await createConversationSearchTool(ctx, deps).execute({ query: 'a.b' }, exec) as { text: string }
+    expect(found.text).toContain('cur seq=0')
+    expect(found.text).toContain('old seq=1')
+    expect(found.text).toContain('旧回复 a.B')
+    expect(found.text).not.toContain('隐藏')
+    const read = createConversationReadTool(ctx, deps)
+    expect(await read.execute({ sessionId: 'old', seq: 1, before: 0, after: 0 }, exec)).toEqual({ text: 'seq=1 搭档：旧回复 a.B' })
+    await rm(root, { recursive: true })
+  })
+
+  it('continues past a removed DSH log and propagates other query failures', async () => {
+    const { root, deps } = await setup()
+    const read = deps.readEvents
+    const error = Object.assign(new Error('gone'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+    deps.readEvents = async id => {
+      if (id === 'cur') throw error
+      return read(id)
+    }
+    const tool = createConversationSearchTool(ctx, deps)
+    expect(await tool.execute({ query: '荷花' }, exec)).toMatchObject({ text: expect.stringContaining('old seq=0') })
+    expect(await tool.execute({ query: '不存在' }, exec)).toEqual({ text: '部分历史记录缺失，已跳过 1 段。' })
+    error.code = 'SESSION_QUERY_PERSISTENCE_FAILED'
+    await expect(tool.execute({ query: '荷花' }, exec)).rejects.toThrow('gone')
     await rm(root, { recursive: true })
   })
 

@@ -4,24 +4,17 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { AssistantBotBlock } from './settings-general.tsx'
 import type { ShellContext } from './shared.ts'
 
-function fakeScope(value: { idleRecapMinutes?: unknown; cacheTtlMinutes?: unknown }) {
-  return {
-    getSnapshot: () => ({ status: 'ready' as const, value, writable: true }),
-    subscribe: () => () => {},
-    set: async () => {},
-  }
-}
-
 describe('AssistantBotBlock', () => {
-  it('shows the idle-too-long error when the saved values violate the bound', () => {
-    const ctx = { configForms: { get: () => fakeScope({ idleRecapMinutes: 240, cacheTtlMinutes: 60 }) } } as unknown as ShellContext
+  it('renders only the cache lifetime control for legacy settings', () => {
+    const scope = {
+      getSnapshot: () => ({ status: 'ready', value: { cacheTtlMinutes: 5, idleRecapMinutes: 30 }, writable: true }),
+      subscribe: () => () => {},
+    }
+    const ctx = { configForms: { get: () => scope } } as unknown as ShellContext
     const html = renderToStaticMarkup(createElement(AssistantBotBlock, { ctx }))
-    expect(html).toContain('闲置回顾时间须短于缓存有效期')
-    expect(html).toContain('role="alert"')
-  })
-  it('stays quiet when the saved values are valid', () => {
-    const ctx = { configForms: { get: () => fakeScope({ idleRecapMinutes: 15, cacheTtlMinutes: 60 }) } } as unknown as ShellContext
-    const html = renderToStaticMarkup(createElement(AssistantBotBlock, { ctx }))
-    expect(html).not.toContain('闲置回顾时间须短于缓存有效期')
+    expect(html).toContain('缓存有效期')
+    expect(html.match(/role="combobox"/g)).toHaveLength(1)
+    expect(html).not.toContain('type="number"')
+    expect(html).not.toContain('role="alert"')
   })
 })

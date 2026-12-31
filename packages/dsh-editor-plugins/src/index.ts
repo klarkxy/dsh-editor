@@ -22,6 +22,8 @@ import { npmMarketplaceListing, parseNpmSpec } from './npm.ts'
 import { emptyPluginState, parsePluginState, type PluginState } from './overlay.ts'
 import { resolvePluginPaths, type PluginPaths } from './paths.ts'
 import type { PersistIo } from './persist.ts'
+import { PINNED_DSH_VERSION, type HostInspection } from './plugin-compat.ts'
+import type { ToolsScope } from './plugin-tools.ts'
 
 export const name = 'dsh-editor-plugins'
 export const inject = ['connection', 'webServer'] as const
@@ -251,4 +253,37 @@ export function apply(ctx: Context): void {
     } catch { /* Official manager is the host service; tests may omit it. */ }
     return () => {}
   })
+  // 写作搭档的只读插件工具：tools 服务可用时注册。工具模块与官方 app-boot 都惰性加载，
+  // Host 缺少可选 peer `@deepseek-ai/dsh-tools` 时核心包照常加载，只是没有这个工具。
+  ctx.effect(() => {
+    if (typeof ctx.inject !== 'function') return () => {}
+    const fiber = ctx.inject(['tools'], (scope) => {
+      let active = true
+      let detach: (() => void) | undefined
+      void import('./plugin-tools.ts').then(async ({ attachPluginTools, loadCompatHost }) => {
+        const hostDeps = await loadCompatHost(paths.profileDir)
+        if (!active) return
+        detach = await attachPluginTools(scope as unknown as ToolsScope, {
+          host: hostDeps,
+          exemptions: () => hostDeps.exemptions(),
+          pinnedDshVersion: PINNED_DSH_VERSION,
+          inspect: async (spec, signal) => {
+            const manager = host.get('pluginManager') as {
+              inspect?: (spec: string, options?: unknown, signal?: AbortSignal) => Promise<HostInspection | undefined>
+            } | undefined
+            return typeof manager?.inspect === 'function' ? manager.inspect(spec, undefined, signal) : undefined
+          },
+          logger: ctx.logger,
+        }, { isActive: () => active })
+        // 加载期间被卸载：登记的 disposer 不会有人再调用，这里自己收尾。
+        if (!active) { detach(); detach = undefined }
+      }).catch(error => ctx.logger.warn('editor_plugins 工具加载失败：%s', String(error)))
+      return () => {
+        active = false
+        detach?.()
+        detach = undefined
+      }
+    })
+    return () => { void fiber.dispose() }
+  }, 'dsh-editor-plugins.plugin-tools')
 }

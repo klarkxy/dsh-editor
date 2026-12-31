@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
-  BOT_SETTINGS_DEFAULTS,
-  BOT_SETTINGS_NAMESPACE,
+  EDITOR_TURN_MAX_CHARS,
   PROJECT_CONTEXT_MAX_CHARS_PER_FILE,
   PROJECT_CONTEXT_SOURCE_PATHS,
   compileProjectContext,
   compileProjectContextV2,
-  decodeBotSettings,
   formatWorldbookTriggerLines,
   parseProjectContextEnvelope,
   parseWorldbookFrontmatter,
@@ -15,11 +13,6 @@ import {
   worldbookEditorMetadata,
   writeWorldbookFrontmatter,
 } from './contracts.ts'
-import {
-  BOT_SETTINGS_DEFAULTS as PREFS_BOT_SETTINGS_DEFAULTS,
-  BOT_SETTINGS_NAMESPACE as PREFS_BOT_SETTINGS_NAMESPACE,
-  decodeBotSettings as prefsDecodeBotSettings,
-} from './bot/prefs.ts'
 
 describe('project context compiler', () => {
   it('reads the five fixed sources in order and serializes successful input byte-stably', async () => {
@@ -170,6 +163,36 @@ describe('project context compiler', () => {
     expect(parseProjectContextEnvelope(JSON.stringify({ ...legacy, author_memory: '伪造' }))).toBeUndefined()
   })
 
+  it('parses per-turn editor envelopes and rejects forged documents', () => {
+    const envelope = {
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'changed', unsaved: true, truncated: true, changes: [{ line: 3, removed: '旧', added: '新' }] },
+    }
+    expect(parseProjectContextEnvelope(JSON.stringify(envelope))).toEqual(envelope)
+    expect(projectContextReceipt(parseProjectContextEnvelope(JSON.stringify(envelope))!)).toEqual({ sources: [] })
+    expect(parseProjectContextEnvelope(JSON.stringify({ schema: envelope.schema, version: 4, user_request: '接着写' })))
+      .toEqual({ schema: envelope.schema, version: 4, user_request: '接着写' })
+    const mutate = (change: (value: Record<string, any>) => void) => {
+      const copy = JSON.parse(JSON.stringify(envelope)) as Record<string, any>
+      change(copy)
+      return parseProjectContextEnvelope(JSON.stringify(copy))
+    }
+    expect(mutate((value) => { value.active_document.changes = [] })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].line = 0 })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].removed = 1 })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].extra = 'x' })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].added = '乙'.repeat(EDITOR_TURN_MAX_CHARS) })).toBeUndefined()
+    expect(mutate((value) => { value.active_document = { status: 'unchanged', unsaved: false, changes: [] } })).toBeUndefined()
+    expect(mutate((value) => { value.active_document = { status: 'maybe', unsaved: false } })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.unsaved = 'yes' })).toBeUndefined()
+    expect(mutate((value) => { delete value.active_path })).toBeUndefined()
+    expect(mutate((value) => { value.active_path = '../outside.md' })).toBeUndefined()
+    expect(mutate((value) => { value.extra = 'x' })).toBeUndefined()
+  })
+
   it('edits worldbook metadata while preserving the document body and newline style', () => {
     const original = '---\r\n# 作者注释保留\r\ntriggers: [港口]\r\nenabled: true\r\npriority: 1\r\n---\r\n\r\n# 港口\r\n\r\n正文不变'
     const next = writeWorldbookFrontmatter(original, { triggers: ['海关', '码头'], enabled: false, priority: 9 })
@@ -202,32 +225,5 @@ describe('project context compiler', () => {
     const triggers = ['纽约，巴黎', '甲、乙', 'A,B']
     expect(parseWorldbookTriggerLines(formatWorldbookTriggerLines(triggers))).toEqual(triggers)
     expect(parseWorldbookTriggerLines('纽约，巴黎\n甲、乙\nA,B')).toEqual(triggers)
-  })
-})
-
-describe('ui-bot settings contract parity', () => {
-  it('re-exports the exact same namespace, defaults, and decoder from contracts and bot/prefs', () => {
-    expect(BOT_SETTINGS_NAMESPACE).toBe('ui-bot')
-    expect(PREFS_BOT_SETTINGS_NAMESPACE).toBe(BOT_SETTINGS_NAMESPACE)
-    expect(PREFS_BOT_SETTINGS_DEFAULTS).toBe(BOT_SETTINGS_DEFAULTS)
-    expect(prefsDecodeBotSettings).toBe(decodeBotSettings)
-  })
-
-  it('normalizes invalid idleRecapMinutes (including 0) and cacheTtlMinutes (including 1..4) to defaults', () => {
-    expect(decodeBotSettings(undefined)).toEqual({ idleRecapMinutes: 15, cacheTtlMinutes: 60 })
-    expect(decodeBotSettings({})).toEqual({ idleRecapMinutes: 15, cacheTtlMinutes: 60 })
-    expect(decodeBotSettings({ idleRecapMinutes: 0, cacheTtlMinutes: 3 })).toEqual({ idleRecapMinutes: 15, cacheTtlMinutes: 60 })
-    for (const badTtl of [1, 2, 3, 4, -1, 1441, 10.5, '60']) {
-      expect(decodeBotSettings({ idleRecapMinutes: 20, cacheTtlMinutes: badTtl })).toEqual({ idleRecapMinutes: 20, cacheTtlMinutes: 60 })
-    }
-    for (const badIdle of [0, -5, 241, 15.5, '15', Number.NaN]) {
-      expect(decodeBotSettings({ idleRecapMinutes: badIdle, cacheTtlMinutes: 120 })).toEqual({ idleRecapMinutes: 15, cacheTtlMinutes: 120 })
-    }
-  })
-
-  it('preserves valid integer bounds for idleRecapMinutes (1..240) and cacheTtlMinutes (0 or 5..1440)', () => {
-    expect(decodeBotSettings({ idleRecapMinutes: 1, cacheTtlMinutes: 0 })).toEqual({ idleRecapMinutes: 1, cacheTtlMinutes: 0 })
-    expect(decodeBotSettings({ idleRecapMinutes: 240, cacheTtlMinutes: 5 })).toEqual({ idleRecapMinutes: 240, cacheTtlMinutes: 5 })
-    expect(decodeBotSettings({ idleRecapMinutes: 30, cacheTtlMinutes: 1440 })).toEqual({ idleRecapMinutes: 30, cacheTtlMinutes: 1440 })
   })
 })
