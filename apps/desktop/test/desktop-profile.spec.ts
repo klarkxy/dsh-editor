@@ -357,6 +357,7 @@ describe('profile deployment', () => {
     expect(composition).toContain('dsh-skill-filesystem')
     expect(composition).toContain('dsh-tool-skill')
     expect(composition).toContain("new URL('skills/', baseUrl)")
+    expect(composition).toMatch(/- id: skill-filesystem\r?\n  name: '@deepseek-ai\/dsh-skill-filesystem'\r?\n  config:\r?\n(?:    #[^\r\n]*\r?\n)*    includeDefaultRoots: false\r?\n    customSkillDirs:/)
     expect(composition).toContain('writing_change')
     expect(composition).toContain('先结合当前文稿、上下文与既有设定理解真实意图')
     expect(composition).toContain('作者知情后已拍板的取舍')
