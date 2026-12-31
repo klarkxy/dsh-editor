@@ -444,6 +444,15 @@ describe('profile deployment', () => {
       expect(patch).not.toMatch(new RegExp(`- id: ${id}\\r?\\n  disabled: true`))
     }
     expect(patch).toMatch(/- id: tool-web\r?\n  disabled: true/)
+    // The native web seam is pinned to the editor's composite providers, which
+    // delegate to the official rows while a DeepSeek credential is connected.
+    expect(patch).toMatch(/- id: web\r?\n  config:\r?\n    searchProvider: editor-web\r?\n    fetchProvider: editor-web-fetch/)
+    // Connector account services stay available for the editor's own 连接器
+    // section; the official Plugins page that normally hosts them stays off.
+    for (const id of ['mcp-account', 'ui-connector-account']) {
+      expect(patch).not.toMatch(new RegExp(`- id: ${id}\\r?\\n  disabled: true`))
+    }
+    expect(patch).toMatch(/- id: cli-account\r?\n  disabled: true/)
   })
   it('deploys app-owned agent presets into the harness-home user preset root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-desktop-'))

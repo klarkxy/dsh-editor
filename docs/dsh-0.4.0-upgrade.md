@@ -61,7 +61,7 @@
 | `desktop-product-telemetry`、`product-analytics` | dsh-web-app | `disabled: true` | 上游在 `profileContext.name === 'desktop'` 时默认启用并上报为 `deepseek-harness-desktop`，第三方写作应用不应上报官方桌面遥测；保留的 `ui-conversation`/`ui-chat`/`ui-settings-account` 均通过 `ctx.get('productAnalytics')?.track(...)` 可选调用。 |
 | `subagent-model-selection-settings` | dsh-web-app | `disabled: true` | 子代理默认模型设置命名空间；Editor 已禁 `ui-subagent` 与 `ui-settings-subagent`。 |
 | `open-in-app`、`ui-open-in-app` | dsh-web-app | `disabled: true` | 外部 IDE/终端探测与打开菜单，与 Editor 自有文件树和写作定位冲突。 |
-| `mcp-account`、`ui-connector-account` | dsh-web-app | `disabled: true` | 官方插件页的连接器账号分区，目标宿主 `ui-plugin-manager` 已禁用，成对关闭。 |
+| `mcp-account`、`ui-connector-account` | dsh-web-app | 保留上游默认 | 升级时曾随官方插件页成对关闭；现由 Editor 自托管的「连接器」分区经 `connectorAccounts` Remote 驱动账号与授权，`ui-plugin-manager` 仍禁用，`cli-account` 仍禁用。 |
 | `ui-sidebar-files`、`ui-session-panel` | dsh-web-app | `disabled: true` | 重复的右栏文件树与官方会话头环境浮层，由 Editor 左栏文件树与壳层接管。 |
 | `device-hub`、`ui-device-info`、`remote-connection` | dsh-web-app | `disabled: true` | 多设备与远程配对功能，挂载于已禁用的官方设置壳层；`authentication-token` 对 `deviceHub` 为可选挂接。 |
 | `workspace-changes` | dsh-web-app | `disabled: true` | 按轮次采集 git 工作区变更，仅服务于已禁用的 `ui-deliverables` 编码交付卡片。 |
@@ -70,7 +70,7 @@
 | `ui-session-status`、`ui-code-viewer`、`deepseek-chat-import` | dsh-web-app | 保留上游默认 | 分别被保留的 `ui-conversation`、资料预览 `ui-sidebar-documentpreview` 与 Editor 对话导入模块消费。 |
 | `tool-registry-ptc`、`tool-session-control`、`tool-result-pruner` | dsh-base / dsh-web-app | 跟随上游默认（已禁用） | 上游默认已关闭，无需额外覆写。 |
 
-后续变更：Editor 的 DeepSeek 对话导入模块已移除（见 `CHANGELOG.md` 的「未发布」段）；`deepseek-chat-import` 仍按上游默认挂载，现无 Editor 消费方。
+后续变更：Editor 的 DeepSeek 对话导入模块已移除（见 `CHANGELOG.md` 的「未发布」段）；`deepseek-chat-import` 仍按上游默认挂载，现无 Editor 消费方。`mcp-account` 与 `ui-connector-account` 改为保留上游默认，以支持「连接器」分区；`web` 行新增 `searchProvider: editor-web` 与 `fetchProvider: editor-web-fetch` 配置，指向 Editor 自带的组合提供者。
 
 ## 验证记录
 

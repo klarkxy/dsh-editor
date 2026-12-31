@@ -91,6 +91,15 @@
 - id: tool-web
   disabled: true
 
+# The writing partner's web capability runs through the editor's composite
+# providers: official DeepSeek search while a credential is connected, then
+# DuckDuckGo search and r.jina.ai page reading. The official provider rows
+# stay loaded; the composite delegates to them.
+- id: web
+  config:
+    searchProvider: editor-web
+    fetchProvider: editor-web-fetch
+
 # The Editor exposes document previews; coding surfaces and schedules stay outside this composition.
 # Since DSH 0.2.0 the official automation tasks live in an optional bundle outside
 # dsh-web-app; these entries stay as a guard so a later automation-bundle install
@@ -170,11 +179,10 @@
   disabled: true
 - id: ui-open-in-app
   disabled: true
-# Connector account sections target the disabled official Plugins page.
-- id: mcp-account
-  disabled: true
-- id: ui-connector-account
-  disabled: true
+# Connector account services stay enabled: the editor's own 连接器 section
+# drives them over the connectorAccounts Remote. The official Plugins page
+# that normally hosts their sections stays disabled, and so does cli-account
+# (vendor CLI connectors need a shell the writing partner does not have).
 # Duplicate right-sidebar file tree and official conversation environment
 # overlay; the editor provides its own left file tree and shell header.
 - id: ui-sidebar-files

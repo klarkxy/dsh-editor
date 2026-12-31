@@ -170,6 +170,28 @@ it('names the adopted voice configuration in the active language', () => {
  expect(projectPluginConfigurations(host.slots)[0]?.label).toBe('Voice input')
 })
 
+it('names the official connector bundle pages from the catalog titles', () => {
+ const host = fixture({ 'plugins.bundle.config': [
+   { options: { key: '@deepseek-ai/dsh-notion' } },
+   { options: { key: '@deepseek-ai/dsh-tencent-docs' } },
+   { options: { key: '@deepseek-ai/dsh-linear' } },
+ ] })
+ const zh = projection(host)
+ setLocale('en')
+ const en = projection(host)
+ setLocale('zh')
+ expect(zh.entries.map((entry) => [entry.entryKey, entry.label])).toEqual([
+   ['@deepseek-ai/dsh-linear', 'Linear'],
+   ['@deepseek-ai/dsh-notion', 'Notion'],
+   ['@deepseek-ai/dsh-tencent-docs', '腾讯文档'],
+ ])
+ expect(en.entries.map((entry) => [entry.entryKey, entry.label])).toEqual([
+   ['@deepseek-ai/dsh-linear', 'Linear'],
+   ['@deepseek-ai/dsh-notion', 'Notion'],
+   ['@deepseek-ai/dsh-tencent-docs', 'Tencent Docs'],
+ ])
+})
+
 
 it('keeps every keyed bundle on its native configuration route without a special exclusion', () => {
  const host=fixture({'plugins.bundle.config':[{options:{key:'@scope/configurable'}},{options:{key:'@scope/other'}}]})

@@ -1,3 +1,5 @@
 - insert:
     - id: editor-plugins
       name: dsh-editor-plugins
+    - id: editor-web-fallback
+      name: dsh-editor-plugins/web-fallback

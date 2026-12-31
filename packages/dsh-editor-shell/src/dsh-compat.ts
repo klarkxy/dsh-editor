@@ -382,6 +382,75 @@ export type McpProbeFailure = {
 
 export type McpProbeResult = (McpProbeSuccess | McpProbeFailure) & McpCloseResult
 
+/* @deepseek-ai/dsh-client-ui-connector-account (0.4.0-rc.1) remote `connectorAccounts`
+   namespace. The host half registers connector accounts (MCP connectors and CLI
+   app plugins) and serves their views; the shell reads the same view model the
+   official Plugins page renders. */
+export type ConnectorLocalizedText = string | Readonly<Record<string, string>>
+
+export type ConnectorAccountPhase = 'checking' | 'connecting' | 'connected' | 'disconnected' | 'unavailable'
+
+export type ConnectorAccountCommand =
+  | { readonly kind: 'start'; readonly operation: string }
+  | { readonly kind: 'cancel' }
+  | { readonly kind: 'open' }
+
+export type ConnectorAccountConfirmation = {
+  readonly title: ConnectorLocalizedText
+  readonly body: ConnectorLocalizedText
+  readonly label: ConnectorLocalizedText
+}
+
+export type ConnectorAccountButton = {
+  readonly label: ConnectorLocalizedText
+  readonly command: ConnectorAccountCommand
+  readonly variant?: 'primary' | 'ghost'
+  readonly confirm?: ConnectorAccountConfirmation
+}
+
+export type ConnectorAccountNote = {
+  readonly text: ConnectorLocalizedText
+  readonly button?: ConnectorAccountButton
+}
+
+export type ConnectorAccountFailure = {
+  readonly text: ConnectorLocalizedText
+  readonly details?: readonly string[]
+}
+
+export type ConnectorAccountDisplay = {
+  readonly phase: ConnectorAccountPhase
+  readonly status: ConnectorLocalizedText
+  readonly badge?: ConnectorLocalizedText
+  readonly buttons: readonly ConnectorAccountButton[]
+  readonly connect?: Extract<ConnectorAccountCommand, { readonly kind: 'start' }>
+  readonly detail?: ConnectorLocalizedText
+  readonly notes: readonly ConnectorAccountNote[]
+  readonly failure?: ConnectorAccountFailure
+}
+
+export type ConnectorAccountCopy = {
+  readonly title: ConnectorLocalizedText
+  readonly hint: ConnectorLocalizedText
+  readonly activation: {
+    readonly title: ConnectorLocalizedText
+    readonly body: ConnectorLocalizedText
+    readonly connect: ConnectorLocalizedText
+  }
+}
+
+export type ConnectorAccountEntry = {
+  readonly key: string
+  readonly packageName?: string
+  readonly copy: ConnectorAccountCopy
+  readonly display: ConnectorAccountDisplay
+  readonly operation?: { readonly id: string; readonly authorizationUrl?: string }
+  readonly result?: { readonly id: string; readonly notice?: ConnectorLocalizedText }
+}
+
+export type ConnectorAccountsView = { readonly accounts: readonly ConnectorAccountEntry[] }
+
+export type ConnectorOperationId = string
 
 export type SettingsScopeSnapshot<T> = {
   status: 'loading' | 'ready' | 'unavailable'
@@ -494,6 +563,14 @@ export type EditorRemote = {
     watch(signal?: AbortSignal): AsyncIterable<McpManagedServerView[]> & { dispose(): void }
     probe(name: string, signal?: AbortSignal): Promise<RpcResult<McpProbeResult>>
     restart(name: string): Promise<RpcResult<void>>
+  }
+  /* Connector accounts registry (`@deepseek-ai/dsh-client-ui-connector-account`);
+     absent when the host composition does not load it. */
+  connectorAccounts?: {
+    /** Streams every registered account on open and after each account change. */
+    watch(signal?: AbortSignal): AsyncIterable<ConnectorAccountsView> & { dispose(): void }
+    start(key: string, operation: string): Promise<RpcResult<ConnectorOperationId>>
+    cancel(key: string, id: ConnectorOperationId): Promise<RpcResult<void>>
   }
 }
 

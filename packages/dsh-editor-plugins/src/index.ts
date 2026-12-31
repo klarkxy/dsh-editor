@@ -82,13 +82,14 @@ function recommendedMarketplaceListing(item: RecommendedPlugin): MarketplaceList
   return {
     spec: `npm:${item.packageName}`,
     source: 'recommended',
+    origin: item.origin,
     packageName: item.packageName,
     title: item.title,
     owner: slash < 0 ? '' : item.packageName.slice(0, slash),
     repo: slash < 0 ? item.packageName : item.packageName.slice(slash + 1),
     description: item.description,
-    stars: 0,
-    url: item.homepage,
+    stars: item.stars ?? 0,
+    url: item.homepage ?? '',
     updatedAt: '',
     topics: [],
   }

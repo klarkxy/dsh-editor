@@ -133,10 +133,9 @@ export function listingPresentation(item: MarketplaceListing): {
   if (item.source === 'recommended') {
     return {
       title: item.title?.trim() || item.packageName || item.repo,
-      origin: '推荐',
-      showStars: false,
-      linkLabel: '插件主页',
-      url: item.url,
+      origin: item.origin === 'official' ? '官方' : item.origin === 'community' ? '社区' : '推荐',
+      showStars: item.origin === 'community' && item.stars > 0,
+      ...(item.url ? { linkLabel: '插件主页', url: item.url } : {}),
     }
   }
   return {
@@ -208,12 +207,14 @@ export function PluginDiscovery(props: {
       {props.searching ? <p className="dsh-plugins-status">正在搜索…</p> : null}
       {(() => {
         if (props.searching) return null
-        // 浏览态（未提交搜索词）先列「推荐插件」，再列「已移除、可重新添加」
-        // 的随附本地包；已安装的随附包属于「已安装」页，不在发现页展开。
+        // 浏览态（未提交搜索词）先列「官方插件」与「社区插件」，再列「已移除、
+        // 可重新添加」的随附本地包；已安装的随附包属于「已安装」页，不在发现页展开。
         const browsing = !props.submittedQuery?.trim()
         const inventoryReady = props.inventory?.status === 'ready'
         const installedNames = inventoryReady ? new Set(props.inventory!.packages.map((row) => row.name)) : null
         const recommended = browsing ? props.listings.filter((item) => item.source === 'recommended') : []
+        const official = recommended.filter((item) => item.origin === 'official')
+        const community = recommended.filter((item) => item.origin !== 'official')
         const visible = browsing
           ? (installedNames
             ? props.listings.filter((item) => item.source === 'local'
@@ -270,10 +271,18 @@ export function PluginDiscovery(props: {
             </article>
           }
           return <>
-            {recommended.length > 0 ? <>
-              <h3 className="dsh-plugins-subhead">推荐插件</h3>
+            {official.length > 0 ? <>
+              <h3 className="dsh-plugins-subhead">官方插件</h3>
+              <p className="dsh-plugins-intro">由 DSH 发布，已确认写作搭档能用上。</p>
               <div className="dsh-plugins-group">
-              {recommended.map(renderCard)}
+              {official.map(renderCard)}
+              </div>
+            </> : null}
+            {community.length > 0 ? <>
+              <h3 className="dsh-plugins-subhead">社区插件</h3>
+              <p className="dsh-plugins-intro">按「写作搭档能用上」和 GitHub star 收录，安装前请自行判断。</p>
+              <div className="dsh-plugins-group">
+              {community.map(renderCard)}
               </div>
             </> : null}
             {visible.length > 0 ? <>

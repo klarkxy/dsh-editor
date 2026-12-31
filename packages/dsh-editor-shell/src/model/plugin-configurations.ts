@@ -7,6 +7,9 @@ export type ConfigSlot = typeof CONFIG_SLOTS[number]
 /** Display names for adopted bundles that publish no label. Routing keeps the package key. */
 const BUNDLE_FALLBACK_LABELS: Record<string, { zh: string; en: string }> = {
   '@deepseek-ai/dsh-experimental-voice-input-bundle': { zh: '语音输入', en: 'Voice input' },
+  '@deepseek-ai/dsh-notion': { zh: 'Notion', en: 'Notion' },
+  '@deepseek-ai/dsh-tencent-docs': { zh: '腾讯文档', en: 'Tencent Docs' },
+  '@deepseek-ai/dsh-linear': { zh: 'Linear', en: 'Linear' },
   '@klarkxy/dsh-web-search-manager': { zh: '网络搜索', en: 'Web search' },
 }
 

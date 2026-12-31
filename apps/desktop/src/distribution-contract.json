@@ -74,6 +74,9 @@
     "editor-plugins": {
       "coreLocked": true
     },
+    "editor-web-fallback": {
+      "coreLocked": true
+    },
     "editor-workbench": {
       "coreLocked": true
     },
