@@ -24,6 +24,7 @@ export const RECOMMENDED_PLUGINS: readonly RecommendedPlugin[] = [
   { packageName: '@deepseek-ai/dsh-tencent-docs', title: '腾讯文档', description: '在对话中使用你有权限的腾讯文档内容；安装后在「连接器」中授权账号。', homepage: 'https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/connector/tencent-docs', origin: 'official' },
   { packageName: '@deepseek-ai/dsh-linear', title: 'Linear', description: '在对话中使用 Linear 的议题、项目与评论；安装后在「连接器」中授权账号。', homepage: 'https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/connector/linear', origin: 'official' },
   { packageName: '@klarkxy/dsh-zhihu', title: '知乎', description: '让写作搭档检索知乎内容、热榜与直答，用于查证和取材。', homepage: 'https://github.com/klarkxy/dsh-plugins/tree/main/plugins/dsh-zhihu', origin: 'community' },
+  { packageName: '@klarkxy/dsh-fxtwitter', title: 'X / Twitter 读取', description: '让写作搭档读取 X/Twitter 的帖子、推文串、回复会话、账号资料与文章列表，用于查证和取材；无需登录或 API Key。', homepage: 'https://github.com/klarkxy/dsh-plugins/tree/main/plugins/dsh-fxtwitter', origin: 'community' },
   { packageName: 'dsh-zotero', title: 'Zotero 文献库', description: '让写作搭档检索、阅读并引用你 Zotero 文库里的论文；需要本机运行 Zotero 7。', homepage: 'https://github.com/Vncntvx/dsh-zotero', origin: 'community', stars: 112 },
 ]
 /** Monorepos whose usable members are curated above; their repo-level search hits are not installable plugins. */

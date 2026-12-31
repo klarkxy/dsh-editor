@@ -6,7 +6,7 @@
 
 ## 发现插件
 
-本包只提供 `marketplace.search`。留空搜索时返回发行策展的推荐项（`source: 'recommended'`，带 `origin: 'official' | 'community'`，规格 `npm:<包名>`）在前、native profile 仍保留的本机包在后；推荐包已有本地随附条目时去重保留本地。官方组为 `@deepseek-ai/dsh-notion`、`@deepseek-ai/dsh-tencent-docs`、`@deepseek-ai/dsh-linear` 三个官方连接器；社区组为 `@klarkxy/dsh-zhihu` 与 `dsh-zotero`，社区条目的 `stars` 是收录时该插件仓库的快照。本机 ASCII 关键词或能对上保留制品的未带版本 npm 包名时，推荐项与本机包用同一匹配过滤，命中的推荐排最前并视为本地命中，不发 GitHub 请求。本机包标题与简介来自发行目录，规格为 `link:` 加制品绝对路径。界面侧「发现」页在空搜索词时先列「官方插件」与「社区插件」两组，再列已被作者移除、可重新添加的随附本地包（「可重新添加的随附插件」）；已安装的随附包归在「已安装」页。结果的安装与启用状态读取官方管理器当前清单；未安装条目可点击「安装」，所选规格自动填入编辑器「添加插件」对话框，仍需在该对话框检查并确认安装。已安装条目可打开详情页配置。带精确版本的 `npm:` 规格与无本机命中时的 GitHub 远程搜索仍走原路径，仓库级结果过滤掉成员已被策展的 monorepo（`klarkxy/dsh-plugins`、`deepseek-ai/deepseek-harness`）；复制规格保留在「高级」中。
+本包只提供 `marketplace.search`。留空搜索时返回发行策展的推荐项（`source: 'recommended'`，带 `origin: 'official' | 'community'`，规格 `npm:<包名>`）在前、native profile 仍保留的本机包在后；推荐包已有本地随附条目时去重保留本地。官方组为 `@deepseek-ai/dsh-notion`、`@deepseek-ai/dsh-tencent-docs`、`@deepseek-ai/dsh-linear` 三个官方连接器；社区组为 `@klarkxy/dsh-zhihu`、`@klarkxy/dsh-fxtwitter` 与 `dsh-zotero`，社区条目的 `stars` 是收录时该插件仓库的快照。本机 ASCII 关键词或能对上保留制品的未带版本 npm 包名时，推荐项与本机包用同一匹配过滤，命中的推荐排最前并视为本地命中，不发 GitHub 请求。本机包标题与简介来自发行目录，规格为 `link:` 加制品绝对路径。界面侧「发现」页在空搜索词时先列「官方插件」与「社区插件」两组，再列已被作者移除、可重新添加的随附本地包（「可重新添加的随附插件」）；已安装的随附包归在「已安装」页。结果的安装与启用状态读取官方管理器当前清单；未安装条目可点击「安装」，所选规格自动填入编辑器「添加插件」对话框，仍需在该对话框检查并确认安装。已安装条目可打开详情页配置。带精确版本的 `npm:` 规格与无本机命中时的 GitHub 远程搜索仍走原路径，仓库级结果过滤掉成员已被策展的 monorepo（`klarkxy/dsh-plugins`、`deepseek-ai/deepseek-harness`）；复制规格保留在「高级」中。
 
 「发现」页进入时直接展示推荐、搜索与结果。网页搜索由 DSH 原生搜索工具承担，不再预装第三方插件；原推荐的网络搜索管理器已退役。
 
