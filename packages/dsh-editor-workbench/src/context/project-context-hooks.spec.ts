@@ -70,6 +70,9 @@ describe('rules and history on the actual host contracts', () => {
     expect(renderPrompt(first)).toContain('全局偏好')
     const second = await assembleProjectRules(ctx, first, { session: s })
     expect(second.sections.filter(x => x.name === 'dsh-editor:project-rules')).toHaveLength(1)
+    expect(second.sections.filter(x => x.name === 'dsh-editor:turn-envelope')).toHaveLength(1)
+    expect(renderPrompt(first)).toContain('user_request')
+    expect(renderPrompt(first)).toContain('active_document')
     const target = await files.fs.resolve('AGENTS.md', { cwd: files.cwd }); const version = (await files.fs.stat(target))!.version
     await writeTextFile(files, 'AGENTS.md', '更新后的规则', version)
     expect(renderPrompt(await assembleProjectRules(ctx, emptyAssembly(), { session: s }))).toContain('更新后的规则')

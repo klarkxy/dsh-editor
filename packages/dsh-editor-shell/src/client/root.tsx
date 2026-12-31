@@ -24,6 +24,7 @@ import { documentDirectory, exportDirectoryOf, isManuscriptChapterPath, normaliz
 import { EXTENSIONS_SLOT, PLUGINS_SETTINGS_SLOT, SIDEBAR_TOOLS_SLOT, ZHIHU_SETTINGS_SLOT } from '../root-registration.ts'
 import { matchRegistryShortcut, registryPaletteItems, type ShellCommandRegistry, type ShellProposalCardProps, type ShellRange, type ShellToolSeatContext } from '../seats.ts'
 import { writingPreferences, writingTypography, type WritingMigration, type WritingPreferences } from '../writing-settings.tsx'
+import type { ActiveDocumentSnapshot } from '../model/turn-context.ts'
 import { tokenStyles } from '../design-system/tokens.ts'
 import { collectStyles, defineStyles } from '../design-system/layers.ts'
 /* 副作用注册：所属 sheet 自挂 dsh.* 层（design-system-spec §4），
@@ -213,6 +214,13 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     const handle = editorHandleRef.current
     const text = handle?.getText() || handle?.getDocument()?.text || ''
     return readableDocumentTitle(path, text)
+  }, [path, editorHandleRef])
+  /* 搭档每轮发送时读取：实时缓冲区（含未保存改动）与已存盘文本。 */
+  const getActiveDocument = useCallback((): ActiveDocumentSnapshot | undefined => {
+    const handle = editorHandleRef.current
+    const doc = handle?.getDocument()
+    if (!handle || !doc || !path || doc.path !== path) return undefined
+    return { path: doc.path, text: handle.getText(), savedText: doc.text }
   }, [path, editorHandleRef])
   const fileActions = useRootFileActions({ ctx, fileSession, workspaceOpen, path, setPath, setReferencePreviewPath, editorDirty, editorDirtyRef,
     chapterFiles, openDocument, setWorkbenchNote, setTreeRevision, setContentRevision,
@@ -835,6 +843,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
                 workspaceId={currentWorkspace?.workspaceId}
                 activePath={path}
                 getActiveDocTitle={getActiveDocTitle}
+                getActiveDocument={getActiveDocument}
                 renderSlot={renderSlot}
                 hidden={!assistantVisible || layout.aux.tab !== 'partner'}
                 overlay={false}

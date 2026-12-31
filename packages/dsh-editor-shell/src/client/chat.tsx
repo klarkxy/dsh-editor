@@ -115,6 +115,7 @@ import {
   prependQuoteToDraft,
   readAssistantSelection,
 } from '../model/chat-quotes.ts'
+import { sendTurnWithContext, type ActiveDocumentSnapshot } from '../model/turn-context.ts'
 const NOOP_SUBSCRIBE = () => () => {}
 const UNDEFINED_SNAPSHOT = () => undefined
 const EMPTY_INBOX_SOURCE: ObservableSource<unknown> = {
@@ -259,7 +260,7 @@ export async function submitConversationMessage(input: {
 }
 
 
-export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
+export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, getActiveDocument, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; getActiveDocument?(): ActiveDocumentSnapshot | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
   const locale = useLocale()
   /* 搭档页头并入辅助栏页签行右端动作位；非栏内挂载（overlay/隐藏）退回内联页头。 */
   const actionsHost = useAuxRailActionsHost()
@@ -621,7 +622,13 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       gesture,
       onBotSubmit: () => bot.onSubmit(),
       retainSession: (id) => ctx.sessions.retain(id, { source: 'workspaceOperation' }),
-      sendMessage: (face, text, mode) => send(face, text, mode),
+      sendMessage: (face, text, mode) => sendTurnWithContext({
+        /* 发送瞬间才读编辑器：换段可能已经等了一会儿，变化以此刻为准。 */
+        scope: workspaceId ?? `session:${session.sessionId}`,
+        userRequest: text,
+        document: getActiveDocument?.(),
+        send: (wire) => send(face, wire, mode),
+      }),
     }).then((result) => {
       if (!result || !result.ok) {
         if (result?.blocked) {

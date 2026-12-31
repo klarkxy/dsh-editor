@@ -311,8 +311,8 @@ export function chatRows(snapshot: ChatTranscript): ChatRow[] {
         ...common,
         role: 'user',
         text: envelope?.user_request ?? text,
-        /* V3 轻量请求没有注入清单，不挂空回执；V1/V2 历史消息仍展示旧回执。 */
-        projectContextReceipt: envelope && envelope.version !== 3 ? projectContextReceipt(envelope) : undefined,
+        /* V3/V4 请求不带注入清单，不挂空回执；V1/V2 历史消息仍展示旧回执。 */
+        projectContextReceipt: envelope && 'project_context' in envelope ? projectContextReceipt(envelope) : undefined,
       })
       continue
     }

@@ -1,5 +1,6 @@
 import type { PendingSubmission } from '../dsh-compat.ts'
 import { isImeEvent } from '../ui/ime.ts'
+import { authorRequestText } from './turn-context.ts'
 
 export const CONVERSATION_SETTINGS_NAMESPACE = 'ui-conversation'
 
@@ -68,6 +69,8 @@ export type DurableQueueItem = {
   /** True only when all content blocks are plain text (safe for inline edit). */
   readonly editable: boolean
   readonly rpcId?: string
+  /** Original wire text when it wraps the request in an editor envelope; edits rebuild from it. */
+  readonly wire?: string
 }
 
 export type ParsedInboxQueue = {
@@ -116,12 +119,14 @@ function parseInboxList(
       ? record.source.rpcId
       : undefined
     if (rpcId && inChatRpcIds.has(rpcId)) continue
-    const { text, editable } = extractQueueText(record.content)
+    const { text: wire, editable } = extractQueueText(record.content)
+    const text = authorRequestText(wire)
     items.push({
       id: record.id,
       placement,
       text,
       editable,
+      ...(text === wire ? {} : { wire }),
       ...(rpcId ? { rpcId } : {}),
     })
   }
@@ -150,8 +155,11 @@ export function parseInboxQueue(
   const admittedRpcIds = new Set<string>()
   for (const item of durableQueued) if (item.rpcId) admittedRpcIds.add(item.rpcId)
   for (const item of durableSteering) if (item.rpcId) admittedRpcIds.add(item.rpcId)
-  const pendingEchoes = pendingSubmissions.filter((item) =>
-    (item.placement === 'queued' || item.placement === 'steering') && !admittedRpcIds.has(item.requestId),
-  )
+  const pendingEchoes = pendingSubmissions
+    .filter((item) => (item.placement === 'queued' || item.placement === 'steering') && !admittedRpcIds.has(item.requestId))
+    .map((item) => {
+      const text = authorRequestText(item.text)
+      return text === item.text ? item : { ...item, text }
+    })
   return { durableQueued, durableSteering, pendingEchoes }
 }

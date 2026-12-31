@@ -1,4 +1,5 @@
 import { BOT_INIT_SENTINEL } from '../contracts/channel.ts'
+import { parseProjectContextEnvelope } from '../contracts/context.ts'
 import { parseWritingChangeReceipt, WRITING_CHANGE_TOOL_NAME, type WritingChangeReceipt } from '../writing/change-contracts.ts'
 
 /** Structural check mirroring dsh-compaction's COMPACT_CHECKPOINT_MARKER — avoids a runtime package dep. */
@@ -61,7 +62,8 @@ export function transcriptRows(events: readonly SessionEventLike[]): BotHistoryR
       if (!data || isCompactCheckpointSource(data.source)) continue
       const text = textBlocks(data)
       if (!text || text.startsWith(BOT_INIT_SENTINEL)) continue
-      rows.push({ seq: event.seq, role: 'user', text, time: eventTime(event) })
+      /* Author requests travel inside an editor envelope; handoff, recap and recall read the request itself. */
+      rows.push({ seq: event.seq, role: 'user', text: parseProjectContextEnvelope(text)?.user_request ?? text, time: eventTime(event) })
     } else if (event.type === 'assistant/message') {
       const data = event.data as { toolCalls?: unknown[]; content?: unknown } | undefined
       if (!data || (Array.isArray(data.toolCalls) && data.toolCalls.length > 0)) continue

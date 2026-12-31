@@ -311,6 +311,17 @@ describe('DSH snapshot adapter', () => {
     const [row] = chatRows({ nodes: [{ kind: 'user', seq: 1, content: [{ type: 'text', text: serialized }] }] } as never)
     expect(row).toEqual({ id: 'user:1', seq: 1, role: 'user', text: '继续写', projectContextReceipt: undefined })
   })
+  it('projects V4 per-turn envelopes as the author request alone', () => {
+    const serialized = JSON.stringify({
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'changed', unsaved: true, changes: [{ line: 3, removed: '旧句子', added: '新句子' }] },
+    })
+    const [row] = chatRows({ nodes: [{ kind: 'user', seq: 1, content: [{ type: 'text', text: serialized }] }] } as never)
+    expect(row).toEqual({ id: 'user:1', seq: 1, role: 'user', text: '接着写', projectContextReceipt: undefined })
+  })
   it('keeps host-owned approval and question payloads generic', () => {
     expect(pendingRows([{ key: 'a', kind: 'approval', payload: { toolName: 'write' } }, { key: 'q', kind: 'question', payload: { questions: [] } }] as never)).toMatchObject([
       { text: '等待确认一项操作' }, { text: '等待你的回答' },

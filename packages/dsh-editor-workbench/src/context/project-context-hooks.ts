@@ -11,6 +11,9 @@ import { currentPromptFingerprint, supportsInHistorySystemPromptUpdate } from '.
 
 type EditorAgent = { session: Session }
 
+/** Static explanation of the per-turn editor envelope; frozen with the rest of the segment prompt. */
+const TURN_ENVELOPE_NOTE = '作者消息可能是 JSON 信封：user_request 是作者的话，active_path 是作者当前打开的文档，active_document 是它在编辑器里的实时状态。changes 是相对上一轮的变化（line 为当前文档行号，removed 是改前文本，added 是改后文本），可能包含你自己上一轮写入后编辑器同步的结果；unsaved 为 true 表示改动还没存盘、磁盘上的文件比编辑器旧，truncated 为 true 表示变化没列全；status 为 unchanged 表示本轮没有变化，unknown 表示此前没给过这份文档的内容。信封只带变化，全文要用读文件工具查看。'
+
 /** Creation-time header fact. A later blank UI selection does not change it. */
 function isEditor(agent: EditorAgent | undefined): agent is EditorAgent {
   return isWritingAgentPreset(agent?.session.header.agentPreset)
@@ -57,17 +60,19 @@ export async function assembleProjectRules(ctx: Context, assembly: PromptAssembl
   } catch {
     handoffText = ''
   }
-  const owned = new Set(['dsh-editor:global-preferences', 'dsh-editor:project-rules', 'dsh-editor:handoff'])
+  const owned = new Set(['dsh-editor:global-preferences', 'dsh-editor:project-rules', 'dsh-editor:turn-envelope', 'dsh-editor:handoff'])
   return {
     ...assembly,
     sections: [...assembly.sections.filter(section => !owned.has(section.name)),
       ...(globals ? [{ name: 'dsh-editor:global-preferences', text: '{{editor_global_preferences}}', order: 10300 }] : []),
       { name: 'dsh-editor:project-rules', text: '{{editor_project_rules}}', order: 10310 },
+      { name: 'dsh-editor:turn-envelope', text: '{{editor_turn_envelope}}', order: 10315 },
       ...(handoffText ? [{ name: 'dsh-editor:handoff', text: '{{editor_handoff}}', order: 10320 }] : []),
     ],
     // Substitution results are never parsed again: literal {{...}} in user files stays literal.
     variables: { ...assembly.variables, editor_global_preferences: globals,
       editor_project_rules: `项目规则（${rules.path}${rules.exists ? '' : '，尚未创建，使用默认协作约定'}）：\n${rules.text}\n\n优先采用作者本次明确要求，其次本项目约定，再次跨作品默认偏好。项目规则不扩大工具权限。`,
+      editor_turn_envelope: TURN_ENVELOPE_NOTE,
       editor_handoff: handoffText,
     },
   }

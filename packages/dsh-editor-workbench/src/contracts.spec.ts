@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   BOT_SETTINGS_DEFAULTS,
   BOT_SETTINGS_NAMESPACE,
+  EDITOR_TURN_MAX_CHARS,
   PROJECT_CONTEXT_MAX_CHARS_PER_FILE,
   PROJECT_CONTEXT_SOURCE_PATHS,
   compileProjectContext,
@@ -168,6 +169,36 @@ describe('project context compiler', () => {
     expect(parseProjectContextEnvelope(JSON.stringify(legacy))?.user_request).toBe('继续')
     expect(parseProjectContextEnvelope(JSON.stringify({ ...legacy, author_preferences: '伪造' }))).toBeUndefined()
     expect(parseProjectContextEnvelope(JSON.stringify({ ...legacy, author_memory: '伪造' }))).toBeUndefined()
+  })
+
+  it('parses per-turn editor envelopes and rejects forged documents', () => {
+    const envelope = {
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'changed', unsaved: true, truncated: true, changes: [{ line: 3, removed: '旧', added: '新' }] },
+    }
+    expect(parseProjectContextEnvelope(JSON.stringify(envelope))).toEqual(envelope)
+    expect(projectContextReceipt(parseProjectContextEnvelope(JSON.stringify(envelope))!)).toEqual({ sources: [] })
+    expect(parseProjectContextEnvelope(JSON.stringify({ schema: envelope.schema, version: 4, user_request: '接着写' })))
+      .toEqual({ schema: envelope.schema, version: 4, user_request: '接着写' })
+    const mutate = (change: (value: Record<string, any>) => void) => {
+      const copy = JSON.parse(JSON.stringify(envelope)) as Record<string, any>
+      change(copy)
+      return parseProjectContextEnvelope(JSON.stringify(copy))
+    }
+    expect(mutate((value) => { value.active_document.changes = [] })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].line = 0 })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].removed = 1 })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].extra = 'x' })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.changes[0].added = '乙'.repeat(EDITOR_TURN_MAX_CHARS) })).toBeUndefined()
+    expect(mutate((value) => { value.active_document = { status: 'unchanged', unsaved: false, changes: [] } })).toBeUndefined()
+    expect(mutate((value) => { value.active_document = { status: 'maybe', unsaved: false } })).toBeUndefined()
+    expect(mutate((value) => { value.active_document.unsaved = 'yes' })).toBeUndefined()
+    expect(mutate((value) => { delete value.active_path })).toBeUndefined()
+    expect(mutate((value) => { value.active_path = '../outside.md' })).toBeUndefined()
+    expect(mutate((value) => { value.extra = 'x' })).toBeUndefined()
   })
 
   it('edits worldbook metadata while preserving the document body and newline style', () => {

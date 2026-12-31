@@ -4,6 +4,7 @@ import { loadOlder, resumeQueue, turnFailureCopy, updateQueue, WRITING_PROPOSE_T
 import { WRITING_CHANGE_TOOL_NAME } from 'dsh-editor-workbench/contracts'
 import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle } from '../dsh-compat.ts'
 import type { DurableQueueItem } from '../model/submission-policy.ts'
+import { rewriteAuthorRequest } from '../model/turn-context.ts'
 import type { ProjectContextReceiptBundle } from 'dsh-editor-workbench/contracts'
 import type { ShellMessageCardContext, ShellMessageCardRegistry } from '../seats.ts'
 import { t, type Locale } from '../i18n/index.ts'
@@ -140,9 +141,10 @@ export function ChatQueueSection({
     if (!editing) return
     const next = editing.text.trim()
     if (!next) return
+    const item = durableQueued.find((entry) => entry.id === editing.id)
     await runUpdate(
       editing.id,
-      { kind: 'edit', content: [{ type: 'text', text: next }] },
+      { kind: 'edit', content: [{ type: 'text', text: rewriteAuthorRequest(item?.wire ?? item?.text ?? next, next) }] },
       () => setEditing(null),
     )
   }
