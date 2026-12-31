@@ -691,6 +691,8 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     setNote('')
     const transfer = handoff.current
     transfer.draft = ''
+    /* 点击发送时就取文档快照：这条消息属于点击时的作品，等换段检查期间切走的文档不跟进。 */
+    const document = getActiveDocument?.()
     const sendFailed = (blocked = false) => {
       setOutgoing((current) => current?.text === value ? blocked ? null : { ...current, state: 'failed' } : current)
       if (transfer.onFailure) transfer.onFailure(value)
@@ -709,10 +711,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       onBotSubmit: () => bot.onSubmit(),
       retainSession: (id) => ctx.sessions.retain(id, { source: 'workspaceOperation' }),
       sendMessage: (face, text, mode, options) => sendTurnWithContext({
-        /* 发送瞬间才读编辑器：换段可能已经等了一会儿，变化以此刻为准。 */
         scope: workspaceId ?? `session:${session.sessionId}`,
         userRequest: text,
-        document: getActiveDocument?.(),
+        document,
         running: options.running,
         send: (wire) => send(face, wire, mode),
       }),

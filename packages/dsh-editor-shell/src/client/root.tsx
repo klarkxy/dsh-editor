@@ -215,9 +215,9 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     const text = handle?.getText() || handle?.getDocument()?.text || ''
     return readableDocumentTitle(path, text)
   }, [path, editorHandleRef])
-  /* 搭档每轮发送时读取：实时缓冲区（含未保存改动）与已存盘文本。
-     路径与会话取自 ref：发送前要等换段检查，闭包里的 path 可能已经过期；
-     句柄仍持有上一篇文档时不带上下文，避免把别的文档或别的作品的同名路径报给搭档。 */
+  /* 搭档在作者点发送时读取：实时缓冲区（含未保存改动）与已存盘文本。
+     路径与会话取自 ref，不依赖闭包；句柄仍持有上一篇文档时不带上下文，
+     避免把别的文档或别的作品的同名路径报给搭档。 */
   const getActiveDocument = useCallback((): ActiveDocumentSnapshot | undefined => {
     const handle = editorHandleRef.current
     const doc = handle?.getDocument()

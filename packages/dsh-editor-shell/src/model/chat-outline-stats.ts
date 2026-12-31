@@ -47,6 +47,7 @@ function normalizePreview(text: unknown): string {
 }
 
 const ENVELOPE_PREFIX = '{"schema":"dsh-editor.project-context"'
+const REQUEST_PREFIX = '{"user_request":"'
 
 /** Best-effort unescape of a JSON string body that the official preview cut short. */
 function unescapePartial(raw: string): string {
@@ -62,21 +63,30 @@ function unescapePartial(raw: string): string {
 }
 
 /**
+ * A clipped envelope preview starts with the envelope's own first key and either still
+ * shows the schema key or ends in the ellipsis DSH appends when it clips a prompt.
+ * Author text that merely looks like JSON is left alone.
+ */
+function isEnvelopePreview(text: string): boolean {
+  if (!text.startsWith(REQUEST_PREFIX) && !text.startsWith(ENVELOPE_PREFIX)) return false
+  return text.includes('"schema"') || /…$|\.\.\.$/.test(text)
+}
+
+/**
  * Author requests travel inside an editor envelope. The outline shows the request,
  * also when the official projection only kept a truncated prefix of the envelope.
  */
 function outlineRequestText(text: string): string {
   const envelope = parseProjectContextEnvelope(text)
   if (envelope) return envelope.user_request
-  if (!text.trimStart().startsWith('{')) return text
-  const whole = /"user_request"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
+  const body = text.trimStart()
+  if (!isEnvelopePreview(body)) return text
+  const whole = /"user_request"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(body)
   if (whole) {
     try { return JSON.parse(whole[1]!) as string } catch { return '' }
   }
-  const partial = /"user_request"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text)
-  if (partial) return unescapePartial(partial[1]!)
-  /* 截断落在请求之前（schema 在前的旧信封）：整段都是外壳，不显示。 */
-  return text.trimStart().startsWith(ENVELOPE_PREFIX) ? '' : text
+  const partial = /"user_request"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(body)
+  return partial ? unescapePartial(partial[1]!) : ''
 }
 
 // DSH turnOutline clips the normalized prompt to 49 characters plus an ellipsis.

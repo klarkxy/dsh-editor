@@ -85,6 +85,12 @@ describe('parseTurnOutline & formatOutlineState', () => {
     expect(sanitizeOutlinePrompt({ schema: 'dsh-editor.project-context' })).toBe('')
   })
 
+  it('leaves author text that merely looks like an envelope alone', () => {
+    expect(sanitizeOutlinePrompt('{"user_request":"接着写"} 这种写法对吗？')).toBe('{"user_request":"接着写"} 这种写法对吗？')
+    expect(sanitizeOutlinePrompt('{"user_request":"C:\\path"}')).toBe('{"user_request":"C:\\path"}')
+    expect(sanitizeOutlinePrompt('{"user_request":"未闭合')).toBe('{"user_request":"未闭合')
+  })
+
   it('shows the request from the 49-character preview the official outline keeps of a per-turn envelope', () => {
     const wire = JSON.stringify(buildEditorTurnEnvelope({
       userRequest: '接着写下一段',
