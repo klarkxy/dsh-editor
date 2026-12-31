@@ -8,7 +8,8 @@
 
 export const FONT_STACKS = {
   serif: '"Noto Serif CJK SC", "Source Han Serif", "Songti SC", "SimSun", Georgia, serif',
-  sans: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif',
+  /* 不放 "Microsoft YaHei UI"：它的引号是比例宽度，中文正文里“”会挤成半角；常规体给全角引号。 */
+  sans: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif',
   mono: 'ui-monospace, "SF Mono", "JetBrains Mono", Consolas, Monaco, monospace',
 } as const
 
