@@ -19,7 +19,7 @@
  *   them back as user edits.
  */
 
-import { Annotation, RangeSet, StateEffect, StateField, type EditorState, type Extension, type TransactionSpec } from '@codemirror/state'
+import { Annotation, RangeSet, StateEffect, StateField, type EditorState, type Extension, type Line, type TransactionSpec } from '@codemirror/state'
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { defineLanguageFacet, HighlightStyle, Language, LanguageSupport, syntaxHighlighting, syntaxTree } from '@codemirror/language'
 import { Emoji, GFM, Subscript, Superscript, parser as lezerMarkdownParser } from '@lezer/markdown'
@@ -85,6 +85,11 @@ export const paperThemeSpec = {
   '.cm-line': {
     paddingBottom: 'var(--paper-paragraph-spacing, 0em)',
     textAlign: 'start',
+  },
+  /* 空行不画选区色块：原生选区对被选中的空行只在行首画一条细竖线，展开的
+     和收起的空行都不画。 */
+  '.cm-lp-empty': {
+    '&::selection, & br::selection': { backgroundColor: 'transparent' },
   },
   /* 页内页眉宿主：绝对定位贴文档起点，随内容滚走（不吸顶）。 */
   '.cm-paper-header-host': {
@@ -188,7 +193,8 @@ export const paperTheme: Extension = EditorView.theme({
     fontVariantEmoji: 'text',
     color: 'var(--s-muted, var(--dsh-ui-muted))',
   },
-  /* 段间空行（§4）：两个非空行之间的空行收为段距高；光标行恢复原行高。 */
+  /* 段间空行（§4）：两个非空行之间的空行收为段距高，当作块边界；光标或选区
+     端点落在空行上时恢复原行高。 */
   '.cm-lp-blank': {
     height: 'var(--paper-paragraph-spacing, 0.25em)',
     lineHeight: '0',
@@ -293,6 +299,7 @@ const paraLine = Decoration.line({ class: 'cm-lp-para' })
 const sectionCjkLine = Decoration.line({ class: 'cm-lp-section cm-lp-section--cjk' })
 const sectionSymbolLine = Decoration.line({ class: 'cm-lp-section cm-lp-section--symbol' })
 const blankCollapsedLine = Decoration.line({ class: 'cm-lp-blank' })
+const emptyLine = Decoration.line({ class: 'cm-lp-empty' })
 
 /*
  * 分节符候选字符：中文数字与排版小节符号。段内允许空白（「※ ※ ※」），
@@ -512,14 +519,20 @@ export function buildLivePreview(view: LivePreviewHost, options: LivePreviewOpti
         return undefined
       },
     })
-    /* 段间空行（§4）：夹在两个非空行之间的空行收为段距高；空行不进
-       语法树，单独按行扫。光标落在空行上时不收（active 判空行 from==to
-       仍然成立）。多个连续空行各自看相邻行，只有两端皆非空的才收。 */
+    /* 段间空行（§4）：夹在两个非空行之间的空行收为段距高，当作块边界；空行
+       不进语法树，单独按行扫。每个空行都标成不画选区色块。选区跨过空行时照收，
+       只有光标或选区端点落在空行上才恢复原行高（失焦时一律收）。多个连续空行
+       各自看相邻行，只有两端皆非空的才收。 */
+    const endpointOn = (line: Line) =>
+      focused && selection.ranges.some((range) =>
+        (range.from >= line.from && range.from <= line.to) || (range.to >= line.from && range.to <= line.to))
     const first = view.state.doc.lineAt(Math.min(vFrom, view.state.doc.length))
     for (let number = first.number; number <= view.state.doc.lines; number += 1) {
       const line = view.state.doc.line(number)
       if (line.from > vTo) break
-      if (line.text.trim() !== '' || active(line.from, line.to)) continue
+      if (line.text.trim() !== '') continue
+      pushLineDeco(line.from, emptyLine)
+      if (endpointOn(line)) continue
       const prevNonBlank = line.number > 1 && view.state.doc.line(line.number - 1).text.trim() !== ''
       const nextNonBlank = line.number < view.state.doc.lines && view.state.doc.line(line.number + 1).text.trim() !== ''
       if (prevNonBlank && nextNonBlank) pushLineDeco(line.from, blankCollapsedLine)
