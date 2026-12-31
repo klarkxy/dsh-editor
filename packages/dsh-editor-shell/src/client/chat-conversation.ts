@@ -1,4 +1,4 @@
-import type { EditorUiConversation, SessionId, SessionLifecycle } from '../dsh-compat.ts'
+import type { ConversationNode, EditorUiConversation, KeyedChatSnapshot, RunningToolCall, SessionId, SessionLifecycle } from '../dsh-compat.ts'
 import { emptyTranscript, type ChatTranscript } from '../dsh-compat.ts'
 import type { PendingInteraction } from '../adapter.ts'
 import type { ShellContext } from './shared.ts'
@@ -46,13 +46,65 @@ export function conversationFace(ctx: ConversationHost): EditorUiConversation | 
 
 const topLevelChatSnapshots = new WeakMap<object, ChatTargetSnapshot>
 
+type ChatViewNode =
+  | { kind: 'user' | 'steering' | 'turn-error'; data: ConversationNode }
+  | { kind: 'assistant-step'; data: { status: string; blocks: NonNullable<ChatTranscript['partial']>['blocks']; finalNode?: ConversationNode } }
+  | { kind: 'tool-call'; data: { root: RunningToolCall & { phase: string } | Extract<ConversationNode, { kind: 'tool-result' }> } }
+  | { kind: 'model-retry'; data: { current: ConversationNode } }
+
+const settledByStore = new WeakMap<object, ChatTranscript['nodes']>()
+
+function keyedTranscript(snapshot: KeyedChatSnapshot): ChatTranscript {
+  const nodes: ConversationNode[] = []
+  const runningCalls: RunningToolCall[] = []
+  let partial: ChatTranscript['partial'] = null
+  // Only order describes visible rows. The store also contains hidden context and turn summaries.
+  for (const key of snapshot.order) {
+    const view = snapshot.nodes.get(key) as ChatViewNode | undefined
+    if (!view) continue
+    switch (view.kind) {
+      case 'user':
+      case 'steering':
+      case 'turn-error':
+        nodes.push(view.data)
+        break
+      case 'assistant-step':
+        if (view.data.finalNode) nodes.push(view.data.finalNode)
+        else if (view.data.status === 'running') partial = view.data
+        break
+      case 'tool-call': {
+        const { root } = view.data
+        if ('phase' in root) runningCalls.push(root)
+        else nodes.push(root)
+        break
+      }
+      case 'model-retry':
+        nodes.push(view.data.current)
+        break
+    }
+  }
+  // Preserve chatRows memoization when only the streaming prefix changes.
+  const previous = settledByStore.get(snapshot.nodes)
+  if (previous && previous.length === nodes.length && nodes.every((node, i) => node === previous[i])) {
+    return { nodes: previous, partial, runningCalls }
+  }
+  settledByStore.set(snapshot.nodes, nodes)
+  return { nodes, partial, runningCalls }
+}
+
 function chatSnapshotOf(raw: unknown): ChatTargetSnapshot {
   if (!raw || typeof raw !== 'object') return EMPTY_CHAT_SNAPSHOT
   const value = raw as { legacy?: ChatTranscript; nodes?: unknown; partial?: ChatTranscript['partial']; runningCalls?: ChatTranscript['runningCalls'] }
   if (value.legacy && Array.isArray(value.legacy.nodes)) return value
-  if (!Array.isArray(value.nodes)) return EMPTY_CHAT_SNAPSHOT
   const cached = topLevelChatSnapshots.get(value)
   if (cached) return cached
+  const keyed = raw as KeyedChatSnapshot
+  if (Array.isArray(keyed.order) && typeof keyed.nodes?.get === 'function') {
+    const wrapped = { legacy: keyedTranscript(keyed) }
+    topLevelChatSnapshots.set(value, wrapped)
+    return wrapped
+  }
+  if (!Array.isArray(value.nodes)) return EMPTY_CHAT_SNAPSHOT
   const wrapped: ChatTargetSnapshot = {
     legacy: {
       nodes: value.nodes as ChatTranscript['nodes'],

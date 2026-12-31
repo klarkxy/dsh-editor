@@ -636,6 +636,34 @@ describe('shell manuscript RPC safety', () => {
     expect(remove).not.toHaveBeenCalled()
   })
 
+  it('projects keyed DSH chat in display order across streaming, settlement and remount', () => {
+    const user = { kind: 'user', seq: 10, content: [{ type: 'text', text: 'hello' }] }
+    const reply = { kind: 'assistant', seq: 33, blocks: [{ kind: 'text', text: 'done' }] }
+    const nodes = new Map<string, unknown>([
+      ['reply', { kind: 'assistant-step', data: { status: 'running', blocks: [{ kind: 'text', text: 'do' }] } }],
+      ['hidden', { kind: 'user', data: user }],
+      ['prompt', { kind: 'user', data: user }],
+      ['tool', { kind: 'tool-call', data: { root: { phase: 'start', callId: 'a', name: 'read' } } }],
+    ])
+    let snapshot = { order: ['prompt', 'missing', 'tool', 'reply', 'tail'], nodes }
+    const target = { getSnapshot: () => snapshot, subscribe: () => () => {} }
+    const mount = () => conversationChatSource({ uiConversation: { binding: () => ({ target: () => target }) } }, 'sess-1')
+    const source = mount()
+    const live = source.getSnapshot()
+    expect(live).toBe(source.getSnapshot())
+    expect(live.legacy?.nodes).toEqual([user])
+    expect(live.legacy?.partial?.blocks[0]?.text).toBe('do')
+    expect(live.legacy?.runningCalls).toMatchObject([{ callId: 'a', name: 'read' }])
+    const result = { kind: 'tool-result', seq: 20, callId: 'a', call: null, content: [] }
+    nodes.set('tool', { kind: 'tool-call', data: { root: result } })
+    nodes.set('reply', { kind: 'assistant-step', data: { status: 'settled', finalNode: reply } })
+    nodes.set('tail', { kind: 'turn-tail', data: { closing: { finalNode: reply } } })
+    snapshot = { ...snapshot }
+    const settled = source.getSnapshot()
+    expect(settled.legacy).toEqual({ nodes: [user, result, reply], partial: null, runningCalls: [] })
+    expect(mount().getSnapshot()).toEqual(settled)
+  })
+
   it('reads chat rows from official conversation when present and stays empty without it', () => {
     const empty = conversationChatSource({}, 'sess-1')
     expect(empty.getSnapshot().legacy?.nodes).toEqual([])
