@@ -61,6 +61,16 @@ describe('transcriptRows', () => {
     const rows = transcriptRows(events)
     expect(rows.map((row) => row.seq)).toEqual([0, 3])
   })
+  it('reads the author request out of an editor envelope', () => {
+    const wire = JSON.stringify({
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'unchanged', unsaved: false },
+    })
+    expect(transcriptRows([user(0, wire), assistant(1, '好')])[0]).toMatchObject({ role: 'user', text: '接着写' })
+  })
 })
 
 describe('transcriptDisplayRows', () => {

@@ -11,6 +11,7 @@ import { ShellErrorBoundary } from './components.tsx'
 import { Chat, ProposalCard } from './chat.tsx'
 import { Editor } from './editor.tsx'
 import type { SearchHit } from '../model/search-panel.ts'
+import type { ActiveDocumentSnapshot } from '../model/turn-context.ts'
 import type { SettingsRenderSlot } from './settings.tsx'
 
 /* 工作区三栏拆成模块级 memo 组件：侧栏搜索输入、面板拖拽、editorDirty 翻转等
@@ -170,6 +171,7 @@ export const ChatColumn = memo(function ChatColumn(props: {
   workspaceId?: WorkspaceId
   activePath?: string
   getActiveDocTitle?(): string | undefined
+  getActiveDocument?(): ActiveDocumentSnapshot | undefined
   renderSlot?: SettingsRenderSlot
   hidden: boolean
   overlay?: boolean
@@ -192,6 +194,7 @@ export const ChatColumn = memo(function ChatColumn(props: {
         workspaceId={props.workspaceId}
         activePath={props.activePath}
         getActiveDocTitle={props.getActiveDocTitle}
+        getActiveDocument={props.getActiveDocument}
         renderSlot={props.renderSlot}
         hidden={props.hidden}
         overlay={props.overlay}
