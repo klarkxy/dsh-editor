@@ -71,6 +71,9 @@ importers:
       '@deepseek-ai/dsh':
         specifier: 0.4.0-rc.1
         version: 0.4.0-rc.1(a4501e249b9595f86dba4c6afe662150)
+      '@klarkxy/dsh-deep-view':
+        specifier: 0.5.0
+        version: 0.5.0(54548b432590a31b57654e840041409b)
       '@types/node':
         specifier: ^24.3.0
         version: 24.19.5

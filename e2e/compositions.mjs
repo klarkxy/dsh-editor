@@ -220,7 +220,7 @@ try {
  for (const item of aliases) {
   if (!sameJson(item.files.dependencies, item.files.nativeDependencies)) throw new Error(item.id+' native dependency baseline differs from its initial selection');
   const publicNames=Object.keys(item.files.nativeDependencies).filter(name=>name.startsWith('@klarkxy/')).sort();
-  if (!sameJson(publicNames,[])) throw new Error(item.id+' default public plugin roster mismatch: '+publicNames.join(','));
+  if (!sameJson(publicNames,['@klarkxy/dsh-deep-view'])) throw new Error(item.id+' default public plugin roster mismatch: '+publicNames.join(','));
   if (!Object.values(item.files.nativeDependencies).every(spec=>typeof spec==='string'&&spec.startsWith('link:'))) throw new Error(item.id+' native dependency baseline is not linked to bundled artifacts');
  }
  if(!shared.features.includes('cards') || !shared.features.includes('memory-panel'))throw new Error('core builtin panels must be enabled by default');
@@ -296,7 +296,7 @@ try {
  const openSettings=async(section)=>{await page.getByRole('button',{name:'设置',exact:true}).click();await page.locator(S.settingsDialog).waitFor({state:'visible'});await page.locator(S.settingsNavSection(section)).click();await page.waitForTimeout(250)};
  const closeSettings=async()=>{await page.locator(S.settingsBack).click();await page.locator(S.settingsDialog).waitFor({state:'hidden'})};
  let plugins=await openPluginsPage(page);await assertDefaultPluginPage(page,plugins);await closePluginsPage(page);
- evidence.checks.push('desktop launchers absent; native plugin manager lists no preinstalled public bundles');
+ evidence.checks.push('desktop launchers absent; native plugin manager lists only the preinstalled deep-view public bundle');
  await page.getByRole('button',{name:'新建作品'}).first().click();const dialog=page.getByRole('dialog',{name:'新建作品'});await dialog.getByLabel('作品名称').fill('core-loop-workspace');await dialog.getByRole('button',{name:'创建',exact:true}).click();await page.locator(S.tree).waitFor({timeout:30000});
  await page.locator(S.treeEmpty).waitFor({state:'visible',timeout:20000});
  const tree=page.locator(S.tree);const treeBox=await tree.boundingBox();if(!treeBox)throw new Error('tree missing');

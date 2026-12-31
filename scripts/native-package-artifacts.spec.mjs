@@ -191,6 +191,34 @@ describe('native package artifacts', () => {
       .rejects.toThrow(/Missing dependency source: ghost/)
   })
 
+  it('projects only the main Node entry when mainOnly is requested', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'native-artifacts-main-'))
+    homes.push(root)
+    const source = join(root, 'main-only')
+    await writeTree(source, {
+      'package.json': JSON.stringify({
+        name: 'main-only',
+        type: 'module',
+        exports: { '.': './lib/index.js', './extra': './lib/extra.js' },
+      }),
+      'lib/index.js': "import 'main-dep'\nexport const main = 1\n",
+      'lib/extra.js': "import 'extra-dep'\nexport const extra = 1\n",
+      'node_modules/main-dep/package.json': '{"name":"main-dep"}\n',
+      'node_modules/main-dep/index.js': 'export {}\n',
+      'node_modules/extra-dep/package.json': '{"name":"extra-dep"}\n',
+      'node_modules/extra-dep/index.js': 'export {}\n',
+    })
+    await expect(projectNativePackageManifest({ source, destination: join(root, 'all-out') }))
+      .rejects.toThrow(/Missing dependency source: extra-dep/)
+    const projected = await projectNativePackageManifest({
+      source,
+      destination: join(root, 'main-out'),
+      runtimes: { 'main-dep': join(root, 'runtime-main-dep') },
+      mainOnly: true,
+    })
+    expect(projected.dependencies).toEqual({ 'main-dep': expect.stringMatching(/^link:.*\/runtime-main-dep$/) })
+  })
+
   it('keeps JSON data wildcards and fails clearly on JavaScript wildcards', async () => {
     const root = await mkdtemp(join(tmpdir(), 'native-artifacts-wildcard-'))
     homes.push(root)

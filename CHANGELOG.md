@@ -16,6 +16,10 @@
 
 - 写作搭档新增只读原生工具 `editor_plugins`：检索 klarkxy 收录目录、npm 与 GitHub 的候选插件（移植自 `@klarkxy/dsh-dev-index` 的 `dsh_plugins`，GitHub 为匿名访问、不借用本机 `gh` 登录），并在安装前检查规格能否被 Editor 兼容——DSH 版本与平台要求用官方判定，Editor 侧给出策展、退役、写作预设工具入口等信号与 `compatible` / `incompatible` / `unverified` 结论；工具不安装插件，安装仍由作者在「添加插件」对话框确认。
 
+### 预装插件
+
+- 桌面发行组合默认预装并启用 `@klarkxy/dsh-deep-view@0.5.0`，在「设置 → 插件」的「DSH-Editor 内置插件」中可查看和关闭；其余公共插件保持按需安装。宿主启动仍只复制已安装制品，不下载插件。
+
 ### 插件发现
 
 - 「发现」页的推荐分「官方插件」与「社区插件」两组：官方组为 Notion、腾讯文档、Linear 三个官方连接器；社区组为知乎、Zotero 文献库，有独立仓库的条目（Zotero）显示收录时的 star。退役的网络搜索管理器不再推荐；已安装它的作者不受影响，仍可在「已安装」中管理。

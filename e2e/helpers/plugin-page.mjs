@@ -43,7 +43,7 @@ export async function expandAllDetails(locator) {
   }
 }
 
-/** No public plugin is preinstalled; the builtin catalog only carries editor-owned rows. */
+/** Deep-view is the preinstalled public plugin; the builtin catalog also carries editor-owned rows. */
 export function builtinPluginRows(plugins) {
   return plugins.locator(S.pluginsCatalogBuiltin).locator(S.pluginsCatalogRow)
 }
@@ -256,7 +256,7 @@ export async function assertDefaultPluginPage(page, plugins) {
   const bundles = await nativePluginRpc(page, 'listBundles')
   assert.ok(Array.isArray(bundles), 'native manager must return its installed bundle list')
   assert.deepEqual(bundles.filter(bundle => bundle.name.startsWith('@klarkxy/')).map(bundle => bundle.name).sort(),
-    [], 'no public plugin is preinstalled in the default distribution')
+    ['@klarkxy/dsh-deep-view'], 'only the preinstalled deep-view plugin appears under the public plugin scope')
   assert.equal(await plugins.locator(S.pluginsPageNav).getByRole('button', { name: /^(知乎资料|知乎)$/ }).count(), 0,
     'Zhihu configuration is available after an explicit installation, not in the default distribution')
   return bundles

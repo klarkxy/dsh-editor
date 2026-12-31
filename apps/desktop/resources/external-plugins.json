@@ -1,4 +1,6 @@
 {
   "schema": 1,
-  "packages": {}
+  "packages": {
+    "@klarkxy/dsh-deep-view": "0.5.0"
+  }
 }

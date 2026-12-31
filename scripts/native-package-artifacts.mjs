@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { builtinModules, createRequire, isBuiltin } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -28,7 +28,7 @@ export async function copyNativePackageArtifact(options) {
   const runtimes = absMap(options?.runtimes, 'runtimes')
   await mkdir(destination, { recursive: true })
   await cp(source, destination, { recursive: true, dereference: true, filter: packageCopyFilter(source, { omitMaps: true }) })
-  const projected = await projectNativePackageManifest({ source, destination, artifacts, runtimes })
+  const projected = await projectNativePackageManifest({ source, destination, artifacts, runtimes, mainOnly: Boolean(options?.mainOnly) })
   await writeFile(join(destination, 'package.json'), `${JSON.stringify(projected, null, 2)}\n`)
   return projected
 }
@@ -37,11 +37,11 @@ export async function copyNativePackageArtifact(options) {
  * Project a deployment `package.json` from compiled Node entries without
  * writing files. Caller supplies the same absolute maps as the copy helper.
  */
-export async function projectNativePackageManifest({ source, destination, artifacts = {}, runtimes = {} }) {
+export async function projectNativePackageManifest({ source, destination, artifacts = {}, runtimes = {}, mainOnly = false }) {
   const sourceRoot = resolve(requiredPath(source, 'source'))
   const destRoot = resolve(requiredPath(destination, 'destination'))
   const manifest = await readJson(join(sourceRoot, 'package.json'))
-  const names = new Set(await collectRuntimePackageNames(sourceRoot, manifest))
+  const names = new Set(collectRuntimePackageNames(sourceRoot, manifest, mainOnly))
   for (const name of requiredPeerNames(manifest)) names.add(name)
   const dependencies = {}
   for (const name of [...names].sort()) {
@@ -69,16 +69,21 @@ function absMap(value, label) {
   return out
 }
 
-async function collectRuntimePackageNames(sourceRoot, manifest) {
+/** Package imports of an external package's main Node entry for runtime dependency planning. */
+export function mainEntryPackageNames(sourceRoot, manifest) {
+  return collectRuntimePackageNames(sourceRoot, manifest, true)
+}
+
+function collectRuntimePackageNames(sourceRoot, manifest, mainOnly = false) {
   const names = new Set()
-  const pending = [...nodeEntryFiles(manifest, sourceRoot)]
+  const pending = [...nodeEntryFiles(manifest, sourceRoot, mainOnly)]
   const seen = new Set()
   const req = createRequire(join(sourceRoot, 'package.json'))
   while (pending.length) {
     const file = pending.pop()
     if (seen.has(file)) continue
     seen.add(file)
-    const specifiers = literalModuleSpecifiers(file, await readFile(file, 'utf8'))
+    const specifiers = literalModuleSpecifiers(file, readFileSync(file, 'utf8'))
     for (const specifier of specifiers) {
       if (isRelative(specifier)) {
         const next = resolveRelativeJs(file, specifier)
@@ -94,9 +99,11 @@ async function collectRuntimePackageNames(sourceRoot, manifest) {
   return names
 }
 
-function nodeEntryFiles(manifest, sourceRoot) {
+function nodeEntryFiles(manifest, sourceRoot, mainOnly = false) {
   const targets = []
-  if (manifest.exports !== undefined) collectExport(manifest.exports, targets, '.')
+  const root = mainOnly ? rootExport(manifest) : undefined
+  if (mainOnly && root !== undefined) collectExport(root, targets, '.')
+  else if (!mainOnly && manifest.exports !== undefined) collectExport(manifest.exports, targets, '.')
   else if (typeof manifest.main === 'string') targets.push(manifest.main)
   else throw new Error(`Unsupported Node export: ${sourceRoot} has no Node entry`)
   const files = []
@@ -108,6 +115,17 @@ function nodeEntryFiles(manifest, sourceRoot) {
   }
   if (!files.length) throw new Error(`Unsupported Node export: ${sourceRoot} has no Node JavaScript entry`)
   return files
+}
+
+function rootExport(manifest) {
+  const value = manifest.exports
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const keys = Object.keys(value)
+    if (keys.some(key => key === '.' || key.startsWith('./'))) return value['.']
+    return value
+  }
+  return undefined
 }
 
 function collectExport(value, targets, subpath) {

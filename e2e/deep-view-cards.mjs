@@ -17,7 +17,6 @@ const home = resolve(root, '.dev', 'deep-view-cards-' + runId)
 const output = resolve(root, 'e2e/out/deep-view-cards', runId)
 const runtime = resolve(root, '.dev/desktop-dsh-runtime-0.4.0-rc.1')
 const DEEP_VIEW = '@klarkxy/dsh-deep-view'
-const DEEP_VIEW_VERSION = '0.4.17'
 const FENCE_MARKER = '围栏卡片验证'
 const PLAIN_FENCE_MARKER = '普通代码围栏验证'
 const ASK_MARKER = '阻塞提问验证'
@@ -204,18 +203,11 @@ try {
   const later = page.getByRole('button', { name: '稍后配置', exact: true }); if (await later.isVisible()) await later.click()
 
   const native = (method, args = {}) => nativePluginRpc(page, method, args)
-  const spec = DEEP_VIEW + '@' + DEEP_VIEW_VERSION
-  const inspected = await native('inspect', { spec })
-  assert.notEqual(inspected.status, 'refused', JSON.stringify(inspected))
-  const installed = await native('installBundle', { spec, options: { requestId: 'e2e-deep-view' } })
-  report.install = { spec, status: inspected.status, result: installed }
-  assert.equal(installed.changed, true, JSON.stringify(installed))
-  assert.equal(installed.error, undefined, JSON.stringify(installed))
-  assert.ok(['applied', 'restart-required'].includes(installed.application), JSON.stringify(installed))
   const bundle = (await native('listBundles')).find(row => row.name === DEEP_VIEW)
+  report.preinstalled = { name: DEEP_VIEW, installed: bundle?.installed, enabled: bundle?.enabled }
   assert.equal(bundle?.installed, true, DEEP_VIEW)
   assert.equal(bundle?.enabled, true, DEEP_VIEW)
-  // Restart the isolated host so the newly installed bundle's client entry loads into the page.
+  // Restart the isolated host so the preinstalled bundle's client entry loads into a fresh page.
   await page.goto('about:blank'); await stopHost()
   await deployProfile(home, resolve(root, '.dev/desktop-profile-template'), resolve(runtime, 'node_modules'))
   url = await startHost(); await page.goto(url); await page.locator(S.shell).waitFor({ timeout: 60000 })
@@ -223,7 +215,7 @@ try {
   const active = pluginRows.find(row => row.enabled && row.fiberPhase === 'active')
   report.deepViewPlugins = pluginRows.map(row => ({ entryId: row.entryId, moduleName: row.moduleName, enabled: row.enabled, fiberPhase: row.fiberPhase }))
   assert.ok(active, 'deep-view runtime components are active after restart: ' + JSON.stringify(report.deepViewPlugins))
-  report.checks.push('the official plugin manager installs @klarkxy/dsh-deep-view from npm and its runtime components activate after restart')
+  report.checks.push('the preinstalled @klarkxy/dsh-deep-view bundle is installed and enabled and its runtime components activate after restart')
 
   await page.getByRole('button', { name: '新建作品' }).first().click()
   const project = page.getByRole('dialog', { name: '新建作品', exact: true }); await project.getByLabel('作品名称').fill('deep-view 卡片验收'); await project.getByRole('button', { name: '创建', exact: true }).click(); await project.waitFor({ state: 'detached' })

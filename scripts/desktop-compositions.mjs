@@ -93,11 +93,13 @@ export async function projectProfileArtifacts(profileRoot, composition, runtimeP
   await mkdir(bundledRoot, { recursive: true })
   for (const name of names) {
     await rm(artifacts[name], { recursive: true, force: true })
+    const external = manifests.some(item => item.name === name && item.external)
     await copyNativePackageArtifact({
       source: workspacePackageDir(name),
       destination: artifacts[name],
       artifacts,
       runtimes,
+      ...(external ? { mainOnly: true } : {}),
     })
     const manifestPath = join(artifacts[name], 'package.json')
     const projected = JSON.parse(await readFile(manifestPath, 'utf8'))
@@ -163,10 +165,13 @@ export async function desktopComposition(id = process.env.DSH_EDITOR_COMPOSITION
 export function runtimeDependencySources(composition) {
   const selected = new Set(composition.packages)
   const owners = new Map()
-  for (const manifest of manifests) {
-    if (!selected.has(manifest.name)) continue
-    for (const dependency of manifest.runtimeDependencies) {
-      if (!owners.has(dependency)) owners.set(dependency, resolve(manifest.dir, 'package.json'))
+  // App-owned packages keep precedence over external pins for shared runtime deps.
+  for (const external of [false, true]) {
+    for (const manifest of manifests) {
+      if (Boolean(manifest.external) !== external || !selected.has(manifest.name)) continue
+      for (const dependency of manifest.runtimeDependencies) {
+        if (!owners.has(dependency)) owners.set(dependency, resolve(manifest.dir, 'package.json'))
+      }
     }
   }
   return (composition.runtimeDependencies ?? []).map((name) => {
