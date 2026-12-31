@@ -117,6 +117,7 @@ import {
   prependQuoteToDraft,
   readAssistantSelection,
 } from '../model/chat-quotes.ts'
+import { sendTurnWithContext, type ActiveDocumentSnapshot } from '../model/turn-context.ts'
 const NOOP_SUBSCRIBE = () => () => {}
 const UNDEFINED_SNAPSHOT = () => undefined
 const EMPTY_INBOX_SOURCE: ObservableSource<unknown> = {
@@ -248,7 +249,7 @@ export async function submitConversationMessage(input: {
   gesture: ComposerSubmitGesture
   onBotSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }>
   retainSession(sessionId: SessionId): { ready: Promise<{ session: SessionFace }>; release(): void }
-  sendMessage(face: SessionFace, text: string, mode: SubmitMode): Promise<{ ok: boolean } | undefined>
+  sendMessage(face: SessionFace, text: string, mode: SubmitMode, options: { running: boolean }): Promise<{ ok: boolean } | undefined>
 }): Promise<{ ok: boolean; targetRunning: boolean; rolled: boolean; blocked?: boolean }> {
   const readLiveRunning = (face: SessionFace): boolean => {
     try {
@@ -268,7 +269,7 @@ export async function submitConversationMessage(input: {
         const { session: face } = await ref.ready
         const targetRunning = readLiveRunning(face)
         const mode = resolveSubmitMode(input.busyEnter, targetRunning, input.gesture, false) ?? 'queue'
-        const result = await input.sendMessage(face, input.value, mode)
+        const result = await input.sendMessage(face, input.value, mode, { running: targetRunning })
         return { ok: Boolean(result?.ok), targetRunning, rolled: true }
       } finally {
         ref.release()
@@ -277,12 +278,12 @@ export async function submitConversationMessage(input: {
   }
   const targetRunning = readLiveRunning(input.session)
   const mode = resolveSubmitMode(input.busyEnter, targetRunning, input.gesture, false) ?? 'queue'
-  const result = await input.sendMessage(input.session, input.value, mode)
+  const result = await input.sendMessage(input.session, input.value, mode, { running: targetRunning })
   return { ok: Boolean(result?.ok), targetRunning, rolled: false }
 }
 
 
-export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, renderSlot, sessionRef, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; renderSlot?: SettingsRenderSlot; sessionRef?: EditorSessionReference | null; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
+export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, getActiveDocument, renderSlot, sessionRef, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; getActiveDocument?(): ActiveDocumentSnapshot | undefined; renderSlot?: SettingsRenderSlot; sessionRef?: EditorSessionReference | null; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
   const locale = useLocale()
   /* 搭档页头并入辅助栏页签行右端动作位；非栏内挂载（overlay/隐藏）退回内联页头。 */
   const actionsHost = useAuxRailActionsHost()
@@ -691,6 +692,8 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
     setNote('')
     const transfer = handoff.current
     transfer.draft = ''
+    /* 点击发送时就取文档快照：这条消息属于点击时的作品，等换段检查期间切走的文档不跟进。 */
+    const document = getActiveDocument?.()
     const sendFailed = (blocked = false) => {
       setOutgoing((current) => current?.text === value ? blocked ? null : { ...current, state: 'failed' } : current)
       if (transfer.onFailure) transfer.onFailure(value)
@@ -708,7 +711,13 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
       gesture,
       onBotSubmit: () => bot.onSubmit(),
       retainSession: (id) => ctx.sessions.retain(id, { source: 'workspaceOperation' }),
-      sendMessage: (face, text, mode) => send(face, text, mode),
+      sendMessage: (face, text, mode, options) => sendTurnWithContext({
+        scope: workspaceId ?? `session:${session.sessionId}`,
+        userRequest: text,
+        document,
+        running: options.running,
+        send: (wire) => send(face, wire, mode),
+      }),
     }).then((result) => {
       if (!result || !result.ok) {
         sendFailed(result?.blocked)

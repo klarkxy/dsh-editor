@@ -109,4 +109,31 @@ describe('extractQueueText and parseInboxQueue', () => {
       { requestId: 'req-pending', placement: 'queued', text: '尚未落盘的回显' },
     ])
   })
+
+  it('shows the author request of an envelope while keeping the wire text for edits', () => {
+    const wire = JSON.stringify({
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '排队消息',
+      active_path: '正文/001.md',
+      active_document: { status: 'unchanged', unsaved: false },
+    })
+    const parsed = parseInboxQueue(
+      {
+        'next-turn': [{ id: 'm-1', content: [{ type: 'text', text: wire }], source: { kind: 'user', rpcId: 'req-1' } }],
+        'next-step': [{ id: 'm-2', content: [{ type: 'text', text: wire }], source: { kind: 'user', rpcId: 'req-2' } }],
+      },
+      [{ requestId: 'req-pending', placement: 'queued', text: wire }],
+    )
+
+    expect(parsed.durableQueued).toEqual([
+      { id: 'm-1', placement: 'queued', text: '排队消息', editable: true, wire, rpcId: 'req-1' },
+    ])
+    expect(parsed.durableSteering).toEqual([
+      { id: 'm-2', placement: 'steering', text: '排队消息', editable: true, wire, rpcId: 'req-2' },
+    ])
+    expect(parsed.pendingEchoes).toEqual([
+      { requestId: 'req-pending', placement: 'queued', text: '排队消息' },
+    ])
+  })
 })
