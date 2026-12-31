@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { Box, Button, Flex, isImeEvent, Notice, ScrollArea, Text, TextArea } from '../ui/index.ts'
-import { loadOlder, resumeQueue, turnFailureCopy, updateQueue, WRITING_PROPOSE_TOOL_NAME, type PendingInteraction, type partialView } from '../adapter.ts'
-import { WRITING_CHANGE_TOOL_NAME } from 'dsh-editor-workbench/contracts'
+import { loadOlder, resumeQueue, toolCallObject, toolRunningKey, turnFailureCopy, updateQueue, type PendingInteraction, type partialView } from '../adapter.ts'
 import type { ChatTranscript, QueueAction, SessionFace, SessionId, SessionLifecycle } from '../dsh-compat.ts'
 import type { DurableQueueItem } from '../model/submission-policy.ts'
 import type { ProjectContextReceiptBundle } from 'dsh-editor-workbench/contracts'
@@ -349,7 +348,8 @@ export function ChatHistory({
       key={`running:${call.callId}`}
       className="tool"
       busy
-      label={call.name === 'glob' || call.name === 'grep' ? t('chat.searchingNotes') : call.name === 'read' ? t('chat.readingNotes') : call.name === WRITING_CHANGE_TOOL_NAME ? t('chat.changingFile') : call.name === 'novel_propose' || call.name === WRITING_PROPOSE_TOOL_NAME ? t('chat.preparingProposal') : t('chat.processing')} />)}
+      label={t(toolRunningKey(call.name))}
+      preview={toolCallObject(call.name, call.argsRaw)} />)}
     {partial.thinking ? <ChatStepItem
       key="partial-thinking"
       className="thinking"
