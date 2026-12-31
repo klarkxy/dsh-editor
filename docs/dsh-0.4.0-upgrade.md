@@ -70,6 +70,8 @@
 | `ui-session-status`、`ui-code-viewer`、`deepseek-chat-import` | dsh-web-app | 保留上游默认 | 分别被保留的 `ui-conversation`、资料预览 `ui-sidebar-documentpreview` 与 Editor 对话导入模块消费。 |
 | `tool-registry-ptc`、`tool-session-control`、`tool-result-pruner` | dsh-base / dsh-web-app | 跟随上游默认（已禁用） | 上游默认已关闭，无需额外覆写。 |
 
+后续变更：Editor 的 DeepSeek 对话导入模块已移除（见 `CHANGELOG.md` 的「未发布」段）；`deepseek-chat-import` 仍按上游默认挂载，现无 Editor 消费方。
+
 ## 验证记录
 
 - `resolveDshInstallation()`：解析到工作区 `@deepseek-ai/dsh@0.4.0-rc.1`（`source: 'workspace'`）。
