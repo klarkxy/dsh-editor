@@ -5,7 +5,8 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { incompatiblePackageError, packageSupportsPlatform } from './package-platform.mjs'
 
 /** Produce an ordinary, self-contained Node installation from npm or pnpm's linked tree. */
-export async function materializeDsh(source, destination, filter = () => true) {
+export async function materializeDsh(source, destination, filter = () => true, options = {}) {
+  const { includePeers = true, includeRoot = true, marker = true } = options
   const root = resolve(destination)
   const assigned = new Map()
   const copied = new Set()
@@ -27,7 +28,7 @@ export async function materializeDsh(source, destination, filter = () => true) {
   async function dependencies(source) {
     const pkg = await manifest(source)
     const deps = { ...pkg.dependencies, ...pkg.optionalDependencies }
-    for (const name of Object.keys(pkg.peerDependencies ?? {})) if (!(name in deps)) deps[name] = pkg.peerDependencies[name]
+    if (includePeers) for (const name of Object.keys(pkg.peerDependencies ?? {})) if (!(name in deps)) deps[name] = pkg.peerDependencies[name]
     const rows = []
     for (const name of Object.keys(deps)) {
       const optional = name in (pkg.optionalDependencies ?? {})
@@ -73,8 +74,13 @@ export async function materializeDsh(source, destination, filter = () => true) {
   const actual = await realpath(source)
   if (!packageSupportsPlatform(await manifest(actual))) throw incompatiblePackageError(await manifest(actual), source)
   // Direct runtime dependencies take precedence over transitive versions.
-  for (const dep of await dependencies(actual)) assigned.set(join(root, 'node_modules', dep.name), dep.source)
-  await install(actual, root)
-  await writeFile(join(root, '.dsh-editor-materialized'), JSON.stringify({ version: (await manifest(actual)).version, packages: copied.size }))
+  const direct = await dependencies(actual)
+  for (const dep of direct) assigned.set(join(root, 'node_modules', dep.name), dep.source)
+  if (includeRoot) {
+    await install(actual, root)
+  } else {
+    for (const dep of direct) await install(dep.source, destinationFor(root, dep.name, dep.source))
+  }
+  if (marker) await writeFile(join(root, '.dsh-editor-materialized'), JSON.stringify({ version: (await manifest(actual)).version, packages: copied.size }))
   return { packages: copied.size }
 }

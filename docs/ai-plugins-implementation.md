@@ -1,6 +1,6 @@
 # AI 插件与写作模型
 
-当前桌面发行组合不预装任何第三方公共插件：网页搜索由 DSH 原生搜索工具承担（已连接 DeepSeek 凭据时走官方 DeepSeek 后端，否则回退到 DuckDuckGo 搜索与 r.jina.ai 网页读取），「发现」页分「官方插件」（Notion、腾讯文档、Linear 三个官方连接器）与「社区插件」（知乎、Zotero 文献库），其他公共插件可输入 npm 包名按需安装。版本以 [外部插件清单](../apps/desktop/resources/external-plugins.json) 为准，源码与公开插件独立测试由 dsh-plugins 维护。安装后的制品离线随包交付，应用启动不下载插件。
+当前桌面发行组合预装 `@klarkxy/dsh-deep-view`（0.5.0），默认启用，在「设置 → 插件」的「DSH-Editor 内置插件」中可查看和关闭；其余公共插件保持按需安装：网页搜索由 DSH 原生搜索工具承担（已连接 DeepSeek 凭据时走官方 DeepSeek 后端，否则回退到 DuckDuckGo 搜索与 r.jina.ai 网页读取），「发现」页分「官方插件」（Notion、腾讯文档、Linear 三个官方连接器）与「社区插件」（知乎、Zotero 文献库），其他公共插件可输入 npm 包名按需安装。版本以 [外部插件清单](../apps/desktop/resources/external-plugins.json) 为准，源码与公开插件独立测试由 dsh-plugins 维护。安装后的制品离线随包交付，应用启动不下载插件。
 
 AI Services、Model Center、Memory、Self-improvement 与 Fusion 已移除。人物卡、私有写作记忆面板和作者文件保留；旧公共插件的持久化数据不删除。共享库 @klarkxy/dsh-plugin-kit 提供原生调用辅助与合同，不是需要启用的插件服务。
 
@@ -43,7 +43,7 @@ The npm packages are published from this repository's main branch after compatib
 
 ## 使用
 
-桌面组合不预装第三方公共插件，网页搜索由写作预设内的 DSH 原生工具提供。「插件 → 发现」分「官方插件」与「社区插件」两组推荐，其他公共插件可搜索包名，由编辑器「添加插件」对话框按需安装；人物卡与写作记忆面板随包提供，默认关闭，可在「设置 → 插件 → 记忆维护」开启。Self-improvement 与 Fusion 已退役，其历史数据不删除。模型配置为必需内置模块；归属与升级边界见[内置插件与设置](builtin-plugins.md)。
+桌面组合预装并默认启用 `@klarkxy/dsh-deep-view`，其余公共插件保持按需安装；网页搜索由写作预设内的 DSH 原生工具提供。「插件 → 发现」分「官方插件」与「社区插件」两组推荐，其他公共插件可搜索包名，由编辑器「添加插件」对话框按需安装；人物卡与写作记忆面板随包提供，默认关闭，可在「设置 → 插件 → 记忆维护」开启。Self-improvement 与 Fusion 已退役，其历史数据不删除。模型配置为必需内置模块；归属与升级边界见[内置插件与设置](builtin-plugins.md)。
 
 1. 在「设置 → 模型」为对话、补全和改写选择模型；供应商支持时可为每个选择指定思考强度。取消、超时与输出长度是固定边界，不在设置中调整。
 2. 知乎、当前标题、需求记录和会话纪要按需安装后默认可用；不需要的功能可在插件页关闭，停用不删除其数据。写作记忆面板开启后，经侧栏工具项或命令面板查看搭档的维护历史，写入需作者确认、可撤销。

@@ -50,11 +50,12 @@ describe('plugin manifests and composition resolver', () => {
       'dsh-editor-novel-kernel',
       'dsh-editor-shell',
       'dsh-editor-plugins',
+      '@klarkxy/dsh-deep-view',
       'dsh-editor-cards',
       'dsh-editor-memory-panel',
       'dsh-editor-overview-panel',
     ])
-    expect(publicPackages(manifests)).toEqual(['dsh-manuscript'])
+    expect(publicPackages(manifests)).toEqual(['dsh-manuscript', '@klarkxy/dsh-deep-view'])
     expect(corePackageNames(manifests)).toEqual([
       'dsh-manuscript',
       'dsh-editor-workbench',
@@ -65,6 +66,7 @@ describe('plugin manifests and composition resolver', () => {
       'dsh-manuscript',
       'dsh-editor-shell',
       'dsh-editor-plugins',
+      '@klarkxy/dsh-deep-view',
       'dsh-editor-cards',
       'dsh-editor-memory-panel',
       'dsh-editor-overview-panel',
@@ -102,7 +104,7 @@ describe('plugin manifests and composition resolver', () => {
     const labels = { desktop: '桌面写作', basic: '基础写作', smart: '智能写作', full: '智能写作与资料' }
     const panels = ['dsh-editor-cards', 'dsh-editor-memory-panel', 'dsh-editor-overview-panel']
     const core = ['dsh-manuscript', 'dsh-editor-workbench']
-    const tail = ['dsh-editor-shell', 'dsh-editor-plugins', ...panels]
+    const tail = ['dsh-editor-shell', 'dsh-editor-plugins', '@klarkxy/dsh-deep-view', ...panels]
     const packages = [...core, 'dsh-editor-novel-kernel', ...tail]
     const capability = {
       features: ['assistant', 'completion', 'overview-panel', 'cards', 'memory-panel'],
@@ -168,7 +170,7 @@ describe('plugin manifests and composition resolver', () => {
       expect(composition.bundles).not.toContain(name)
       expect(manifests.some(item => item.name === name)).toBe(false)
     }
-    expect(publicPackages(manifests)).toEqual(['dsh-manuscript'])
+    expect(publicPackages(manifests)).toEqual(['dsh-manuscript', '@klarkxy/dsh-deep-view'])
     expect(composition.features).not.toContain('zhihu')
     expect(composition.features).not.toContain('zhihu-tools')
     expect(composition.extraInserts).toEqual([])

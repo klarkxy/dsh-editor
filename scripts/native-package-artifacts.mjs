@@ -1,7 +1,8 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { builtinModules, createRequire, isBuiltin } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { materializeDsh } from './materialize-dsh.mjs'
 import { packageCopyFilter } from './package-copy.mjs'
 
 const requireFromHere = createRequire(import.meta.url)
@@ -33,6 +34,31 @@ export async function copyNativePackageArtifact(options) {
   return projected
 }
 
+const dependencyArtifactFilter = file => !/\.(?:map|d\.[cm]?ts)$/i.test(file.replaceAll('\\', '/'))
+
+/**
+ * Copy a pinned external package with the full transitive closure of its
+ * declared `dependencies` and `optionalDependencies` as a nested npm tree in
+ * the artifact's own `node_modules`. The manifest keeps the declared specs, and
+ * peer dependencies stay out of the tree so they resolve from the host profile.
+ *
+ * @param {{ source: string, destination: string }} options
+ *   Absolute source package directory and destination artifact directory.
+ */
+export async function copyExternalPackageArtifact(options) {
+  const sourceRoot = resolve(requiredPath(options?.source, 'source'))
+  const destRoot = resolve(requiredPath(options?.destination, 'destination'))
+  const origin = realpathSync(sourceRoot)
+  await mkdir(destRoot, { recursive: true })
+  await cp(origin, destRoot, { recursive: true, dereference: true, filter: packageCopyFilter(origin, { omitMaps: true }) })
+  await materializeDsh(origin, destRoot, dependencyArtifactFilter, { includePeers: false, includeRoot: false, marker: false })
+  const manifest = await readJson(join(origin, 'package.json'))
+  const projected = { ...manifest, dependencies: { ...(manifest.dependencies ?? {}) } }
+  delete projected.devDependencies
+  await writeFile(join(destRoot, 'package.json'), `${JSON.stringify(projected, null, 2)}\n`)
+  return projected
+}
+
 /**
  * Project a deployment `package.json` from compiled Node entries without
  * writing files. Caller supplies the same absolute maps as the copy helper.
@@ -41,7 +67,7 @@ export async function projectNativePackageManifest({ source, destination, artifa
   const sourceRoot = resolve(requiredPath(source, 'source'))
   const destRoot = resolve(requiredPath(destination, 'destination'))
   const manifest = await readJson(join(sourceRoot, 'package.json'))
-  const names = new Set(await collectRuntimePackageNames(sourceRoot, manifest))
+  const names = new Set(collectRuntimePackageNames(sourceRoot, manifest))
   for (const name of requiredPeerNames(manifest)) names.add(name)
   const dependencies = {}
   for (const name of [...names].sort()) {
@@ -69,7 +95,7 @@ function absMap(value, label) {
   return out
 }
 
-async function collectRuntimePackageNames(sourceRoot, manifest) {
+function collectRuntimePackageNames(sourceRoot, manifest) {
   const names = new Set()
   const pending = [...nodeEntryFiles(manifest, sourceRoot)]
   const seen = new Set()
@@ -78,7 +104,7 @@ async function collectRuntimePackageNames(sourceRoot, manifest) {
     const file = pending.pop()
     if (seen.has(file)) continue
     seen.add(file)
-    const specifiers = literalModuleSpecifiers(file, await readFile(file, 'utf8'))
+    const specifiers = literalModuleSpecifiers(file, readFileSync(file, 'utf8'))
     for (const specifier of specifiers) {
       if (isRelative(specifier)) {
         const next = resolveRelativeJs(file, specifier)

@@ -179,6 +179,7 @@ export function loadPluginManifests(root = resolve(dirname(fileURLToPath(import.
     manifests.push({
       name: pkg.name,
       dir,
+      external: Boolean(entry.external),
       role: block.role,
       visibility: block.visibility,
       wrapClient: Boolean(block.wrapClient) || Boolean(pkg.dsh?.client),

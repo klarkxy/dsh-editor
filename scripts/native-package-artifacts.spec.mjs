@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
-import { copyNativePackageArtifact, projectNativePackageManifest } from './native-package-artifacts.mjs'
+import { copyExternalPackageArtifact, copyNativePackageArtifact, projectNativePackageManifest } from './native-package-artifacts.mjs'
 
 const homes = []
 afterEach(async () => { for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true }) })
@@ -189,6 +189,58 @@ describe('native package artifacts', () => {
     })
     await expect(projectNativePackageManifest({ source, destination: join(root, 'out2') }))
       .rejects.toThrow(/Missing dependency source: ghost/)
+  })
+
+  it('copies an external package with its declared closure in a nested tree and keeps conflicting versions isolated', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'native-artifacts-external-'))
+    homes.push(root)
+    const source = join(root, 'node_modules', 'pinned-plugin')
+    await writeTree(source, {
+      'package.json': JSON.stringify({
+        name: 'pinned-plugin',
+        version: '2.0.0',
+        type: 'module',
+        main: './lib/index.js',
+        exports: { '.': './lib/index.js', './client': { default: './lib/client.js' } },
+        dependencies: { 'lazy-browser-dep': '^1.2.0', shared: '1.0.0' },
+        devDependencies: { vitest: '^3.0.0' },
+        peerDependencies: { 'host-peer': '>=1.0.0' },
+        peerDependenciesMeta: { 'host-peer': { optional: true } },
+      }),
+      'lib/index.js': "export { x } from 'shared'\n",
+      'lib/client.js': "import 'lazy-browser-dep'\nexport const client = true\n",
+      'lib/client.js.map': '{"version":3}',
+      'src/ignored.ts': 'ignored',
+    })
+    // The main Node entry never imports lazy-browser-dep; npm parity still installs it.
+    await writeTree(join(source, 'node_modules'), {
+      'lazy-browser-dep/package.json': '{"name":"lazy-browser-dep","version":"1.4.0","type":"module","main":"./index.js","dependencies":{"shared":"2.0.0"}}\n',
+      'lazy-browser-dep/index.js': "export { x } from 'shared'\n",
+      'shared/package.json': '{"name":"shared","version":"1.0.0","type":"module","main":"./index.js"}\n',
+      'shared/index.js': 'export const x = 1\n',
+      'host-peer/package.json': '{"name":"host-peer","version":"9.0.0","type":"module","main":"./index.js"}\n',
+      'host-peer/index.js': 'export const host = true\n',
+    })
+    await writeTree(join(source, 'node_modules', 'lazy-browser-dep', 'node_modules'), {
+      'shared/package.json': '{"name":"shared","version":"2.0.0","type":"module","main":"./index.js"}\n',
+      'shared/index.js': 'export const x = 2\n',
+    })
+    const destination = join(root, 'out', 'pinned-plugin')
+    const projected = await copyExternalPackageArtifact({ source, destination })
+    expect(projected.name).toBe('pinned-plugin')
+    expect(projected.dependencies).toEqual({ 'lazy-browser-dep': '^1.2.0', shared: '1.0.0' })
+    expect(projected.devDependencies).toBeUndefined()
+    expect(existsSync(join(destination, 'lib/client.js.map'))).toBe(false)
+    expect(existsSync(join(destination, 'src'))).toBe(false)
+    const nested = join(destination, 'node_modules')
+    expect(JSON.parse(await readFile(join(nested, 'lazy-browser-dep/package.json'), 'utf8')).version).toBe('1.4.0')
+    expect(JSON.parse(await readFile(join(nested, 'shared/package.json'), 'utf8')).version).toBe('1.0.0')
+    expect(JSON.parse(await readFile(join(nested, 'lazy-browser-dep/node_modules/shared/package.json'), 'utf8')).version).toBe('2.0.0')
+    expect(existsSync(join(nested, 'host-peer'))).toBe(false)
+    const plugin = await import(pathToFileURL(join(destination, 'lib/index.js')).href)
+    const lazy = await import(pathToFileURL(join(nested, 'lazy-browser-dep/index.js')).href)
+    expect(plugin.x).toBe(1)
+    expect(lazy.x).toBe(2)
   })
 
   it('keeps JSON data wildcards and fails clearly on JavaScript wildcards', async () => {

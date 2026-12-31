@@ -36,11 +36,11 @@ test('private/non-bundle packages are not silently accepted', t => { const root 
 test('old isolated manifest fixtures without external inputs still work', t => { const root = fixture(t); rmSync(join(root, EXTERNAL_PLUGIN_MANIFEST)); assert.deepEqual(externalPluginDirectories(root), []); });
 test('malformed external manifests are rejected', t => { const root = fixture(t); put(root, EXTERNAL_PLUGIN_MANIFEST, { schema: 1, packages: [] }); assert.throws(() => externalPluginPins(root), /Invalid external/); });
 
-test('no external plugin is pinned into the offline product input', () => {
+test('only the preinstalled deep-view plugin is pinned into the offline product input', () => {
   const root = new URL('../', import.meta.url);
   const pins = JSON.parse(readFileSync(new URL(EXTERNAL_PLUGIN_MANIFEST, root), 'utf8'));
   const pkg = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
-  assert.deepEqual(pins.packages, {});
+  assert.deepEqual(pins.packages, { '@klarkxy/dsh-deep-view': '0.5.0' });
   const config = JSON.parse(readFileSync(new URL('tsconfig.base.json', root), 'utf8'));
   for (const suffix of ['web-search-manager', 'zhihu', 'current-title', 'mood', 'recap']) {
     const name = '@klarkxy/dsh-' + suffix;

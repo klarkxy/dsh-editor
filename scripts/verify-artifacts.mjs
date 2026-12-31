@@ -13,18 +13,30 @@ const packageNames = PUBLIC_PLUGIN_PACKAGES
 const desktopOnlyNames = pluginManifests.filter((item) => item.visibility === 'desktop').map((item) => item.name)
 
 function expectedEntries(name) {
+  const dir = workspacePackageDir(name)
   const files = readManifest(name).files
   const packedWholeLib = Array.isArray(files) && files.includes('lib')
-  const output = fs.readdirSync(path.join(workspacePackageDir(name), 'lib')).filter(file =>
+  const output = fs.readdirSync(path.join(dir, 'lib')).filter(file =>
     /\.(?:js|js\.map|d\.ts)$/.test(file) || (packedWholeLib && /\.cjs(?:\.map)?$/.test(file))
   )
   if (name === 'dsh-manuscript') output.push('client-editor-core.cjs')
   const localizedReadme = files?.includes('docs/README.zh-CN.md') ? ['package/docs/README.zh-CN.md'] : []
   const icons = files?.includes('icon.svg') ? ['package/icon.svg'] : []
   const locales = files?.includes('locale/*.json')
-    ? fs.readdirSync(path.join(workspacePackageDir(name), 'locale')).filter(file => file.endsWith('.json')).map(file => 'package/locale/' + file)
+    ? fs.readdirSync(path.join(dir, 'locale')).filter(file => file.endsWith('.json')).map(file => 'package/locale/' + file)
     : []
-  return ['package/LICENSE', 'package/README.md', ...localizedReadme, ...icons, ...locales, 'package/cordis.patch.yml', 'package/package.json', ...output.map(file => 'package/lib/' + file)]
+  const expected = ['package/LICENSE', 'package/README.md', ...localizedReadme, ...icons, ...locales, 'package/cordis.patch.yml', 'package/package.json', ...output.map(file => 'package/lib/' + file)]
+  // Root-level files declared by the package's own `files` field (for example
+  // an English README or NOTICE) belong to the tarball as well.
+  const declaredRootFiles = Array.isArray(files)
+    ? files.filter(file => typeof file === 'string' && !file.includes('/') && !file.includes('*')
+      && fs.existsSync(path.join(dir, file)) && fs.statSync(path.join(dir, file)).isFile())
+    : []
+  for (const file of declaredRootFiles) {
+    const entry = 'package/' + file
+    if (!expected.includes(entry)) expected.push(entry)
+  }
+  return expected
 }
 
 function readManifest(name) {

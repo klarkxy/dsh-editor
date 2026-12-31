@@ -264,7 +264,7 @@ try {
   await window.locator(S.paperSaveState,{hasText:'已保存'}).waitFor()
   if(!(await readFile(resolve(portableWorkspace,'正文','001.md'),'utf8')).includes('最终便携产物保存验证'))throw new Error('portable save missing on disk')
   await openAndCloseOverviewPanel(window)
-  state.operations=['Zhihu desktop launcher absent','native plugin manager lists no preinstalled public bundles','create ordinary 正文 from tree, then document, and save to disk','open and close 文档概览 from command palette']
+  state.operations=['Zhihu desktop launcher absent','native plugin manager lists only the preinstalled deep-view public bundle','create ordinary 正文 from tree, then document, and save to disk','open and close 文档概览 from command palette']
   }
   await window.screenshot({ path: resolve(output, 'window.png') })
   const origin = url.origin
