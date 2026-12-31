@@ -10,6 +10,18 @@
 
 「发现」页进入时直接展示推荐、搜索与结果。推荐按需安装的公共插件为网络搜索管理器与知乎。网页搜索由 DSH 原生搜索工具承担，不再预装第三方插件。
 
+## 写作搭档的插件工具
+
+本包在 Host 的 `tools` 服务可用时注册只读原生工具 `editor_plugins`（src/plugin-tools.ts），检索能力移植自公共插件 `@klarkxy/dsh-dev-index` 的 `dsh_plugins`，不依赖该插件：
+
+- `search`：在 klarkxy 收录目录（默认）、npm 公共注册表或 GitHub 仓库中找候选；目录与 npm 结果带 `editorCurated` 标记。
+- `fetch_npm` / `fetch_github`：读某个 npm 包确切版本的元数据；把仓库钉到确切提交并读出 `package.json` 与 `dsh.plugin.json`。
+- `check`：安装前检查一个规格能否被 DSH Editor 兼容，给出 `compatible` / `incompatible` / `unverified`、逐条依据与可安装的规格。
+
+DSH 版本与平台要求用官方 `@deepseek-ai/dsh-app-boot` 的 `evaluatePluginCompatibility` 与 `assertBundlePlatform`，与官方插件管理器安装时是同一套判定，并读取 profile 的版本豁免；主机是否接受该规格读官方 `pluginManager.inspect`。Editor 侧只报告静态可确认的信号（策展收录、退役与内置名单、`dshEditor.inserts` 写作预设工具入口、`dsh.client` 配置界面）：有静态阻断时判为 `incompatible`；其余情形（未策展、来自 GitHub 提交、运行版本偏离钉住版本、清单读不到或版本要求未满足）判为 `unverified`，「写作搭档能用上」以实测为准（src/plugin-compat.ts）。
+
+GitHub 访问为匿名 REST，不借用本机 `gh` 登录，因此没有 dsh-dev-index 的 `github-code` 代码搜索。工具不安装插件：把 `install.spec` 交给作者，由作者在「设置 → 插件 → 添加插件」中检查并确认。工具模块与可选 peer `@deepseek-ai/dsh-tools` 惰性加载，加载或注册失败只记警告，不影响本核心包。
+
 ## 架构指针
 
 官方 Host 服务 `pluginManager` 的 `listPlugins` / `listBundles` 是已安装清单的唯一权威；本包不提供 inventory RPC。有限核心守卫就地包装这两份列表以标记只读，并拒绝直接 `setPluginEnabled` / `setBundleEnabled` / `removeBundle`（src/core-lock.ts），dispose 时恢复原方法。`/dsh-editor-plugins` 有 `catalog.list` 与 `marketplace.search`（src/index.ts、src/contracts.ts）。旧版 `<dshHome>/dsh-plugins.json` 中残留的 `presets` 记录读取时忽略。

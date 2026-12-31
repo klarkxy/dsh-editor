@@ -10,6 +10,10 @@
 - 每轮作者消息随附当前文档相对上一轮的变化（编辑器实时内容，含未保存改动）：信封字段 `active_path` 与 `active_document` 给出变化所在的行、改前与改后文本，基线按作品与文档记录、消息立即开始一轮时才推进（排队或插话期间的变化会在之后的消息里重复出现），变化超出预算时标记 `truncated`，全文仍由搭档用读文件工具查看。对话气泡、回合大纲、排队回显、交接与回读只使用作者的话；系统提示词新增一段信封字段说明。
 - 移除搭档对话页的「导入 DeepSeek 对话」入口，连同弹框、打包上传、远端挂载与中英文文案；shell 不再直接依赖 `@deepseek-ai/dsh-deepseek-chat-import`。宿主 `dsh-web-app` 仍按上游默认挂载该条目，Editor 已没有消费方。
 
+### 插件
+
+- 写作搭档新增只读原生工具 `editor_plugins`：检索 klarkxy 收录目录、npm 与 GitHub 的候选插件（移植自 `@klarkxy/dsh-dev-index` 的 `dsh_plugins`，GitHub 为匿名访问、不借用本机 `gh` 登录），并在安装前检查规格能否被 Editor 兼容——DSH 版本与平台要求用官方判定，Editor 侧给出策展、退役、写作预设工具入口等信号与 `compatible` / `incompatible` / `unverified` 结论；工具不安装插件，安装仍由作者在「添加插件」对话框确认。
+
 ## 0.6.2 - 2026-12-28
 
 ### 发行检查修复
