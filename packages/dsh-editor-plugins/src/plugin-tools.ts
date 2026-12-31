@@ -2,7 +2,7 @@
  * 写作搭档的原生插件工具：检索候选插件，并在安装前检查它能否被 dsh-editor 兼容。
  * 只读：不安装、不启用、不改配置；安装由作者在「设置 → 插件 → 添加插件」中确认。
  */
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { RECOMMENDED_PLUGINS } from './curation.ts'
 import { evaluateCompatibility, type CompatHost, type HostInspection } from './plugin-compat.ts'
 import { GitHubClient, cleanPath, cleanRef, parseRepo } from './plugin-github.ts'
@@ -86,12 +86,16 @@ function githubTarget(value: string, path?: string): CheckTarget {
 /** 把安装规格读成 npm 包（可带版本或标签）或 GitHub 仓库（可带 ref 与子目录）。 */
 export function parseCheckSpec(input: string, options: { path?: string; version?: string } = {}): CheckTarget {
   const raw = input.trim()
-  if (!raw || raw.length > 214) throw new Error('请给出 npm 包名或 GitHub 仓库规格。')
+  if (!raw || raw.length > 1024) throw new Error('请给出 npm 包名或 GitHub 仓库规格。')
   const npmPrefixed = /^npm:/i.test(raw)
   const value = npmPrefixed ? raw.slice(4) : raw
-  if (npmPrefixed || value.startsWith('@')) return npmTarget(value, options.version)
-  if (value.includes('/')) return githubTarget(value, options.path)
-  return npmTarget(value, options.version)
+  // npm 包名上限 214 字符；GitHub 规格的仓库、子目录与 ref 各有上限，整条不设更短的限制，
+  // 免得 fetch_github 给出的钉住规格（带长子目录）在这里被拒。
+  if (npmPrefixed || value.startsWith('@') || !value.includes('/')) {
+    if (value.length > 214) throw new Error('请给出 npm 包名或 GitHub 仓库规格。')
+    return npmTarget(value, options.version)
+  }
+  return githubTarget(value, options.path)
 }
 
 async function checkTarget(deps: PluginToolsDeps, curated: ReadonlySet<string>, target: CheckTarget, signal?: AbortSignal) {
@@ -155,7 +159,12 @@ async function checkTarget(deps: PluginToolsDeps, curated: ReadonlySet<string>, 
   }
 }
 
-export function createPluginsTool(deps: PluginToolsDeps) {
+/**
+ * 工具定义在挂载时才加载 `@deepseek-ai/dsh-tools`：它是可选 peer，Host 没有它时
+ * 核心包仍要能加载，只是没有这个工具。
+ */
+export async function createPluginsTool(deps: PluginToolsDeps): Promise<ToolDefinition> {
+  const { defineTool } = await import('@deepseek-ai/dsh-tools')
   const curated = new Set(deps.curated ?? RECOMMENDED_PLUGINS.map(item => item.packageName))
   const withCurated = (result: { results: unknown[] }) => ({
     ...result,
@@ -226,25 +235,29 @@ export interface ToolsScope {
   get(name: string): unknown
 }
 
-/** 在 tools 服务可用时注册工具并创建只读客户端；注册失败只记警告，不影响核心插件。 */
-export function attachPluginTools(scope: ToolsScope, deps: Omit<PluginToolsDeps, 'registry' | 'github'>): () => void {
+/**
+ * 在 tools 服务可用时注册工具并创建只读客户端；加载或注册失败只记警告，不影响核心插件。
+ * `isActive` 在异步加载期间被卸载时返回 false，此时不再注册。
+ */
+export async function attachPluginTools(
+  scope: ToolsScope,
+  deps: Omit<PluginToolsDeps, 'registry' | 'github'>,
+  options: { isActive?: () => boolean } = {},
+): Promise<() => void> {
   const tools = scope.get('tools') as { register?: (tool: unknown) => () => void } | undefined
   if (!tools || typeof tools.register !== 'function') return () => {}
   const registry = new PluginRegistry()
   const github = new GitHubClient()
-  let dispose: (() => void) | undefined
+  const release = () => { registry.dispose(); github.dispose() }
   try {
-    dispose = tools.register(createPluginsTool({ ...deps, registry, github }))
+    const definition = await createPluginsTool({ ...deps, registry, github })
+    if (options.isActive?.() === false) { release(); return () => {} }
+    const dispose = tools.register(definition)
+    return () => { dispose(); release() }
   } catch (error) {
-    registry.dispose()
-    github.dispose()
-    deps.logger?.warn('editor_plugins 工具注册失败：%s', messageOf(error))
+    release()
+    deps.logger?.warn('editor_plugins 工具加载或注册失败：%s', messageOf(error))
     return () => {}
-  }
-  return () => {
-    dispose?.()
-    registry.dispose()
-    github.dispose()
   }
 }
 

@@ -3,7 +3,7 @@
  *
  * DSH 侧的版本与平台要求用官方 app-boot 的同一套判定，官方插件管理器安装时也用它；
  * Editor 侧只报告能静态确认的信号，「写作搭档能用上」的实测结论来自策展名单。
- * 静态检查通过不等于兼容：未策展的插件一律判为未实测。
+ * 静态检查通过不等于兼容：未策展的插件没有阻断项时判为未实测。
  */
 import { CORE_PLUGIN_BUNDLE_NAMES, REQUIRED_CORE_BUNDLES, RETIRED_PLUGIN_PACKAGES } from '../../../apps/desktop/src/distribution-contract.ts'
 import { summarizeManifest } from './plugin-manifest.ts'
@@ -142,14 +142,19 @@ export function evaluateCompatibility(input: CompatInput, host: CompatHost): Com
       findings.push({ level: 'blocker', code: 'core-package', message: '该包随 Editor 发行内置，不需要也不能作为插件安装。' })
     }
     if (curated) {
-      findings.push(runtimeVersion === input.pinnedDshVersion
-        ? { level: 'info', code: 'curated', message: 'Editor 策展收录：已在钉住的 DSH 桌面版实测安装并启用，写作搭档能用上。' }
-        : { level: 'warning', code: 'curated-stale', message: `Editor 策展收录时的实测基于 DSH ${input.pinnedDshVersion}，当前运行 ${runtimeVersion}；需要重新实测。` })
+      // 策展实测覆盖的是 npm 发布的包；仓库提交（可能是 fork 或改动过的代码）没有实测过。
+      if (input.source === 'github') {
+        findings.push({ level: 'info', code: 'curated', message: 'Editor 策展收录的是 npm 发布的这个包；这个 GitHub 提交未经实测。' })
+      } else {
+        findings.push(runtimeVersion === input.pinnedDshVersion
+          ? { level: 'info', code: 'curated', message: 'Editor 策展收录：已在钉住的 DSH 桌面版实测安装并启用，写作搭档能用上。' }
+          : { level: 'warning', code: 'curated-stale', message: `Editor 策展收录时的实测基于 DSH ${input.pinnedDshVersion}，当前运行 ${runtimeVersion}；需要重新实测。` })
+      }
     }
     if (summary.editorToolInserts.length > 0) {
       findings.push({
         level: 'info', code: 'editor-tool-inserts',
-        message: `声明了写作预设工具入口（${summary.editorToolInserts.join('、')}）；安装并启用后写作搭档可调用。`,
+        message: `声明了写作预设工具入口（${summary.editorToolInserts.join('、')}）与 ./tools 导出；安装并启用对应条目后写作预设会收录它，入口文件是否存在以安装结果为准。`,
       })
     } else {
       findings.push({
@@ -174,7 +179,7 @@ export function evaluateCompatibility(input: CompatInput, host: CompatHost): Com
   if (accepted && accepted.version && version && accepted.version !== version) {
     findings.push({
       level: 'warning', code: 'registry-mismatch',
-      message: `官方插件管理器解析到的版本是 ${accepted.version}，公共注册表读到的是 ${version}；清单检查以后者为准，安装结果以前者为准。`,
+      message: `官方插件管理器解析到的版本是 ${accepted.version}，公共注册表读到的是 ${version}；清单检查与 install.spec 都以后者为准。`,
     })
   }
   if (refused) {
@@ -207,8 +212,8 @@ export function evaluateCompatibility(input: CompatInput, host: CompatHost): Com
 
   const blockers = findings.filter(finding => finding.level === 'blocker')
   const installed = refused?.problem === 'already-installed'
-  // 「兼容」只给策展实测过的包：清单可读、运行版本就是实测版本、且没有未满足的版本要求。
-  const verified = curated && manifest !== null && issue === undefined && runtimeVersion === input.pinnedDshVersion
+  // 「兼容」只给策展实测过的 npm 包：清单可读、运行版本就是实测版本、且没有未满足的版本要求。
+  const verified = curated && input.source === 'npm' && manifest !== null && issue === undefined && runtimeVersion === input.pinnedDshVersion
   const verdict: CompatVerdict = blockers.length > 0 ? 'incompatible' : verified ? 'compatible' : 'unverified'
   const summaryText = verdict === 'incompatible'
     ? `与 DSH Editor 不兼容：${blockers[0]?.message ?? ''}`

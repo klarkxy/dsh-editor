@@ -2,7 +2,7 @@
  * 插件 package.json 的只读摘要：身份、DSH 声明与 Editor 侧声明。
  * 目录、npm 与 GitHub 三条读取路径共用同一份摘要，兼容性检查另读原始清单。
  */
-import { isSafeEntryId } from './core.ts'
+import { isSafeEntryId, isSafePackageName } from './core.ts'
 
 export type ManifestSummary = {
   name: string | null
@@ -15,7 +15,11 @@ export type ManifestSummary = {
   deprecated: string | null
   homepage: string | null
   repository: { url: string | null; directory: string | null } | null
-  /** 官方插件管理器以 `dsh.bundle` 是否为对象判定是否为插件。 */
+  /**
+   * 官方插件管理器以 `dsh.bundle` 是否为对象判定是否为插件：
+   * `@deepseek-ai/dsh-plugin-manager` 的 `inspectionOf` 要求 `typeof dsh.bundle === 'object'`，
+   * `inspect` 对非对象返回 `not-a-bundle`。
+   */
   bundleDeclared: boolean
   bundlePatch: string | null
   bundlePlatforms: string[] | null
@@ -73,8 +77,8 @@ function exportTarget(value: unknown): string | undefined {
 }
 
 /**
- * 写作预设工具入口的声明 id。与 preset-config 的 `declaredToolInserts` 同一套规则，
- * 只是远端清单无法核对入口文件是否真的存在。
+ * 写作预设工具入口的声明 id。与 preset-config 的 `declaredToolInserts` 同一套规则；
+ * 远端清单只能核对导出声明，入口文件是否真的存在以安装结果为准。
  */
 function editorToolInserts(raw: Record<string, unknown>, packageName: string | null): string[] {
   const dshEditor = object(raw.dshEditor) ? raw.dshEditor : {}
@@ -105,6 +109,7 @@ export function summarizeManifest(raw: unknown): ManifestSummary {
   const scripts = object(manifest.scripts) ? manifest.scripts : {}
   const platforms = bundle && Array.isArray(bundle.platforms) ? bundle.platforms : null
   const name = string(manifest.name)
+  const toolsExportDeclared = exportTarget(exportsMap['./tools']) !== undefined
   return {
     name,
     version: string(manifest.version),
@@ -121,8 +126,9 @@ export function summarizeManifest(raw: unknown): ManifestSummary {
     bundlePlatforms: platforms ? platforms.filter((item): item is string => typeof item === 'string').slice(0, 20) : null,
     clientDeclared: object(dsh.client),
     editorDeclared: object(manifest.dshEditor),
-    editorToolInserts: editorToolInserts(manifest, name),
-    toolsExportDeclared: exportTarget(exportsMap['./tools']) !== undefined,
+    // 写作预设只收录安全包名、且声明了 `./tools` 导出的入口。
+    editorToolInserts: toolsExportDeclared && name !== null && isSafePackageName(name) ? editorToolInserts(manifest, name) : [],
+    toolsExportDeclared,
     hasPrepareScript: Boolean(string(scripts.prepare)?.trim()),
   }
 }

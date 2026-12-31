@@ -18,9 +18,9 @@
 - `fetch_npm` / `fetch_github`：读某个 npm 包确切版本的元数据；把仓库钉到确切提交并读出 `package.json` 与 `dsh.plugin.json`。
 - `check`：安装前检查一个规格能否被 DSH Editor 兼容，给出 `compatible` / `incompatible` / `unverified`、逐条依据与可安装的规格。
 
-DSH 版本与平台要求用官方 `@deepseek-ai/dsh-app-boot` 的 `evaluatePluginCompatibility` 与 `assertBundlePlatform`，与官方插件管理器安装时是同一套判定，并读取 profile 的版本豁免；主机是否接受该规格读官方 `pluginManager.inspect`。Editor 侧只报告静态可确认的信号（策展收录、退役与内置名单、`dshEditor.inserts` 写作预设工具入口、`dsh.client` 配置界面），未策展的插件一律判为 `unverified`，「写作搭档能用上」以实测为准（src/plugin-compat.ts）。
+DSH 版本与平台要求用官方 `@deepseek-ai/dsh-app-boot` 的 `evaluatePluginCompatibility` 与 `assertBundlePlatform`，与官方插件管理器安装时是同一套判定，并读取 profile 的版本豁免；主机是否接受该规格读官方 `pluginManager.inspect`。Editor 侧只报告静态可确认的信号（策展收录、退役与内置名单、`dshEditor.inserts` 写作预设工具入口、`dsh.client` 配置界面）：有静态阻断时判为 `incompatible`；没有阻断但未策展、或来自 GitHub 提交时判为 `unverified`，「写作搭档能用上」以实测为准（src/plugin-compat.ts）。
 
-GitHub 访问为匿名 REST，不借用本机 `gh` 登录，因此没有 dsh-dev-index 的 `github-code` 代码搜索。工具不安装插件：把 `install.spec` 交给作者，由作者在「设置 → 插件 → 添加插件」中检查并确认。注册失败只记警告，不影响本核心包。
+GitHub 访问为匿名 REST，不借用本机 `gh` 登录，因此没有 dsh-dev-index 的 `github-code` 代码搜索。工具不安装插件：把 `install.spec` 交给作者，由作者在「设置 → 插件 → 添加插件」中检查并确认。工具模块与可选 peer `@deepseek-ai/dsh-tools` 惰性加载，加载或注册失败只记警告，不影响本核心包。
 
 ## 架构指针
 

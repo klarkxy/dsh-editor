@@ -22,7 +22,7 @@ const githubRoutes = (url: string) => {
 
 type Route = (url: string, options?: RequestInit) => Response | Promise<Response>
 
-function tool(options: {
+async function tool(options: {
   npm?: Route
   github?: Route
   inspect?: (spec: string) => Promise<HostInspection | undefined>
@@ -80,12 +80,18 @@ describe('plugin check specs', () => {
     for (const bad of ['', 'dsh-zotero@^1.0.0', 'https://example.com/dsh', 'sample/dsh-example/tree/main', 'a'.repeat(215)]) {
       expect(() => parseCheckSpec(bad)).toThrow()
     }
+    // A pinned spec with a long monorepo directory stays checkable, just as fetch_github hands it out.
+    const directory = `plugins/${'d'.repeat(180)}`
+    const pinned = `github:sample/dsh-example#${sha}&path:/${directory}`
+    expect(pinned.length).toBeGreaterThan(214)
+    expect(parseCheckSpec(pinned)).toEqual({ kind: 'github', repo: 'sample/dsh-example', ref: sha, path: directory, spec: pinned })
+    expect(() => parseCheckSpec(`github:sample/dsh-example#${sha}&path:/${'d'.repeat(201)}`)).toThrow()
   })
 })
 
 describe('editor_plugins tool', () => {
   it('searches the catalog and marks curated plugins, routing GitHub to the repository search', async () => {
-    const definition = tool({
+    const definition = await tool({
       npm: url => url.includes('plugins.json')
         ? reply({
           generatedAt: '2026-01-01',
@@ -109,7 +115,7 @@ describe('editor_plugins tool', () => {
   })
 
   it('reads npm metadata and pinned GitHub manifests, and rejects unknown or incomplete calls', async () => {
-    const definition = tool({ npm: () => reply(packument), github: githubRoutes })
+    const definition = await tool({ npm: () => reply(packument), github: githubRoutes })
     const npm = await definition.execute({ action: 'fetch_npm', package: name }, exec) as { selected: { version: string } }
     expect(npm.selected.version).toBe('1.0.0')
     const repo = await definition.execute({ action: 'fetch_github', repo: 'sample/dsh-example' }, exec) as { install: { pinned: string } }
@@ -121,7 +127,7 @@ describe('editor_plugins tool', () => {
 
   it('checks an npm spec against the official inspection and the manifest, and pins what the author installs', async () => {
     const inspected: string[] = []
-    const definition = tool({
+    const definition = await tool({
       npm: () => reply(packument),
       curated: [name],
       inspect: async (spec) => {
@@ -139,18 +145,18 @@ describe('editor_plugins tool', () => {
   })
 
   it('keeps an already installed package out of the install path and degrades when reads fail', async () => {
-    const installed = await tool({
+    const installed = await (await tool({
       npm: () => reply(packument),
       inspect: async () => ({ status: 'refused', problem: 'already-installed', reason: `${name} is already installed` }),
-    }).execute({ action: 'check', spec: name }, exec) as { nextStep: string }
+    })).execute({ action: 'check', spec: name }, exec) as { nextStep: string }
     expect(installed.nextStep).toContain('已安装')
     const logger = { warn: vi.fn() }
-    const degraded = await tool({
+    const degraded = await (await tool({
       npm: () => { throw new Error('offline') },
       inspect: async () => { throw new Error('pnpm missing') },
       curated: [name],
       logger,
-    }).execute({ action: 'check', spec: name }, exec) as {
+    })).execute({ action: 'check', spec: name }, exec) as {
       verdict: string; install: { spec: string; pinned: boolean }; host: { status: string }; findings: Array<{ code: string }>
     }
     expect(degraded).toMatchObject({ verdict: 'unverified', install: { spec: name, pinned: false }, host: { status: 'unavailable' } })
@@ -160,7 +166,7 @@ describe('editor_plugins tool', () => {
   })
 
   it('checks a GitHub spec against the manifest at the pinned commit', async () => {
-    const definition = tool({
+    const definition = await tool({
       github: githubRoutes,
       inspect: async () => ({ status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' }),
     })
@@ -177,7 +183,7 @@ describe('editor_plugins tool', () => {
   })
 
   it('renders untrusted results with a notice and titles each call', async () => {
-    const definition = tool({ npm: () => reply(packument) })
+    const definition = await tool({ npm: () => reply(packument) })
     const value = await definition.execute({ action: 'fetch_npm', package: name }, exec)
     const block = definition.output.render({ action: 'fetch_npm', package: name }, value)[0] as { type: string; text: string }
     expect(block.type).toBe('text')
@@ -190,7 +196,7 @@ describe('editor_plugins tool', () => {
 
   it('forwards cancellation without warning', async () => {
     const logger = { warn: vi.fn() }
-    const definition = tool({
+    const definition = await tool({
       npm: (_url, options) => new Promise<Response>((_resolve, reject) => {
         options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), { once: true })
       }),
@@ -203,22 +209,30 @@ describe('editor_plugins tool', () => {
     expect(logger.warn).not.toHaveBeenCalled()
   })
 
-  it('registers once and disposes cleanly, warning instead of throwing when registration fails', () => {
+  it('registers once and disposes cleanly, warning instead of throwing when registration fails', async () => {
     const registered: Array<{ name: string }> = []
     let disposed = 0
     const scope = {
       get: (key: string) => key === 'tools'
-        ? { register: (definition: { name: string }) => { registered.push(definition); return () => { disposed += 1 } } }
+        ? {
+          register: (definition: { name: string }) => {
+            registered.push(definition)
+            return () => { disposed += 1; registered.splice(registered.indexOf(definition), 1) }
+          },
+        }
         : undefined,
     }
-    const detach = attachPluginTools(scope, { host, pinnedDshVersion: '0.4.0-rc.1' })
+    const detach = await attachPluginTools(scope, { host, pinnedDshVersion: '0.4.0-rc.1' })
     expect(registered.map(definition => definition.name)).toEqual(['editor_plugins'])
     detach()
     expect(disposed).toBe(1)
     const logger = { warn: vi.fn() }
-    const detachFailed = attachPluginTools({ get: () => ({ register: () => { throw new Error('duplicate') } }) }, { host, pinnedDshVersion: '0.4.0-rc.1', logger })
+    const detachFailed = await attachPluginTools({ get: () => ({ register: () => { throw new Error('duplicate') } }) }, { host, pinnedDshVersion: '0.4.0-rc.1', logger })
     expect(logger.warn).toHaveBeenCalledTimes(1)
     expect(() => detachFailed()).not.toThrow()
-    expect(attachPluginTools({ get: () => undefined }, { host, pinnedDshVersion: '0.4.0-rc.1' })).toBeInstanceOf(Function)
+    expect(await attachPluginTools({ get: () => undefined }, { host, pinnedDshVersion: '0.4.0-rc.1' })).toBeInstanceOf(Function)
+    // Unloaded while the definition was still loading: nothing is registered.
+    await attachPluginTools(scope, { host, pinnedDshVersion: '0.4.0-rc.1' }, { isActive: () => false })
+    expect(registered).toEqual([])
   })
 })

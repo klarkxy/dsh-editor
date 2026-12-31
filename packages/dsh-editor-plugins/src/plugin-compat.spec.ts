@@ -45,6 +45,10 @@ describe('plugin compatibility', () => {
     const unreadable = evaluateCompatibility(input({ curated: new Set(), manifest: null, manifestError: 'offline' }), host())
     expect(unreadable).toMatchObject({ verdict: 'unverified', host: { status: 'accepted' } })
     expect(codes(unreadable)).toContain('manifest-unavailable')
+    // Curation verified the published npm package, not a repository commit that carries its name.
+    const fromGitHub = evaluateCompatibility(input({ source: 'github' }), host())
+    expect(fromGitHub.verdict).toBe('unverified')
+    expect(fromGitHub.findings.find(finding => finding.code === 'curated')?.message).toContain('GitHub 提交未经实测')
   })
 
   it('blocks unmet DSH version requirements and reports the exemption state', () => {
@@ -120,6 +124,7 @@ describe('plugin compatibility', () => {
       manifest: bundle({
         dsh: { bundle: { patch: './cordis.patch.yml' }, client: { platform: 'web' } },
         dshEditor: { entries: [{ id: 'example' }], inserts: [{ id: 'example-tools', name: `${name}/tools`, requires: ['example'] }] },
+        exports: { './tools': './lib/tools.js' },
         deprecated: 'use 2.x',
         scripts: { prepare: 'node prepare.mjs' },
       }),

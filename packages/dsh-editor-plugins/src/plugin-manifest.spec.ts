@@ -33,9 +33,15 @@ describe('plugin manifest summary', () => {
   })
 
   it('keeps only tool inserts the writing preset would accept', () => {
-    const inserts = (rows: unknown, entries: unknown = [{ id: 'example' }]) =>
-      summarizeManifest({ name: '@sample/dsh-example', dshEditor: { entries, inserts: rows } }).editorToolInserts
-    expect(inserts([{ id: 'example-tools', name: '@sample/dsh-example/tools' }])).toEqual(['example-tools'])
+    const inserts = (rows: unknown, extra: Record<string, unknown> = {}) =>
+      summarizeManifest({
+        name: '@sample/dsh-example',
+        exports: { './tools': './lib/tools.js' },
+        dshEditor: { entries: [{ id: 'example' }], inserts: rows },
+        ...extra,
+      }).editorToolInserts
+    const declared = [{ id: 'example-tools', name: '@sample/dsh-example/tools' }]
+    expect(inserts(declared)).toEqual(['example-tools'])
     expect(inserts([{ id: 'example-tools', name: '@sample/dsh-example/tools', requires: ['example'] }])).toEqual(['example-tools'])
     // requires must name declared entries
     expect(inserts([{ id: 'example-tools', name: '@sample/dsh-example/tools', requires: ['missing'] }])).toEqual([])
@@ -47,6 +53,10 @@ describe('plugin manifest summary', () => {
     expect(inserts([{ id: 'example-study', name: '@sample/dsh-example/study' }])).toEqual([])
     expect(inserts([{ id: '../evil', name: '@sample/dsh-example/tools' }])).toEqual([])
     expect(inserts('nope')).toEqual([])
+    // the preset also skips packages without a ./tools export and unsafe package names
+    expect(inserts(declared, { exports: {} })).toEqual([])
+    expect(inserts(declared, { name: '@sample/../evil' })).toEqual([])
+    expect(inserts(declared, { name: 'a'.repeat(121) })).toEqual([])
     expect(summarizeManifest({ name: '@sample/dsh-example' }).editorToolInserts).toEqual([])
   })
 
