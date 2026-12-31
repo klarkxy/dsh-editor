@@ -13,6 +13,7 @@ export type SettingsSectionId =
   | 'shortcuts'
   | 'plugins-installed'
   | 'plugins-discovery'
+  | 'connectors'
   | 'mcp'
   | 'usage'
   | 'about'
@@ -44,6 +45,7 @@ const APP_GROUP: readonly SettingsNavItem[] = [
 const PLUGINS_GROUP: readonly SettingsNavItem[] = [
   { id: 'plugins-installed', label: 'settings.pluginsInstalled' },
   { id: 'plugins-discovery', label: 'settings.pluginsDiscovery' },
+  { id: 'connectors', label: 'settings.connectors' },
   { id: 'mcp', label: 'settings.mcp' },
 ]
 
@@ -68,7 +70,7 @@ export function composeSettingsNavGroups(assistantEnabled: boolean): SettingsNav
 
 const FIXED_SECTION_IDS: readonly string[] = [
   'writing', 'models', 'assistant', 'appearance', 'shortcuts',
-  'plugins-installed', 'plugins-discovery', 'mcp',
+  'plugins-installed', 'plugins-discovery', 'connectors', 'mcp',
   'usage', 'about', 'advanced',
 ]
 
@@ -81,9 +83,9 @@ export function isPluginsSection(id: string): boolean {
     || id.startsWith('plugin:')
 }
 
-/** 插件入口应保留的分区，含「MCP 服务」。 */
+/** 插件入口应保留的分区，含「连接器」与「MCP 服务」。 */
 export function isPluginsEntrySection(id: string): boolean {
-  return id === 'mcp' || isPluginsSection(id)
+  return id === 'connectors' || id === 'mcp' || isPluginsSection(id)
 }
 
 /** 关闭后再打开插件入口时保留当前插件分区，否则回到「已安装」。 */

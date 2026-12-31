@@ -6,9 +6,17 @@
 
 ## 发现插件
 
-本包只提供 `marketplace.search`。留空搜索时返回发行策展的推荐项（`source: 'recommended'`，当前为 `@klarkxy/dsh-web-search-manager` 与 `@klarkxy/dsh-zhihu`，规格 `npm:<包名>`）在前、native profile 仍保留的本机包在后；推荐包已有本地随附条目时去重保留本地。本机 ASCII 关键词或能对上保留制品的未带版本 npm 包名时，推荐项与本机包用同一匹配过滤，命中的推荐排最前并视为本地命中，不发 GitHub 请求。本机包标题与简介来自发行目录，规格为 `link:` 加制品绝对路径。界面侧「发现」页在空搜索词时先列「推荐插件」，再列已被作者移除、可重新添加的随附本地包（「可重新添加的随附插件」）；已安装的随附包归在「已安装」页。结果的安装与启用状态读取官方管理器当前清单；未安装条目可点击「安装」，所选规格自动填入编辑器「添加插件」对话框，仍需在该对话框检查并确认安装。已安装条目可打开详情页配置。带精确版本的 `npm:` 规格与无本机命中时的 GitHub 远程搜索仍走原路径，仓库级结果过滤掉成员已被策展的 monorepo（`klarkxy/dsh-plugins`、`deepseek-ai/deepseek-harness`）；复制规格保留在「高级」中。
+本包只提供 `marketplace.search`。留空搜索时返回发行策展的推荐项（`source: 'recommended'`，带 `origin: 'official' | 'community'`，规格 `npm:<包名>`）在前、native profile 仍保留的本机包在后；推荐包已有本地随附条目时去重保留本地。官方组为 `@deepseek-ai/dsh-notion`、`@deepseek-ai/dsh-tencent-docs`、`@deepseek-ai/dsh-linear` 三个官方连接器；社区组为 `@klarkxy/dsh-zhihu` 与 `dsh-zotero`，社区条目的 `stars` 是收录时该插件仓库的快照。本机 ASCII 关键词或能对上保留制品的未带版本 npm 包名时，推荐项与本机包用同一匹配过滤，命中的推荐排最前并视为本地命中，不发 GitHub 请求。本机包标题与简介来自发行目录，规格为 `link:` 加制品绝对路径。界面侧「发现」页在空搜索词时先列「官方插件」与「社区插件」两组，再列已被作者移除、可重新添加的随附本地包（「可重新添加的随附插件」）；已安装的随附包归在「已安装」页。结果的安装与启用状态读取官方管理器当前清单；未安装条目可点击「安装」，所选规格自动填入编辑器「添加插件」对话框，仍需在该对话框检查并确认安装。已安装条目可打开详情页配置。带精确版本的 `npm:` 规格与无本机命中时的 GitHub 远程搜索仍走原路径，仓库级结果过滤掉成员已被策展的 monorepo（`klarkxy/dsh-plugins`、`deepseek-ai/deepseek-harness`）；复制规格保留在「高级」中。
 
-「发现」页进入时直接展示推荐、搜索与结果。推荐按需安装的公共插件为网络搜索管理器与知乎。网页搜索由 DSH 原生搜索工具承担，不再预装第三方插件。
+「发现」页进入时直接展示推荐、搜索与结果。网页搜索由 DSH 原生搜索工具承担，不再预装第三方插件；原推荐的网络搜索管理器已退役。
+
+## 网络搜索与网页读取
+
+`dsh-editor-plugins/web-fallback` 是宿主插件，在 `ctx.web` 上注册搜索提供者 `editor-web` 与读取提供者 `editor-web-fetch`；桌面 profile 的网络接缝已钉到这两个 id（见 `apps/desktop/resources/profile/cordis.patch.yml` 的 `web` 行）。
+
+- 搜索：`llmProvider` 为 `deepseek-official` 或 `deepseek-account` 时先尝试 `deepseek-official`，再尝试 `deepseek-search-api`；其他路由顺序相反。候选已注册、可用且 `ready()` 没有返回 `false` 时直接委托，结果原样返回。官方搜索不可用时改用 DuckDuckGo Lite（`https://lite.duckduckgo.com/lite/`，无需 API Key），并在 `content` 中注明结果来自 DuckDuckGo；遇到 DuckDuckGo 人机验证（HTTP 202 或 `anomaly.js` / `anomaly-modal`）报 `WEB_PROVIDER_CHALLENGE`。
+- 读取：任一官方搜索提供者可用且 `ready(undefined)` 没有返回 `false` 时，委托给官方 `http` 读取提供者（`http` 未注册时记录一条警告并改走 r.jina.ai，同样受转发闸门约束）。未连接时先请求 r.jina.ai（要求 HTTP 2xx、`code === 200` 且 `data.content` 非空，正文上限约 10 万字符）；解析到本机或内网地址的主机名、单标签主机名、IP 字面量、带用户名密码的 URL，以及查询串带密钥参数的 URL（参数名按分隔符与大小写分词后，某一段里出现 token、secret、passw、pwd、auth、session、sessid、sign、credential、jwt、bearer、otp、ticket、sso、verifier、csrf、xsrf、apikey、appkey、accesskey、privatekey、pincode 这些词，或某一段就是 key、sig、code、sid、pin、hash、salt、seed、nonce、pass、pw，末尾数字不计；author、design、assign、footprint、sessions、tickets、associate、lesson、authuser、signin、signed、tokenizer、secretary 这类只是形似的词照常读取；参数值里出现 JWT、带用户名密码的地址，或在 `?`、`&`、`#`、`;` 之后又出现密钥参数名，值被百分号编码时最多再解三层）不转发给第三方，直接交给 `http`；解析器对所有域名都返回 fake-ip 地址 198.18.0.0/15 时（本地代理常见）地址判断不成立，只按主机名形态拦截；主机名解析超过 5 秒或被调用方取消时同样留在本机；阅读器失败时回退到 `http`，调用方取消则以 `WEB_ABORTED` 结束。
+- 官方提供者注册表从 `ctx.web` 的私有 `searchProviders` / `fetchProviders` Map 读取；运行时结构不符时按「官方未连接」处理，并通过 `ctx.logger.warn` 记录一次警告。
 
 ## 写作搭档的插件工具
 

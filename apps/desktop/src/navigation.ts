@@ -4,6 +4,8 @@ const EXTERNAL_HOSTS = new Set([
   'developer.zhihu.com', 'zhida.zhihu.com', 'www.zhihu.com', 'zhuanlan.zhihu.com', 'github.com',
   'platform.deepseek.com', 'dashboard.exa.ai', 'api.search.brave.com', 'open.bochaai.com',
   'serper.dev', 'www.firecrawl.dev', 'app.tavily.com',
+  // 官方连接器的浏览器授权页：与各自 MCP 服务同源（见 dsh-notion / dsh-tencent-docs / dsh-linear 的 OAuth 元数据）。
+  'mcp.notion.com', 'mcp.linear.app', 'docs.qq.com',
 ])
 
 export function isAllowedExternalUrl(value: unknown): value is string {

@@ -26,6 +26,11 @@
       "import": "./lib/preset-config.js",
       "default": "./lib/preset-config.js"
     },
+    "./web-fallback": {
+      "types": "./lib/web-fallback.d.ts",
+      "import": "./lib/web-fallback.js",
+      "default": "./lib/web-fallback.js"
+    },
     "./client": {
       "default": "./lib/client.js"
     },
@@ -57,6 +62,12 @@
         "title": "插件管理",
         "description": "发现插件并锁定核心项",
         "locked": true
+      },
+      {
+        "id": "editor-web-fallback",
+        "title": "网络搜索与网页读取",
+        "description": "已连接 DeepSeek 时使用官方搜索与读取，未连接时回退到 DuckDuckGo 与 r.jina.ai",
+        "locked": true
       }
     ]
   },
@@ -68,7 +79,8 @@
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
     "@deepseek-ai/dsh-app-boot": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-tools": "0.4.0-rc.1"
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-web": "0.4.0-rc.1"
   },
   "dependencies": {
     "dsh-manuscript": "workspace:*",
@@ -83,7 +95,8 @@
     "typescript": "^5.9.2",
     "vitest": "^3.2.4",
     "@deepseek-ai/dsh-app-boot": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-tools": "0.4.0-rc.1"
+    "@deepseek-ai/dsh-tools": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-web": "0.4.0-rc.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-tools": {

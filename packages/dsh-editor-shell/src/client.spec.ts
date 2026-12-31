@@ -56,7 +56,7 @@ describe('shell client inject', () => {
   it('declares every Remote face the renderer reads through ctx.remote', () => {
     expect(inject).toEqual([
       'slots', 'sessions', 'workspaces', 'connection', 'configForms', 'settingsSchema', 'remote',
-      'remote.session', 'remote:models', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account', 'remote.workspaceFiles', 'remote.officeKit', 'remote.mcpManager',
+      'remote.session', 'remote:models', 'remote.settings', 'remote.credentials', 'remote.llm', 'remote.workspace', 'remote.directoryPicker', 'remote.agentPresets', 'remote.account', 'remote.workspaceFiles', 'remote.officeKit', 'remote.mcpManager', 'remote.connectorAccounts',
       'uiSession', 'uiSession:sessionStatus', 'locale', 'theme', 'shortcuts',
     ])
   })

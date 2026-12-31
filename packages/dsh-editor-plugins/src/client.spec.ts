@@ -225,29 +225,46 @@ describe('plugin discovery', () => {
     expect(collectText(initial)).not.toContain('没有找到')
   })
 
-  it('lists recommended plugins in browse view with install or detail actions', () => {
+  it('lists official and community plugins in browse view with install or detail actions', () => {
     const recommended: MarketplaceListing = {
-      spec: 'npm:@klarkxy/dsh-zhihu', source: 'recommended', packageName: '@klarkxy/dsh-zhihu',
+      spec: 'npm:@klarkxy/dsh-zhihu', source: 'recommended', origin: 'community', packageName: '@klarkxy/dsh-zhihu',
       title: '知乎', owner: '@klarkxy', repo: 'dsh-zhihu', description: '检索知乎内容、热榜与直答。',
       stars: 0, url: 'https://github.com/klarkxy/dsh-plugins/tree/main/plugins/dsh-zhihu', updatedAt: '', topics: [],
     }
+    const official: MarketplaceListing = {
+      spec: 'npm:@deepseek-ai/dsh-notion', source: 'recommended', origin: 'official', packageName: '@deepseek-ai/dsh-notion',
+      title: 'Notion', owner: '@deepseek-ai', repo: 'dsh-notion', description: '在对话中使用 Notion 页面。',
+      stars: 0, url: '', updatedAt: '', topics: [],
+    }
+    const starred: MarketplaceListing = {
+      spec: 'npm:dsh-zotero', source: 'recommended', origin: 'community', packageName: 'dsh-zotero',
+      title: 'Zotero 文献库', owner: '', repo: 'dsh-zotero', description: '检索 Zotero 文库。',
+      stars: 112, url: 'https://github.com/Vncntvx/dsh-zotero', updatedAt: '', topics: [],
+    }
     expect(listingPresentation(recommended)).toEqual({
-      title: '知乎', origin: '推荐', showStars: false, linkLabel: '插件主页', url: recommended.url,
+      title: '知乎', origin: '社区', showStars: false, linkLabel: '插件主页', url: recommended.url,
     })
+    // 官方条目没有可放行的主页时不带链接;社区条目的 star 来自策展时的仓库快照。
+    expect(listingPresentation(official)).toEqual({ title: 'Notion', origin: '官方', showStars: false })
+    expect(listingPresentation(starred)).toMatchObject({ origin: '社区', showStars: true })
     const render = (packages: { name: string; installed: boolean; optional: boolean; enabled: boolean }[],
       status = 'ready') => PluginDiscovery({
-      query: '', listings: [recommended], searching: false, note: '', error: '',
+      query: '', listings: [recommended, official, starred], searching: false, note: '', error: '',
       inventory: { status, packages },
       onInstall: vi.fn(), onOpen: vi.fn(), onCopy: vi.fn(), onQuery: vi.fn(), onSearch: vi.fn(),
     })
-    // 浏览态渲染「推荐插件」区和安装按钮；inventory 未就绪时推荐项仍列出。
+    // 浏览态分「官方插件」「社区插件」两组,组内按策展顺序;inventory 未就绪时仍列出。
     const tree = render([])
-    expect(collectText(tree)).toContain('推荐插件')
-    expect(collectText(tree)).toContain('知乎')
+    const text = collectText(tree)
+    expect(text).toContain('官方插件')
+    expect(text).toContain('社区插件')
+    expect(text.indexOf('Notion')).toBeLessThan(text.indexOf('知乎'))
+    expect(text.indexOf('知乎')).toBeLessThan(text.indexOf('Zotero 文献库'))
+    expect(text).toContain('★ 112')
     expect(elements(tree).some((el) => el.props.children === '安装')).toBe(true)
-    expect(collectHrefs(tree)).toEqual([recommended.url])
+    expect(collectHrefs(tree)).toEqual([recommended.url, starred.url])
     const loading = render([], 'loading')
-    expect(collectText(loading)).toContain('推荐插件')
+    expect(collectText(loading)).toContain('官方插件')
     expect(elements(loading).some((el) => el.props.children === '安装')).toBe(true)
     // 已安装的推荐项显示「配置与详情」。
     const installed = render([{ name: '@klarkxy/dsh-zhihu', installed: true, optional: false, enabled: true }])

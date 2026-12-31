@@ -5,7 +5,6 @@
 | 包 | 用途 |
 | --- | --- |
 | [dsh-zhihu](https://github.com/klarkxy/dsh-plugins/blob/main/plugins/dsh-zhihu/docs/README.zh-CN.md) | 知乎资料；npm 包名 `@klarkxy/dsh-zhihu` |
-| [dsh-web-search-manager](https://github.com/klarkxy/dsh-plugins/tree/main/plugins/dsh-web-search-manager/docs/README.zh-CN.md) | 网络搜索；npm 包名 `@klarkxy/dsh-web-search-manager` |
 | [dsh-manuscript](dsh-manuscript/README.md) | 稿纸编辑；独立 Web 使用本地 tarball |
 | [dsh-current-title](https://github.com/klarkxy/dsh-plugins/tree/main/plugins/dsh-current-title/docs/README.zh-CN.md) | 按当前任务更新会话标题，保留手动命名；npm 包名 `@klarkxy/dsh-current-title` |
 | [dsh-mood](https://github.com/klarkxy/dsh-plugins/tree/main/plugins/dsh-mood/docs/README.zh-CN.md) | 由当前 Agent 记录和更新需求，不额外调用模型；npm 包名 `@klarkxy/dsh-mood` |
@@ -37,7 +36,7 @@ Editor 保留稿纸布局，以官方公有布局合同和界面槽位承载这�
 
 `dsh-editor-*` 为桌面私有包。入口、依赖与默认开关以各包 `package.json` 为准；组合定义在 [desktop.json](../apps/desktop/resources/compositions/desktop.json)，`basic` / `smart` / `full` 是同一组合的兼容别名。
 
-写作会话默认携带 DSH 原生网页搜索工具，通过官方 DeepSeek 搜索后端取回资料。公共插件不预装：「插件 → 发现」推荐网络搜索管理器与知乎，其他公共插件可搜索包名后在编辑器「添加插件」对话框安装。私有适配提供发现搜索；安装、清单与启停由官方 pluginManager 服务执行，界面由编辑器自托管。内置模型设置使用 DSH 原生供应商与现有写作偏好，公共插件各自保存模型选择。AI Services、Model Center、Memory、Self-improvement 与 Fusion 已从组合和依赖中移除；私有写作记忆面板及作者记录保留。共享库 `@klarkxy/dsh-plugin-kit@0.8.13` 提供合同和原生调用辅助，没有插件开关。使用顺序与宿主限制见 [AI 插件说明](../docs/ai-plugins-implementation.md)。`dsh-editor-panel-base` 是客户端构建时内联的 devDependency，运行时 manifest 的 libraries 只包括 seats 和 workspace-kit。
+写作会话默认携带 DSH 原生网页搜索工具：已连接 DeepSeek 凭据时通过官方 DeepSeek 搜索后端取回资料，未连接时改用 DuckDuckGo 搜索与 r.jina.ai 网页读取。公共插件不预装：「插件 → 发现」分「官方插件」（Notion、腾讯文档、Linear 三个官方连接器）与「社区插件」（知乎、Zotero 文献库），其他公共插件可搜索包名后在编辑器「添加插件」对话框安装。私有适配提供发现搜索；安装、清单与启停由官方 pluginManager 服务执行，界面由编辑器自托管。内置模型设置使用 DSH 原生供应商与现有写作偏好，公共插件各自保存模型选择。AI Services、Model Center、Memory、Self-improvement 与 Fusion 已从组合和依赖中移除；私有写作记忆面板及作者记录保留。共享库 `@klarkxy/dsh-plugin-kit@0.8.13` 提供合同和原生调用辅助，没有插件开关。使用顺序与宿主限制见 [AI 插件说明](../docs/ai-plugins-implementation.md)。`dsh-editor-panel-base` 是客户端构建时内联的 devDependency，运行时 manifest 的 libraries 只包括 seats 和 workspace-kit。
 
 [发布维护](PUBLISHING.md) · [桌面使用指南](../docs/user-guide.md)
 
