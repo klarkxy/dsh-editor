@@ -58,7 +58,7 @@ function npmTarget(value: string, version?: string): CheckTarget {
     : { kind: 'npm', name, range: chosen, spec: `${name}@${chosen}` }
 }
 
-function githubTarget(value: string, path?: string): CheckTarget {
+function githubTarget(value: string, overrides: { path?: string; ref?: string }): CheckTarget {
   const hash = value.indexOf('#')
   let head = hash < 0 ? value : value.slice(0, hash)
   const fragment = hash < 0 ? '' : value.slice(hash + 1)
@@ -66,11 +66,16 @@ function githubTarget(value: string, path?: string): CheckTarget {
   const tree = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/?#]+\/[^/?#]+)\/tree\/([^/?#]+)$/i.exec(head)
   if (tree) { head = tree[1]; ref = tree[2] }
   const { owner, name } = parseRepo(head)
-  let directory = path
-  for (const part of fragment.split('&').filter(Boolean)) {
-    if (part.startsWith('path:')) directory = part.slice('path:'.length)
-    else ref = part
-  }
+  const parts = fragment.split('&').filter(Boolean)
+  const refs = parts.filter(part => !part.startsWith('path:'))
+  // 片段里的 & 是 pnpm 的参数分隔符；两个 ref 段无法还原成一个 ref，直接拒绝而不是悄悄取最后一段。
+  if (refs.length > 1) throw new Error('规格片段里只能有一个 ref；ref 本身含 & 时请改用 ref 参数。')
+  if (refs.length === 1) ref = refs[0]
+  let directory: string | undefined
+  for (const part of parts.filter(item => item.startsWith('path:'))) directory = part.slice('path:'.length)
+  // 显式参数优先于规格里写的，与 npm 分支的 version 参数一致。
+  if (overrides.path !== undefined) directory = overrides.path
+  if (overrides.ref !== undefined) ref = overrides.ref
   const cleanedPath = cleanPath(directory)
   const cleanedRef = cleanRef(ref)
   const base = `github:${owner}/${name}`
@@ -83,8 +88,11 @@ function githubTarget(value: string, path?: string): CheckTarget {
   }
 }
 
-/** 把安装规格读成 npm 包（可带版本或标签）或 GitHub 仓库（可带 ref 与子目录）。 */
-export function parseCheckSpec(input: string, options: { path?: string; version?: string } = {}): CheckTarget {
+/**
+ * 把安装规格读成 npm 包（可带版本或标签）或 GitHub 仓库（可带 ref 与子目录）。
+ * 显式参数优先于规格里写的；GitHub 规格不接受 version 参数。
+ */
+export function parseCheckSpec(input: string, options: { path?: string; version?: string; ref?: string } = {}): CheckTarget {
   const raw = input.trim()
   if (!raw || raw.length > 1024) throw new Error('请给出 npm 包名或 GitHub 仓库规格。')
   const npmPrefixed = /^npm:/i.test(raw)
@@ -95,7 +103,8 @@ export function parseCheckSpec(input: string, options: { path?: string; version?
     if (value.length > 214) throw new Error('请给出 npm 包名或 GitHub 仓库规格。')
     return npmTarget(value, options.version)
   }
-  return githubTarget(value, options.path)
+  if (options.version !== undefined) throw new Error('GitHub 规格没有 version 参数；请把分支、标签或提交写在规格的 # 后面，或用 ref 参数。')
+  return githubTarget(value, { path: options.path, ref: options.ref })
 }
 
 async function checkTarget(deps: PluginToolsDeps, curated: ReadonlySet<string>, target: CheckTarget, signal?: AbortSignal) {
@@ -180,10 +189,10 @@ export async function createPluginsTool(deps: PluginToolsDeps): Promise<ToolDefi
       limit: { type: 'integer', description: 'search / fetch_npm：每页条数；search 为 1–20（默认 10），fetch_npm 为 1–100（默认 25）。' },
       offset: { type: 'integer', description: 'search / fetch_npm：默认 0；用 nextOffset 继续翻页。' },
       package: { type: 'string', description: 'fetch_npm：精确的 npm 包名（必填）。' },
-      version: { type: 'string', description: 'fetch_npm / check：精确版本号或 dist-tag；默认 latest。' },
+      version: { type: 'string', description: 'fetch_npm / check（npm 规格）：精确版本号或 dist-tag；默认 latest。参数优先于规格里写的 @版本。' },
       repo: { type: 'string', description: 'fetch_github：owner/repo、github.com 网址或 github:owner/repo（必填）。' },
-      path: { type: 'string', description: 'fetch_github / check：monorepo 子目录；默认仓库根目录。' },
-      ref: { type: 'string', description: 'fetch_github：分支、标签或提交；默认默认分支。' },
+      path: { type: 'string', description: 'fetch_github / check：monorepo 子目录；默认仓库根目录。check 里参数优先于规格片段里的 &path:。' },
+      ref: { type: 'string', description: 'fetch_github / check（GitHub 规格）：分支、标签或提交；默认默认分支。check 里参数优先于规格片段里的 #ref。' },
       spec: { type: 'string', description: 'check：安装规格，npm 包名（可带 @版本）或 github:owner/repo（可带 #ref 与 &path:/子目录），也可给 github.com 仓库网址（必填）。' },
     },
     output: {
@@ -219,7 +228,7 @@ export async function createPluginsTool(deps: PluginToolsDeps): Promise<ToolDefi
             return asResult(await deps.github.fetchPlugin({ repo: args.repo, path: args.path, ref: args.ref }, exec.signal))
           case 'check':
             if (typeof args.spec !== 'string') throw new Error('check 需要 spec。')
-            return asResult(await checkTarget(deps, curated, parseCheckSpec(args.spec, { path: args.path, version: args.version }), exec.signal))
+            return asResult(await checkTarget(deps, curated, parseCheckSpec(args.spec, { path: args.path, version: args.version, ref: args.ref }), exec.signal))
           default:
             throw new Error(`未知操作 "${action}"；可用 ${ACTIONS.join('、')}。`)
         }

@@ -53,8 +53,11 @@ describe('plugin manifest summary', () => {
     expect(inserts([{ id: 'example-study', name: '@sample/dsh-example/study' }])).toEqual([])
     expect(inserts([{ id: '../evil', name: '@sample/dsh-example/tools' }])).toEqual([])
     expect(inserts('nope')).toEqual([])
-    // the preset also skips packages without a ./tools export and unsafe package names
+    // the preset also skips packages without a usable ./tools export target and unsafe package names
     expect(inserts(declared, { exports: {} })).toEqual([])
+    expect(inserts(declared, { exports: { './tools': '../shared/tools.js' } })).toEqual([])
+    expect(inserts(declared, { exports: { './tools': 'https://cdn.example.com/tools.js' } })).toEqual([])
+    expect(inserts(declared, { exports: { './tools': './' } })).toEqual([])
     expect(inserts(declared, { name: '@sample/../evil' })).toEqual([])
     expect(inserts(declared, { name: 'a'.repeat(121) })).toEqual([])
     expect(summarizeManifest({ name: '@sample/dsh-example' }).editorToolInserts).toEqual([])

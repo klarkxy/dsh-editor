@@ -77,6 +77,13 @@ describe('plugin check specs', () => {
     expect(parseCheckSpec('sample/dsh-example', { path: 'plugins/example' })).toEqual({
       kind: 'github', repo: 'sample/dsh-example', path: 'plugins/example', spec: 'github:sample/dsh-example#path:/plugins/example',
     })
+    // Explicit parameters win over the fragment; a version parameter is meaningless for a repository.
+    expect(parseCheckSpec('github:sample/dsh-example#main&path:/plugins/one', { ref: 'v2', path: 'plugins/two' })).toEqual({
+      kind: 'github', repo: 'sample/dsh-example', ref: 'v2', path: 'plugins/two', spec: 'github:sample/dsh-example#v2&path:/plugins/two',
+    })
+    expect(() => parseCheckSpec('github:sample/dsh-example#main', { version: '1.0.0' })).toThrow()
+    // Two ref segments cannot be told apart from one ref containing &, so the spec is refused outright.
+    expect(() => parseCheckSpec('github:sample/dsh-example#release&notes')).toThrow()
     for (const bad of ['', 'dsh-zotero@^1.0.0', 'https://example.com/dsh', 'sample/dsh-example/tree/main', 'a'.repeat(215)]) {
       expect(() => parseCheckSpec(bad)).toThrow()
     }
@@ -166,9 +173,13 @@ describe('editor_plugins tool', () => {
   })
 
   it('checks a GitHub spec against the manifest at the pinned commit', async () => {
+    const inspected: string[] = []
     const definition = await tool({
       github: githubRoutes,
-      inspect: async () => ({ status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' }),
+      inspect: async (spec) => {
+        inspected.push(spec)
+        return { status: 'accepted', kind: 'git', bundle: null, registry: null, host: 'github.com' }
+      },
     })
     const result = await definition.execute({ action: 'check', spec: 'github:sample/dsh-example#main&path:/plugins/example' }, exec) as {
       verdict: string; install: { spec: string; pinned: boolean }; host: { kind: string | null }; findings: Array<{ code: string }>
@@ -180,6 +191,8 @@ describe('editor_plugins tool', () => {
     })
     expect(result.findings.map(finding => finding.code)).toContain('github-source')
     expectLossless(result)
+    await definition.execute({ action: 'check', spec: 'github:sample/dsh-example', ref: 'v2' }, exec)
+    expect(inspected).toEqual(['github:sample/dsh-example#main&path:/plugins/example', 'github:sample/dsh-example#v2'])
   })
 
   it('renders untrusted results with a notice and titles each call', async () => {

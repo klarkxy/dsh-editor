@@ -176,7 +176,7 @@ export function evaluateCompatibility(input: CompatInput, host: CompatHost): Com
     }
   }
 
-  if (accepted && accepted.version && version && accepted.version !== version) {
+  if (input.source === 'npm' && accepted && accepted.version && version && accepted.version !== version) {
     findings.push({
       level: 'warning', code: 'registry-mismatch',
       message: `官方插件管理器解析到的版本是 ${accepted.version}，公共注册表读到的是 ${version}；清单检查与 install.spec 都以后者为准。`,
@@ -185,6 +185,12 @@ export function evaluateCompatibility(input: CompatInput, host: CompatHost): Com
   if (refused) {
     if (refused.problem === 'already-installed') {
       findings.push({ level: 'info', code: 'already-installed', message: '该包已安装；请作者在「设置 → 插件」中启用或配置，不要重复安装。' })
+    } else if (input.source === 'github') {
+      // 官方 inspect 对 git 规格只做形式检查，不读交给作者的那个钉住提交；它的拒绝不构成阻断。
+      findings.push({
+        level: 'warning', code: 'host-undecided',
+        message: `官方插件管理器对 GitHub 规格只做形式检查，这次没有通过（${refused.problem}：${refused.reason}）；主机侧结论以安装对话框为准。`,
+      })
     } else if (['invalid-spec', 'not-a-package', 'not-a-bundle'].includes(refused.problem)) {
       if (!(bundleMissing && refused.problem === 'not-a-bundle')) {
         findings.push({ level: 'blocker', code: 'host-refused', message: `官方插件管理器会拒绝这个规格：${refused.reason}` })

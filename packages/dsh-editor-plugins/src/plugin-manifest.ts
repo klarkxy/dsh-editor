@@ -101,6 +101,14 @@ function editorToolInserts(raw: Record<string, unknown>, packageName: string | n
   return inserts
 }
 
+/** `./tools` 导出目标是否合格；与 preset-config 的 `toolsExportExists` 同一套清理规则，只差磁盘核对。 */
+function toolsExportDeclared(exportsMap: Record<string, unknown>): boolean {
+  const target = exportTarget(exportsMap['./tools'])
+  if (target === undefined) return false
+  const cleaned = target.replace(/^\.\//, '').replaceAll('\\', '/')
+  return Boolean(cleaned) && !cleaned.includes('..') && !cleaned.includes('://')
+}
+
 export function summarizeManifest(raw: unknown): ManifestSummary {
   const manifest = object(raw) ? raw : {}
   const dsh = object(manifest.dsh) ? manifest.dsh : {}
@@ -109,7 +117,7 @@ export function summarizeManifest(raw: unknown): ManifestSummary {
   const scripts = object(manifest.scripts) ? manifest.scripts : {}
   const platforms = bundle && Array.isArray(bundle.platforms) ? bundle.platforms : null
   const name = string(manifest.name)
-  const toolsExportDeclared = exportTarget(exportsMap['./tools']) !== undefined
+  const toolsExport = toolsExportDeclared(exportsMap)
   return {
     name,
     version: string(manifest.version),
@@ -127,8 +135,8 @@ export function summarizeManifest(raw: unknown): ManifestSummary {
     clientDeclared: object(dsh.client),
     editorDeclared: object(manifest.dshEditor),
     // 写作预设只收录安全包名、且声明了 `./tools` 导出的入口。
-    editorToolInserts: toolsExportDeclared && name !== null && isSafePackageName(name) ? editorToolInserts(manifest, name) : [],
-    toolsExportDeclared,
+    editorToolInserts: toolsExport && name !== null && isSafePackageName(name) ? editorToolInserts(manifest, name) : [],
+    toolsExportDeclared: toolsExport,
     hasPrepareScript: Boolean(string(scripts.prepare)?.trim()),
   }
 }

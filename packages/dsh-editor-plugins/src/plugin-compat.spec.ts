@@ -107,6 +107,14 @@ describe('plugin compatibility', () => {
     const noManager = evaluateCompatibility(input({ curated: new Set(), inspection: null }), host())
     expect(noManager.host.status).toBe('unavailable')
     expect(codes(noManager)).toContain('host-inspection-unavailable')
+    // The official inspection of a git spec never reads the pinned commit, so its refusal cannot block.
+    const gitRefused = evaluateCompatibility(input({
+      curated: new Set(), source: 'github',
+      inspection: { status: 'refused', problem: 'not-a-bundle', reason: 'x declares no dsh.bundle' },
+    }), host())
+    expect(gitRefused.verdict).toBe('unverified')
+    expect(codes(gitRefused)).toContain('host-undecided')
+    expect(codes(gitRefused)).not.toContain('host-refused')
     const failed = evaluateCompatibility(input({ curated: new Set(), inspection: null, inspectionError: 'boom' }), host())
     expect(failed.findings.find(finding => finding.code === 'host-inspection-unavailable')?.message).toContain('boom')
     // A manifest without a bundle is reported once even when the manager refuses it too.
@@ -140,6 +148,9 @@ describe('plugin compatibility', () => {
     expect(codes(stale)).toContain('curated-stale')
     const mismatch = evaluateCompatibility(input({ curated: new Set(), inspection: { ...accepted, version: '1.1.0' } }), host())
     expect(codes(mismatch)).toContain('registry-mismatch')
+    // A git inspection carries no registry version to compare with.
+    const gitVersion = evaluateCompatibility(input({ curated: new Set(), source: 'github', inspection: { ...accepted, kind: 'git', version: '1.1.0' } }), host())
+    expect(codes(gitVersion)).not.toContain('registry-mismatch')
   })
 
   it('pins the verified runtime to the package peer dependencies', async () => {
