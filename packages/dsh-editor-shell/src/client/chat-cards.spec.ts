@@ -61,7 +61,7 @@ describe('ChatStepHead', () => {
     expect(findClass(failed, 'chat-step-label')?.props.children).toBe('read')
     expect(findClass(failed, 'chat-step-error-dot')).toBeDefined()
     expect(String(findClass(failed, 'chat-step-status')?.props.className)).toContain('is-error')
-    const ok = ChatStepHead({ tone: 'ok', label: '操作已完成' }) as El
+    const ok = ChatStepHead({ tone: 'ok', label: '搞定' }) as El
     expect(String(findClass(ok, 'chat-step-status')?.props.className)).toContain('is-ok')
     expect(String(findClass(failed, 'chat-step-label')?.props.children)).not.toContain('⚠')
     /* 可展开行交给 Disclosure：chevron 由 Disclosure 提供，样式移到行尾。 */
@@ -84,11 +84,11 @@ describe('DSH compact process copy', () => {
   })
 
   it('matches DSH turn-process labels: tools win, else thought', () => {
-    expect(turnProcessLabel({ tools: 0 })).toBe('已思考')
-    expect(turnProcessLabel({ tools: 1 })).toBe('1 次工具调用')
-    expect(turnProcessLabel({ tools: 3 })).toBe('3 次工具调用')
-    expect(turnProcessLabel({ tools: 0, running: true })).toBe('正在思考…')
-    expect(turnProcessLabel({ tools: 2, running: true })).toBe('2 次工具调用')
+    expect(turnProcessLabel({ tools: 0 })).toBe('琢磨过了')
+    expect(turnProcessLabel({ tools: 1 })).toBe('动了 1 次工具')
+    expect(turnProcessLabel({ tools: 3 })).toBe('动了 3 次工具')
+    expect(turnProcessLabel({ tools: 0, running: true })).toBe('正在琢磨…')
+    expect(turnProcessLabel({ tools: 2, running: true })).toBe('动了 2 次工具')
   })
 })
 
@@ -96,8 +96,8 @@ describe('clusterChatRows', () => {
   it('folds consecutive thinking and tool steps into one process group', () => {
     const user = row({ id: 'u', role: 'user', text: '清理废稿' })
     const think = row({ id: 't', role: 'thinking', text: '先看目录' })
-    const done = row({ id: 'd', role: 'tool', text: '操作已完成', content: 'ok' })
-    const fail = row({ id: 'f', role: 'tool', text: '这项操作没有执行', error: true, content: 'denied' })
+    const done = row({ id: 'd', role: 'tool', text: '搞定', content: 'ok' })
+    const fail = row({ id: 'f', role: 'tool', text: '没搞定', error: true, content: 'denied' })
     const notice = row({ id: 'n', role: 'notice', text: '请重试' })
     expect(clusterChatRows([user, think, done, fail, notice])).toEqual([
       { kind: 'item', row: user },
@@ -123,7 +123,7 @@ describe('ChatStepFromRow', () => {
       row: row({ id: 't', role: 'thinking', text: '先看目录\n再动手' }),
     }) as El
     expect(tree.type).toBe(ChatStepItem)
-    expect(tree.props.label).toBe('思考')
+    expect(tree.props.label).toBe('琢磨')
     expect(tree.props.tone).toBe('muted')
     expect(tree.props.preview).toBeUndefined()
     expect(tree.props.expandable).toBe(true)
@@ -135,7 +135,7 @@ describe('ChatStepFromRow', () => {
       row: row({
         id: 'f',
         role: 'tool',
-        text: '这项操作没有执行',
+        text: '没搞定',
         toolName: 'read',
         detail: 'read',
         error: true,
@@ -144,7 +144,7 @@ describe('ChatStepFromRow', () => {
       }),
     }) as El
     expect(tree.type).toBe(ChatStepItem)
-    expect(tree.props.label).toBe('这项操作没有执行')
+    expect(tree.props.label).toBe('没搞定')
     expect(tree.props.tone).toBe('error')
     expect(tree.props.preview).toBeUndefined()
     expect(kids(tree.props.children).some((child) => child.props.className === 'tool-error-reason')).toBe(true)
@@ -154,20 +154,31 @@ describe('ChatStepFromRow', () => {
 
   it('marks successful tools as ok so the head can show a green dot', () => {
     const tree = ChatStepFromRow({
-      row: row({ id: 'd', role: 'tool', text: '操作已完成', toolName: 'pwsh', content: 'ok' }),
+      row: row({ id: 'd', role: 'tool', text: '搞定', toolName: 'pwsh', content: 'ok' }),
     }) as El
     expect(tree.props.tone).toBe('ok')
-    expect(tree.props.label).toBe('操作已完成')
+    expect(tree.props.label).toBe('搞定')
   })
 
   it('prefers the friendly outcome over the raw tool name', () => {
-    expect(toolStepTitle(row({ id: 'd', role: 'tool', text: '已阅读作品资料', toolName: 'read', detail: 'read' }))).toBe('已阅读作品资料')
+    expect(toolStepTitle(row({ id: 'd', role: 'tool', text: '看完啦', toolName: 'read', detail: 'read' }))).toBe('看完啦')
+  })
+
+  it('shows the tool call target beside the status label', () => {
+    const tree = ChatStepFromRow({
+      row: row({ id: 'd', role: 'tool', text: '看完啦', object: '项目总览.md', content: 'ok' }),
+    }) as El
+    expect(tree.props.preview).toBe('项目总览.md')
+    const head = ChatStepHead({ tone: 'ok', label: '看完啦', preview: '项目总览.md' }) as El
+    expect(findClass(head, 'chat-step-preview')?.props.children).toBe('项目总览.md')
+    const plain = ChatStepFromRow({ row: row({ id: 'd', role: 'tool', text: '搞定', content: 'ok' }) }) as El
+    expect(plain.props.preview).toBeUndefined()
   })
 
   it('keeps thinking, tool use, and errors in the expanded process list', () => {
     const think = row({ id: 't', role: 'thinking', text: '先看目录' })
-    const shell = row({ id: 's', role: 'tool', text: '操作已完成', toolName: 'pwsh', content: 'ok' })
-    const fail = row({ id: 'f', role: 'tool', text: '这项操作没有执行', toolName: 'read', error: true, reason: '拦下了' })
+    const shell = row({ id: 's', role: 'tool', text: '搞定', toolName: 'pwsh', content: 'ok' })
+    const fail = row({ id: 'f', role: 'tool', text: '没搞定', toolName: 'read', error: true, reason: '拦下了' })
     expect(processDetailRows([think, shell, fail])).toEqual([think, shell, fail])
   })
 })
@@ -175,18 +186,18 @@ describe('ChatStepFromRow', () => {
 describe('execution record disclosure (§5)', () => {
   it('expands a failed step row by default and keeps done steps collapsed', () => {
     const fail = ChatStepFromRow({
-      row: row({ id: 'f', role: 'tool', text: '这项操作没有执行', error: true, reason: '拦下了' }),
+      row: row({ id: 'f', role: 'tool', text: '没搞定', error: true, reason: '拦下了' }),
     }) as El
     expect(fail.props.defaultOpen).toBe(true)
     const done = ChatStepFromRow({
-      row: row({ id: 'd', role: 'tool', text: '操作已完成', content: 'ok' }),
+      row: row({ id: 'd', role: 'tool', text: '搞定', content: 'ok' }),
     }) as El
     expect(done.props.defaultOpen).toBe(false)
   })
 
   it('expands a settled process block by default only when a row failed', () => {
-    const fail = row({ id: 'f', role: 'tool', text: '这项操作没有执行', error: true, reason: '拦下了' })
-    const ok = row({ id: 'd', role: 'tool', text: '操作已完成', content: 'ok' })
+    const fail = row({ id: 'f', role: 'tool', text: '没搞定', error: true, reason: '拦下了' })
+    const ok = row({ id: 'd', role: 'tool', text: '搞定', content: 'ok' })
     const failedBlock = ChatProcessBlock({ rows: [ok, fail] }) as El
     const disclosure = kids(failedBlock.props.children).find((child) => child.type === Disclosure)!
     expect(disclosure.props.defaultOpen).toBe(true)
