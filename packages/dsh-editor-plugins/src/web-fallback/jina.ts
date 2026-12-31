@@ -11,8 +11,26 @@ const JINA_MAX_CONTENT_CHARS = 100_000
 const BLOCKED_HOST_SUFFIXES = [
   '.local', '.internal', '.localhost', '.localdomain', '.home.arpa', '.home', '.lan', '.intranet', '.corp', '.private',
 ]
-/** Query parameters that carry a secret; such URLs never leave the machine. */
-const SECRET_QUERY_KEY = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization|[_-]?token)?|secret|password|passwd|token|key|credential|client[_-]?secret|sig(?:nature)?|x-amz-signature|x-goog-signature)$/i
+/**
+ * Query parameter names that carry a secret: an exact short name, or any name containing a word
+ * that marks one. A URL with such a parameter never leaves the machine.
+ */
+const SECRET_QUERY_KEY = /^(?:key|sig|code|sid|pin|hash|salt|seed|nonce|pass|pw)$|(?:token|secret|passw|pwd|auth|session|sessid|sign|credential|jwt|bearer|otp|ticket|sso|api[_-]?key|app[_-]?key|access[_-]?key|private[_-]?key)/i
+/** A JSON Web Token, whatever the parameter is called. */
+const JWT_VALUE = /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/
+/** A long opaque string of the shape tokens and signed blobs have. */
+const OPAQUE_VALUE = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-.+/=]{32,}$/
+
+/** Whether one query string carries something that must not reach a third party. */
+function carriesSecret(params: URLSearchParams): boolean {
+  for (const [key, value] of params) {
+    if (SECRET_QUERY_KEY.test(key) || JWT_VALUE.test(value) || OPAQUE_VALUE.test(value)) return true
+  }
+  return false
+}
+
+/** How long the forwarding check waits for the resolver before the URL stays on the local fetcher. */
+const RESOLVE_TIMEOUT_MS = 5_000
 
 /** Resolves one hostname to every address it currently points at. */
 export type HostResolver = (host: string) => Promise<readonly string[]>
@@ -75,17 +93,29 @@ function ipv6Bytes(address: string): number[] | undefined {
   return bytes
 }
 
-/** Unspecified, loopback, unique-local, link-local and multicast IPv6, including IPv4-mapped and NAT64 forms. */
+/**
+ * Unspecified, loopback, unique-local, link-local, site-local, multicast and Teredo IPv6, plus the
+ * IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms whose embedded IPv4 address is local.
+ */
 function isLocalIpv6(bytes: number[]): boolean {
   const leading = bytes.slice(0, 10)
   if (bytes.every((byte) => byte === 0)) return true
   if (leading.every((byte) => byte === 0) && bytes[10] === 0 && bytes[11] === 0 && bytes[12] === 0 && bytes[13] === 0 && bytes[14] === 0 && bytes[15] === 1) return true
   if ((bytes[0]! & 0xfe) === 0xfc) return true
   if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0x80) return true
+  // fec0::/10, the deprecated site-local range.
+  if (bytes[0] === 0xfe && (bytes[1]! & 0xc0) === 0xc0) return true
   if (bytes[0] === 0xff) return true
-  const mapped = leading.every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff
+  // Teredo 2001::/32 is a NAT traversal address for clients, so it counts as local.
+  if (bytes[0] === 0x20 && bytes[1] === 0x01 && bytes[2] === 0x00 && bytes[3] === 0x00) return true
+  // 6to4 2002::/16 carries the IPv4 address in bytes 2 to 5.
+  if (bytes[0] === 0x20 && bytes[1] === 0x02) return isLocalIpv4(bytes.slice(2, 6))
+  const zeroPrefix = leading.every((byte) => byte === 0)
+  const mapped = zeroPrefix && bytes[10] === 0xff && bytes[11] === 0xff
+  const compatible = zeroPrefix && bytes[10] === 0 && bytes[11] === 0
   const nat64 = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes.slice(4, 12).every((byte) => byte === 0)
-  if (mapped || nat64) return isLocalIpv4(bytes.slice(12, 16))
+  const localNat64 = bytes[0] === 0x00 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes[4] === 0x00 && bytes[5] === 0x01 && bytes.slice(6, 12).every((byte) => byte === 0)
+  if (mapped || compatible || nat64 || localNat64) return isLocalIpv4(bytes.slice(12, 16))
   return false
 }
 
@@ -104,13 +134,47 @@ export function isLocalAddress(address: string): boolean {
 }
 
 /**
+ * Resolve one hostname under the caller's cancellation and an own deadline. A cancelled or timed
+ * out wait answers undefined so the URL stays local instead of hanging on the resolver.
+ */
+async function resolveWithin(
+  resolve: HostResolver,
+  host: string,
+  signal: AbortSignal | undefined,
+): Promise<readonly string[] | undefined> {
+  const deadline = new AbortController()
+  const timer = setTimeout(() => { deadline.abort() }, RESOLVE_TIMEOUT_MS)
+  const onCallerAbort = (): void => { deadline.abort() }
+  if (signal?.aborted === true) deadline.abort()
+  else signal?.addEventListener('abort', onCallerAbort, { once: true })
+  const ended = new Promise<undefined>((settle) => {
+    if (deadline.signal.aborted) {
+      settle(undefined)
+      return
+    }
+    deadline.signal.addEventListener('abort', () => { settle(undefined) }, { once: true })
+  })
+  try {
+    return await Promise.race([resolve(host), ended])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onCallerAbort)
+  }
+}
+
+/**
  * Whether a URL may leave the machine for the third-party reader. Non-http(s) URLs, URLs carrying
  * credentials or a secret query parameter, IP literals, single-label and intranet-style hosts, and
- * hostnames that resolve to a local or private address stay local. A hostname that cannot be
- * resolved stays local too. A fake address from 198.18.0.0/15 (what local proxies answer with) says
- * nothing about the host, so the hostname-shape rules stay the only gate there.
+ * hostnames that resolve to a local or private address stay local. A hostname that does not
+ * resolve within the deadline, or whose resolution the caller cancels, stays local too. A fake
+ * address from 198.18.0.0/15 (what local proxies answer with) says nothing about the host, so the
+ * hostname-shape rules stay the only gate there.
  */
-export async function canForwardToReader(rawUrl: string, resolve: HostResolver = systemResolver): Promise<boolean> {
+export async function canForwardToReader(
+  rawUrl: string,
+  resolve: HostResolver = systemResolver,
+  signal?: AbortSignal,
+): Promise<boolean> {
   let url: URL
   try {
     url = new URL(rawUrl)
@@ -119,9 +183,7 @@ export async function canForwardToReader(rawUrl: string, resolve: HostResolver =
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false
   if (url.username !== '' || url.password !== '') return false
-  for (const key of url.searchParams.keys()) {
-    if (SECRET_QUERY_KEY.test(key)) return false
-  }
+  if (carriesSecret(url.searchParams)) return false
   const host = url.hostname.toLowerCase().replace(/\.+$/, '')
   if (host === '') return false
   // WHATWG URL normalizes IPv4 literals to dotted form and keeps IPv6 literals bracketed.
@@ -129,9 +191,10 @@ export async function canForwardToReader(rawUrl: string, resolve: HostResolver =
   if (host === 'localhost' || host === 'r.jina.ai') return false
   if (!host.includes('.')) return false
   if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false
+  if (signal?.aborted === true) return false
   try {
-    const addresses = await resolve(host)
-    if (addresses.length === 0) return false
+    const addresses = await resolveWithin(resolve, host, signal)
+    if (addresses === undefined || addresses.length === 0) return false
     return !addresses.some(isLocalAddress)
   } catch {
     return false

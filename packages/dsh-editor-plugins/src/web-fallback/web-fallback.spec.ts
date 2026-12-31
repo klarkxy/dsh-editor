@@ -201,6 +201,9 @@ describe('DuckDuckGo search', () => {
     const liteForm = '<form action="/lite/" method="post"><input class="query" name="q" value="x"></form>'
     const empty = await searchDuckDuckGo({ fetch: fakeFetch(() => htmlResponse(liteForm)).impl }, { query: 'x' })
     expect(empty).toEqual({ content: DDG_FALLBACK_NOTE, sources: [], truncated: false })
+    const bareForm = '<form action="/lite/" method="post"><input class=query name=q value=x></form>'
+    const bare = await searchDuckDuckGo({ fetch: fakeFetch(() => htmlResponse(bareForm)).impl }, { query: 'x' })
+    expect(bare).toEqual({ content: DDG_FALLBACK_NOTE, sources: [], truncated: false })
     const unparseable = await searchDuckDuckGo({ fetch: fakeFetch(() => htmlResponse('<html></html>')).impl }, { query: 'x' })
       .then(() => undefined, (error: unknown) => error)
     expect(unparseable).toMatchObject({ code: 'WEB_PROVIDER_ERROR' })
@@ -302,13 +305,31 @@ describe('Jina reader', () => {
       'https://example.com/page?token=abc',
       'https://example.com/page?api_key=1',
       'https://example.com/page?X-Amz-Signature=abc',
+      'https://example.com/callback?id_token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc',
+      'https://app.example.com/callback?oauth_token=abc',
+      'https://example.com/page?X-Amz-Security-Token=abc',
+      'https://example.com/page?session_id=abc',
+      'https://example.com/page?code=abc',
+      'https://example.com/page?pwd=abc',
+      'https://example.com/page?signature=abc',
+      'https://example.com/page?apiKey=abc',
+      'https://example.com/page?v=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig',
+      'https://example.com/page?u=IQoJb3JpY2VzLWVhc3QtMS8yL3VzLWVhc3QtMi8yLzEyMzQ1Njc4OTA',
       'not a url',
     ]
     for (const url of refused) expect(await canForwardToReader(url, resolve), url).toBe(false)
     expect(resolve).not.toHaveBeenCalled()
-    const allowed = ['https://example.com/page', 'http://example.com:8080/a?b=c', 'https://sub.example.co.uk/docs']
+    const allowed = [
+      'https://example.com/page',
+      'http://example.com:8080/a?b=c',
+      'https://sub.example.co.uk/docs',
+      'https://example.com/page?keyword=novel&page=2',
+      'https://example.com/search?q=how+to+write+a+novel',
+      'https://example.com/item?id=12345',
+      'https://example.com/article?title=how-to-write',
+    ]
     for (const url of allowed) expect(await canForwardToReader(url, resolve), url).toBe(true)
-    expect(resolve).toHaveBeenCalledTimes(3)
+    expect(resolve).toHaveBeenCalledTimes(allowed.length)
   })
 
   it('refuses hostnames that resolve to local or private addresses, or do not resolve', async () => {
@@ -333,17 +354,35 @@ describe('Jina reader', () => {
     expect(await canForwardToReader('http://nas.lan/', fakeResolver)).toBe(false)
   })
 
+  it('stops waiting for a stalled resolver when the caller cancels or the deadline passes', async () => {
+    const stalled: HostResolver = () => new Promise(() => {})
+    const controller = new AbortController()
+    const cancelled = canForwardToReader('https://example.com/page', stalled, controller.signal)
+    controller.abort()
+    await expect(cancelled).resolves.toBe(false)
+
+    vi.useFakeTimers()
+    try {
+      const timedOut = canForwardToReader('https://example.com/page', stalled)
+      await vi.advanceTimersByTimeAsync(5_000)
+      await expect(timedOut).resolves.toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('classifies local and public addresses', () => {
     for (const address of [
       '127.0.0.1', '10.1.2.3', '172.16.0.1', '172.31.255.255', '192.168.1.10', '169.254.1.1', '100.64.0.1',
       '0.0.0.0', '224.0.0.1', '198.51.100.1', '::1', '::', 'fd00::1', 'fe80::1', 'ff02::1',
-      '::ffff:127.0.0.1', '64:ff9b::7f00:1', 'not-an-address',
+      '::ffff:127.0.0.1', '64:ff9b::7f00:1', 'fec0::1', '::10.0.0.1', '2002:0a00:0001::',
+      '2001:0:1234::1', '64:ff9b:1::7f00:1', 'not-an-address',
     ]) {
       expect(isLocalAddress(address), address).toBe(true)
     }
     for (const address of [
       '93.184.216.34', '8.8.8.8', '172.32.0.1', '192.169.1.1', '198.18.6.91', '198.19.255.255',
-      '2606:2800:220:1:248:1893:25c8:1946', '::ffff:93.184.216.34',
+      '2606:2800:220:1:248:1893:25c8:1946', '::ffff:93.184.216.34', '::93.184.216.34', '2002:5db8:d822::',
     ]) {
       expect(isLocalAddress(address), address).toBe(false)
     }
@@ -522,6 +561,19 @@ describe('composite fetch provider', () => {
     const { provider: http, fetchSpy } = httpFetchProvider()
     const { deps } = makeDeps({ fetch: abortingFetch(controller), official: registries([], [http]) })
     const pending = createFetchProvider(deps).fetch({ url: 'https://example.com/page' }, controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'WEB_ABORTED' })
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('ends a cancelled fetch while the hostname check is still resolving', async () => {
+    const controller = new AbortController()
+    const { provider: http, fetchSpy } = httpFetchProvider()
+    const resolve = vi.fn(() => new Promise<readonly string[]>(() => {}))
+    const { deps } = makeDeps({ official: registries([], [http]), resolve })
+    const pending = createFetchProvider(deps).fetch({ url: 'https://example.com/page' }, controller.signal)
+    await new Promise((settle) => { setTimeout(settle, 0) })
+    expect(resolve).toHaveBeenCalledTimes(1)
     controller.abort()
     await expect(pending).rejects.toMatchObject({ code: 'WEB_ABORTED' })
     expect(fetchSpy).not.toHaveBeenCalled()

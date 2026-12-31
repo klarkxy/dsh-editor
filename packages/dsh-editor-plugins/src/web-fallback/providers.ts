@@ -93,18 +93,26 @@ export function createFetchProvider(deps: WebFallbackDeps): WebFetchProvider {
     available: () => true,
     ready: async () => true,
     async fetch(request: WebFetchRequest, signal?: AbortSignal): Promise<WebFetchResult> {
+      const cancelled = (cause?: unknown): WebError => new WebError(
+        '网页读取已取消。',
+        'WEB_ABORTED',
+        cause === undefined ? undefined : { cause },
+      )
+      if (signal?.aborted) throw cancelled()
       const official = deps.official()
       const http = official?.fetch.get(HTTP_FETCH_ID)
       const connected = await officialSearchConnected(official)
+      if (signal?.aborted) throw cancelled()
       if (connected && http !== undefined) return await http.fetch(request, signal)
       if (connected) deps.warn('editor-web-fallback: 官方 http 读取提供者未注册，改用 r.jina.ai 回退读取。')
-      if (await canForwardToReader(request.url, deps.resolve)) {
+      if (await canForwardToReader(request.url, deps.resolve, signal)) {
         try {
           return await readWithJina({ fetch: deps.fetch }, request, signal)
         } catch (error) {
-          if (signal?.aborted) throw new WebError('网页读取已取消。', 'WEB_ABORTED', { cause: error })
+          if (signal?.aborted) throw cancelled(error)
         }
       }
+      if (signal?.aborted) throw cancelled()
       if (http !== undefined) return await http.fetch(request, signal)
       throw new WebError('没有可用的网页读取服务：官方读取未连接，本地 http 读取提供者也没有注册。', 'WEB_PROVIDER_ERROR')
     },

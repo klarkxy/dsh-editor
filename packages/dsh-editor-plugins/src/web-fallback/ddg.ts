@@ -8,7 +8,7 @@ const DDG_MAX_BODY_BYTES = 2 * 1024 * 1024
 /** Shown to the model so it knows the answer did not come from the official search. */
 export const DDG_FALLBACK_NOTE = '未连接官方 DeepSeek 搜索，以下结果来自 DuckDuckGo 搜索。'
 /** The lite page always carries its query form; a page without it is not a result page. */
-const LITE_QUERY_INPUT = /<input\b[^>]*\bname=["']q["']/i
+const LITE_QUERY_INPUT = /<input\b[^>]*\bname\s*=\s*(?:"q"|'q'|q(?=[\s/>]))/i
 
 /**
  * Anchors and table cells are scanned independently because anchors sit inside plain `<td>` cells;
