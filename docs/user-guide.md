@@ -100,7 +100,7 @@ Editor 保留稿纸和写作搭档界面，通过 DSH 的公有布局合同与�
 | 人物卡与世界书 | 默认启用；文件树直接编辑，`Ctrl+Shift+C` / `Ctrl+Shift+W` 定位目录，[命令说明](../packages/dsh-editor-cards/README.md) |
 | 记忆维护 | 默认启用；查看规则、人物卡与世界书的维护历史并撤销写入，[面板说明](../packages/dsh-editor-memory-panel/README.md) |
 | 知乎资料 | 按需安装 `@klarkxy/dsh-zhihu` 后在插件页配置；[使用与上传须知](https://github.com/klarkxy/dsh-plugins/blob/main/plugins/dsh-zhihu/docs/README.zh-CN.md) |
-| 网络搜索 | DSH 原生搜索工具，写作会话默认携带。已连接 DeepSeek 凭据（账号登录或 `DEEPSEEK_API_KEY`）时走官方 DeepSeek 搜索后端；未连接时自动改用 DuckDuckGo 搜索（无需 API Key），网页读取先经 r.jina.ai、失败再走本机 HTTP；解析到本机或内网地址的主机名、单标签主机名、IP 字面量与带用户名密码的地址不会转发给 r.jina.ai，查询串里带密钥参数的地址也不会（参数名含 token、key、secret、password、session、code、signature 这类词，如 id_token、apiKey、X-Amz-Security-Token；参数值是 JWT）。本机解析器对所有域名都返回 fake-ip 地址（198.18.0.0/15，常见于本地代理）时无法据此判断，公网形态的内网主机名仍会交给 r.jina.ai。DuckDuckGo 在多次查询后会要求人机验证，此时搭档会说明原因，可连接官方搜索或稍后重试。 |
+| 网络搜索 | DSH 原生搜索工具，写作会话默认携带。已连接 DeepSeek 凭据（账号登录或 `DEEPSEEK_API_KEY`）时走官方 DeepSeek 搜索后端；未连接时自动改用 DuckDuckGo 搜索（无需 API Key），网页读取先经 r.jina.ai、失败再走本机 HTTP；解析到本机或内网地址的主机名、单标签主机名、IP 字面量与带用户名密码的地址不会转发给 r.jina.ai，查询串里带密钥参数的地址也不会：参数名里出现 token、secret、password、session、sign、auth 这类词（如 id_token、apiKey、X-Amz-Security-Token），或参数名就是 key、code、sig、sid、pin、hash、salt、seed、nonce、pass、pw；author、design、assign、footprint、sessions、tickets 这类只是形似的词照常读取；参数值是 JWT。本机解析器对所有域名都返回 fake-ip 地址（198.18.0.0/15，常见于本地代理）时无法据此判断，公网形态的内网主机名仍会交给 r.jina.ai。DuckDuckGo 在多次查询后会要求人机验证，此时搭档会说明原因，可连接官方搜索或稍后重试。 |
 | 连接器 | 「设置 → 插件 → 连接器」列出可用的官方连接器（Notion、腾讯文档、Linear）：安装并启用后点「连接」，在浏览器完成授权，写作搭档即可在对话中读取其中的内容；授权页没有自动打开时可点「复制授权链接」。飞书、企业微信、钉钉、腾讯会议通过终端命令行接入，写作搭档不提供终端，因此未列出。自定义 MCP 服务仍在「MCP 服务」中配置。 |
 
 「通用设置」调整中英文、外观及搭档忙碌时的发送方式。「用量」显示本机模型调用记录，不是费用账单。

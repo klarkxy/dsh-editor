@@ -316,8 +316,20 @@ describe('Jina reader', () => {
       'https://example.com/page?signature=abc',
       'https://example.com/page?apiKey=abc',
       'https://example.com/page?v=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig',
+      'https://api.example.com/page?apitoken=abc123',
+      'https://api.example.com/page?appsecret=abc123',
+      'https://api.example.com/page?authcode=abc123',
+      'https://api.example.com/page?oauthtoken=abc123',
+      'https://api.example.com/page?csrftoken=abc123',
+      'https://api.example.com/page?key1=abc123',
+      'https://api.example.com/page?tokens=abc123',
+      'https://api.example.com/page?passw=abc123',
+      'https://api.example.com/page?code_verifier=abc123',
+      'https://api.example.com/page?pincode=1234',
       'https://example.com/login?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback%3Faccess_token%3Dabc',
       'https://example.com/page?next=%2Fhome%3Ftoken%3Dabc',
+      'https://example.com/page?next=%2Fitems%3Fids%3D1%2C2%26access_token%3Dabc',
+      'https://example.com/login?redirect_uri=https%253A%252F%252Fapp.example.com%252Fcallback%253Faccess_token%253Dabc',
       'not a url',
     ]
     for (const url of refused) expect(await canForwardToReader(url, resolve), url).toBe(false)
@@ -331,11 +343,14 @@ describe('Jina reader', () => {
       'https://example.com/item?id=12345',
       'https://example.com/article?title=how-to-write',
       'https://example.com/article?author=42&design=modern&assign=1',
+      'https://example.com/article?footprint=1&sessions=2&tickets=3&associate=4&lesson=5',
+      'https://example.com/page?authuser=0&signin=1&signed=true',
       'https://example.com/item?id=550e8400-e29b-41d4-a716-446655440000',
       'https://example.com/p?slug=best-novels-of-2024-for-writers',
       'https://example.com/address?zipcode=12345&postcode=SW1A',
       'https://example.com/page?u=IQoJb3JpY2VzLWVhc3QtMS8yL3VzLWVhc3QtMi8yLzEyMzQ1Njc4OTA',
       'https://example.com/search?q=what+is+the+%3Fkey+parameter',
+      'https://example.com/search?q=why+is+this+error%3Fcode%3D403',
     ]
     for (const url of allowed) expect(await canForwardToReader(url, resolve), url).toBe(true)
     expect(resolve).toHaveBeenCalledTimes(allowed.length)

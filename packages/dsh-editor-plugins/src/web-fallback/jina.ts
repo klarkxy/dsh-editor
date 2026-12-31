@@ -12,22 +12,25 @@ const BLOCKED_HOST_SUFFIXES = [
   '.local', '.internal', '.localhost', '.localdomain', '.home.arpa', '.home', '.lan', '.intranet', '.corp', '.private',
 ]
 /**
- * Words in a query parameter name that mark a secret; a URL carrying one never leaves the machine.
- * The all-lowercase spellings at the end carry no separator for the segmenter to split on.
+ * Words that mark a secret wherever they appear in a query parameter name; a URL carrying one never
+ * leaves the machine. Matching whole segments would miss all-lowercase spellings such as `apitoken`
+ * or `authcode`, so every segment is searched for these words.
  */
-const SECRET_NAME_SEGMENTS = new Set([
-  'token', 'secret', 'password', 'passwd', 'pass', 'pwd', 'pw', 'auth', 'authorization', 'session', 'sessid',
-  'signature', 'sign', 'sig', 'credential', 'credentials', 'jwt', 'bearer', 'otp', 'ticket', 'sso', 'verifier',
-  'csrf', 'xsrf', 'key', 'code', 'sid', 'pin', 'hash', 'salt', 'seed', 'nonce',
-  'apikey', 'appkey', 'accesskey', 'privatekey', 'secretkey', 'clientsecret', 'idtoken', 'accesstoken',
-  'refreshtoken', 'authtoken', 'sessiontoken', 'sessionid', 'sessionkey', 'securitytoken', 'phpsessid', 'jsessionid',
+const SECRET_NAME_WORDS = /token|secret|passw|pwd|auth|session|sessid|sign|credential|jwt|bearer|otp|ticket|sso|verifier|csrf|xsrf|apikey|appkey|accesskey|privatekey|pincode/
+/** Parameter name words that only look like a secret word; a URL carrying one still reaches the reader. */
+const BENIGN_NAME_WORDS = new Set([
+  'author', 'authors', 'authority', 'authorship', 'authuser', 'design', 'designs', 'designer', 'assign',
+  'assigned', 'assignment', 'signin', 'signup', 'signout', 'signed', 'footprint', 'hotplug', 'sessions',
+  'tickets', 'tokenizer', 'secretary', 'associate', 'association', 'lesson', 'lessons',
 ])
+/** Whole words that are secrets on their own, such as an API key or an OAuth code. */
+const SECRET_SHORT_NAMES = new Set(['key', 'sig', 'code', 'sid', 'pin', 'hash', 'salt', 'seed', 'nonce', 'pass', 'pw'])
 /** A JSON Web Token, whatever the parameter is called. */
 const JWT_VALUE = /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/
-/** Characters a query string is made of; prose that happens to hold a question mark is not one. */
-const QUERY_STRING = /^[\w\-.~%&+=:/@]*$/
-/** How deep a value that is itself a URL or query string is searched for a secret. */
-const MAX_NESTED_QUERY_DEPTH = 2
+/** Characters a path is made of; prose that happens to hold a question mark is not one. */
+const PATH_TEXT = /^[\w\-.~%!$&'()*+,;=:@/]*$/
+/** How deep a value that is itself a URL or a path with a query string is searched for a secret. */
+const MAX_NESTED_QUERY_DEPTH = 4
 
 /** Split a parameter name into its lowercased words; separators, camelCase and acronym boundaries all break. */
 function nameSegments(key: string): string[] {
@@ -39,24 +42,49 @@ function nameSegments(key: string): string[] {
     .map((segment) => segment.toLowerCase())
 }
 
-/** The query string one value carries itself, when it is a URL or holds one. */
-function nestedQuery(value: string): URLSearchParams | undefined {
-  let query: URLSearchParams | undefined
-  try {
-    query = new URL(value).searchParams
-  } catch {
-    const mark = value.indexOf('?')
-    const rest = mark < 0 ? '' : value.slice(mark + 1)
-    query = QUERY_STRING.test(rest) ? new URLSearchParams(rest) : undefined
+/** Whether one parameter name names a secret. */
+function nameCarriesSecret(key: string): boolean {
+  for (const segment of nameSegments(key)) {
+    const word = segment.replace(/\d+$/, '')
+    if (BENIGN_NAME_WORDS.has(word)) continue
+    if (SECRET_SHORT_NAMES.has(word) || SECRET_NAME_WORDS.test(word)) return true
   }
-  return query !== undefined && [...query.keys()].length > 0 ? query : undefined
+  return false
+}
+
+/** The query string of one text, when it is a URL or a path that carries one. */
+function queryOf(text: string): URLSearchParams | undefined {
+  try {
+    return new URL(text).searchParams
+  } catch {
+    const mark = text.indexOf('?')
+    return mark >= 0 && PATH_TEXT.test(text.slice(0, mark)) ? new URLSearchParams(text.slice(mark + 1)) : undefined
+  }
+}
+
+/** Whether a query string holds at least one parameter. */
+function hasParams(query: URLSearchParams): boolean {
+  return [...query.keys()].length > 0
+}
+
+/** The query string one value carries itself, including when it is encoded twice. */
+function nestedQuery(value: string): URLSearchParams | undefined {
+  const query = queryOf(value)
+  if (query !== undefined && hasParams(query)) return query
+  if (!value.includes('%')) return undefined
+  try {
+    const decoded = queryOf(decodeURIComponent(value))
+    return decoded !== undefined && hasParams(decoded) ? decoded : undefined
+  } catch {
+    // Not percent-encoded text, so the value carries no query string of its own.
+    return undefined
+  }
 }
 
 /** Whether one query string carries something that must not reach a third party. */
 function carriesSecret(params: URLSearchParams, depth = 0): boolean {
   for (const [key, value] of params) {
-    if (nameSegments(key).some((segment) => SECRET_NAME_SEGMENTS.has(segment))) return true
-    if (JWT_VALUE.test(value)) return true
+    if (nameCarriesSecret(key) || JWT_VALUE.test(value)) return true
     const nested = depth < MAX_NESTED_QUERY_DEPTH ? nestedQuery(value) : undefined
     if (nested !== undefined && carriesSecret(nested, depth + 1)) return true
   }
