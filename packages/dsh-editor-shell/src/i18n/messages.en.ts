@@ -471,6 +471,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'chat.changeUndo': 'Undo',
   'chat.changeUndoing': 'Undoing…',
   'chat.changeViewDiff': 'View changes',
+  'chat.changeHideDiff': 'Hide changes',
   'chat.changeFileRemoved': '(removed)',
   'chat.changeFileCreated': '(new)',
   'chat.proposalBasis': 'Based on',

@@ -10,6 +10,7 @@
 - 每轮作者消息随附当前文档相对上一轮的变化（编辑器实时内容，含未保存改动）：信封字段 `active_path` 与 `active_document` 给出变化所在的行、改前与改后文本，基线按作品与文档记录、消息立即开始一轮时才推进（排队或插话期间的变化会在之后的消息里重复出现），变化超出预算时标记 `truncated`，全文仍由搭档用读文件工具查看。对话气泡、回合大纲、排队回显、交接与回读只使用作者的话；系统提示词新增一段信封字段说明。
 - 移除搭档对话页的「导入 DeepSeek 对话」入口，连同弹框、打包上传、远端挂载与中英文文案；shell 不再直接依赖 `@deepseek-ai/dsh-deepseek-chat-import`。宿主 `dsh-web-app` 仍按上游默认挂载该条目，Editor 已没有消费方。
 - 写作预设只加载自带的写作技能（`skill-filesystem` 设 `includeDefaultRoots: false`），不再扫描项目与用户级 skill 根目录（`.dsh/skills`、`.agents/skills`、`~/.dsh/skills`、`~/.agents/skills`）与 `DSH_BUNDLED_SKILL_DIR` 默认值，宿主全局技能不再出现在写作会话的技能清单里。
+- 编辑器自绘的对话卡片（写入回执、文件修改建议、旧版提案、工具审批、回答问题、作品上下文回执、作品记忆更新）统一改用 `@klarkxy/dsh-deep-view` 的共享卡片渲染，外观随明暗主题一致；文案、状态流转与 RPC 仍由编辑器提供。
 
 ### 插件
 

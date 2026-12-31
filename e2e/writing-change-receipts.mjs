@@ -30,6 +30,7 @@ const shellCss = collectStyles()
 const params = new URLSearchParams(location.search)
 const mode = params.get('mode') || 'applied'
 const appearance = params.get('theme') === 'dark' ? 'dark' : 'light'
+document.documentElement.setAttribute('data-theme', appearance)
 const path = '正文/001.md'
 const baseReceipt = {
   marker: 'dsh-editor.writing-change', version: 1, id: 'a'.repeat(32),
@@ -84,24 +85,35 @@ createRoot(document.getElementById('root')).render(
 await build({
   entry: { preview: fixture }, format: ['esm'], platform: 'browser', target: 'es2022',
   outDir: output, clean: false, hash: false, dts: false, deps: { alwaysBundle: [/.*/] },
-  plugins: [{
-    name: 'receipt-fixture-css',
-    resolveId(id) { if (id.endsWith('.css')) return `\0receipt-css:${id}.as-text` },
-    async load(id) {
-      if (!id.startsWith('\0receipt-css:')) return
-      const spec = id.slice('\0receipt-css:'.length, -'.as-text'.length)
-      return `export default ${JSON.stringify(await readFile(shellRequire.resolve(spec), 'utf8'))}`
+  plugins: [
+    {
+      name: 'receipt-fixture-css',
+      resolveId(id) { if (id.endsWith('.css')) return `\0receipt-css:${id}.as-text` },
+      async load(id) {
+        if (!id.startsWith('\0receipt-css:')) return
+        const spec = id.slice('\0receipt-css:'.length, -'.as-text'.length)
+        return `export default ${JSON.stringify(await readFile(shellRequire.resolve(spec), 'utf8'))}`
+      },
     },
-  }],
+    {
+      name: 'fixture-primitives-shim',
+      resolveId(id) { if (id === '@deepseek-ai/dsh-client-ui-primitives') return '\0fixture-primitives' },
+      load(id) { if (id === '\0fixture-primitives') return 'export function Menu(props) { return (props && props.anchor) || null }' },
+    },
+  ],
 })
 const server = createServer(async (request, response) => {
-  if (new URL(request.url, 'http://localhost').pathname === '/preview.js') {
-    response.writeHead(200, { 'content-type': 'text/javascript' })
-    response.end(await readFile(resolve(output, 'preview.js')))
-  } else {
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-    response.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><div id="root"></div><script type="module" src="/preview.js"></script></html>')
+  const pathname = new URL(request.url, 'http://localhost').pathname
+  if (pathname.endsWith('.js')) {
+    try {
+      const body = await readFile(resolve(output, pathname.slice(1)))
+      response.writeHead(200, { 'content-type': 'text/javascript' })
+      response.end(body)
+      return
+    } catch { /* fall through to html */ }
   }
+  response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+  response.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><div id="root"></div><script type="module" src="/preview.js"></script></html>')
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const origin = `http://127.0.0.1:${server.address().port}`
@@ -123,9 +135,15 @@ try {
     // 定位：调用 onLocate 带上目标路径与第一处新文本。
     await page.getByRole('button', { name: '定位', exact: true }).click()
     assert.deepEqual(await page.evaluate(() => window.probe.located), [['正文/001.md', '新句。', 0]])
-    // 查看改动：disclosure 展开渲染 diff。
-    await page.locator(S.changeDiffSummary).click()
+    // 查看改动：按钮展开渲染 diff，标签切换为「隐藏改动」，差异区有可访问名称。
+    await page.locator(S.changeCard).getByRole('button', { name: '查看改动', exact: true }).click()
     assert.ok(await page.locator(S.changeHunks).count() >= 1)
+    const diffRegion = page.getByRole('region', { name: '修改对照' })
+    assert.equal(await diffRegion.count(), 1)
+    assert.equal(await page.locator(S.changeCard).getByRole('button', { name: '隐藏改动', exact: true }).count(), 1)
+    await page.locator(S.changeCard).getByRole('button', { name: '隐藏改动', exact: true }).click()
+    assert.equal(await diffRegion.count(), 0)
+    assert.equal(await page.locator(S.changeCard).getByRole('button', { name: '查看改动', exact: true }).count(), 1)
     // 撤销成功：状态翻转为已撤销，消息可见，路径刷新。
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.locator(S.changeCardUndone).waitFor()
@@ -136,7 +154,7 @@ try {
     // applied 展开「查看改动」后的元素截图。
     await page.goto(`${origin}/?mode=applied&theme=${theme}`)
     await page.locator(S.changeCard).waitFor()
-    await page.locator(S.changeDiffSummary).click()
+    await page.getByRole('button', { name: '查看改动', exact: true }).click()
     await page.locator(S.changeHunks).waitFor()
     await page.locator(S.changeCard).screenshot({ path: resolve(output, `applied-expanded-${theme}.png`) })
     // 撤销被拒：错误以可见文本呈现，卡保持 applied。

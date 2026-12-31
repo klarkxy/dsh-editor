@@ -33,13 +33,8 @@ export const memoryPanelStyles = `${panelChromeStyles}
 .memory-panel .memory-reason small { color: var(--s-faint); }
 .memory-panel .proposal-diff { display: grid; gap: var(--s-space-2); }
 .memory-panel .proposal-card.memory-change { min-width: 0; }
-details.proposal-card.memory-change-chat > summary {
-  cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-space-1) var(--s-space-2); list-style: none; min-width: 0;
-}
-details.proposal-card.memory-change-chat > summary::-webkit-details-marker { display: none; }
-details.proposal-card.memory-change-chat > summary > strong { min-width: 0; overflow-wrap: anywhere; }
-details.proposal-card.memory-change-chat > summary > code { overflow-wrap: anywhere; }
-details.proposal-card.memory-change-chat[open] > summary { margin-bottom: var(--s-space-1); }
+/* deep-view 文本节点经本机纯文本渲染器：保留换行并允许长路径折行。 */
+.memory-dv-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .memory-panel .proposal-card.expired { border: 1px solid var(--s-danger); }
 .memory-panel .proposal-card.checking { color: var(--s-muted); }
 .memory-status { margin: 0; color: var(--s-muted); }

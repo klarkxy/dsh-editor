@@ -1,14 +1,12 @@
 import {
-  Fragment,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
-import { Badge, Box, Button, Card, Flex, Text } from '../ui/index.ts'
-import { WRITING_PROPOSE_TOOL_NAME, type AuthorProposal } from '../adapter.ts'
+import type { AuthorProposal } from '../adapter.ts'
 import { WORKBENCH_RPC_CHANNEL } from 'dsh-editor-workbench/contracts'
-import { t, useLocale } from '../i18n/index.ts'
+import { t } from '../i18n/index.ts'
 import {
   errorMessage,
   isStaleFailure,
@@ -17,25 +15,25 @@ import {
   type RpcResult,
   type ShellContext,
 } from './shared.ts'
-import { ActivityDots, SuccessMark } from './ui/index.ts'
-import { Disclosure } from '../ui/disclosure.tsx'
-import { displayTreeFileName } from '../project-files.ts'
 import {
   buildExpectedVersions,
-  proposalBasisItems,
-  proposalBasisLine,
   proposalFingerprint,
-  proposalTargetBaselines,
   unwrapWorkbenchPrepared,
-  CHAPTER_STATE_LABEL_KEYS,
-  CHAPTER_STATE_LABEL_ORDER,
   type ProposalApplyResult,
   type ProposalFileApplyResult,
   type ProposalPrepared,
   type WorkbenchPrepareResponse,
 } from '../model/chat-proposal.ts'
-type ProposalCardStatus = 'checking' | 'ready' | 'applying' | 'applied' | 'undoing' | 'undone' | 'expired' | 'ignored' | 'deferred'
 import { ProposalDiffView } from './proposal-diff-view.tsx'
+import { DeepViewCard, DeepViewRoot } from './deep-view/host.tsx'
+import {
+  PROPOSAL_ACTION,
+  legacyProposalView,
+  proposalView,
+  type ProposalCardState,
+} from './deep-view/views.ts'
+
+type ProposalCardStatus = ProposalCardState
 
 export function ProposalCard(props: {
   ctx: ShellContext
@@ -260,348 +258,41 @@ export function ProposalCard(props: {
     }
   }
 
-  /* 头部右侧的标识:renames 展示"N 个文件",其它仍展示 path(已经在 kind 上 narrow 过)。 */
+  const handleAction = (action: string) => {
+    if (action === PROPOSAL_ACTION.apply) void apply()
+    else if (action === PROPOSAL_ACTION.dismiss) { setState('ignored'); setNote(t('chat.ignoredNoChange')) }
+    else if (action === PROPOSAL_ACTION.defer) { setState('deferred'); setNote(t('chat.deferred')) }
+    else if (action === PROPOSAL_ACTION.recheck) void check()
+    else if (action === PROPOSAL_ACTION.undo) void undo()
+  }
+
   const settled = state === 'applied' || state === 'ignored' || state === 'deferred' || state === 'undone'
-  const headerPathLabel = props.proposal.kind === 'renames'
-    ? t('chat.fileCount', { count: props.proposal.renames.length })
-    : displayTreeFileName(props.proposal.path)
-  const headerPathTitle = props.proposal.kind === 'renames' ? undefined : props.proposal.path
+  const { title, view } = proposalView({
+    proposal: props.proposal,
+    prepared,
+    state,
+    note,
+    canRecheck,
+    canUndo: Boolean(appliedVersion),
+    t,
+  })
+  const editPrepared = prepared?.kind === 'edit' ? prepared : null
+  const busy = state === 'checking' || state === 'applying' || state === 'undoing'
 
-  /* 类型徽标:大纲/下的 create/edit 是作品大纲提案;其它 create 标明新文件;章纲与章末小结按类型标明。 */
-  const kindBadge = props.proposal.kind === 'chapter_plan' ? t('chat.chapterPlanBadge')
-    : props.proposal.kind === 'chapter_summary' ? t('chat.chapterSummaryBadge')
-      : (props.proposal.kind === 'create' || props.proposal.kind === 'edit') && props.proposal.path.startsWith('大纲/')
-        ? t('chat.outlineProposal')
-        : props.proposal.kind === 'create' ? t('chat.createBadge')
-          : ''
-
-  /* 按 kind 决定主区域内容。edit 复用 proposal-diff 块;create 单 pre 并在可应用时列出将自动创建的目录;
-     章纲/章末小结展示可读的字段前后对照;split 同 edit 但 before/after 来自 prepared;
-     merge 展示两个文件的字符数与归档说明;renames 用 ul/li 列出 from→to。
-     V2 非空 basis 只展示 label/path，不拉取也不渲染来源正文或版本哈希。 */
-  const renderTargets = () => {
-    const items = proposalTargetBaselines(props.proposal)
-    if (!items.length) return null
-    return (
-      <Box asChild>
-        <section className="proposal-target" aria-label={t('chat.proposalTarget')}>
-          <Text size="1" color="gray">
-            {t('chat.proposalTarget')}
-          </Text>
-          {items.map((item) => <Text
-            key={`${item.path}|${item.version}`}
-            as="p"
-            size="1"
-            color="gray"
-            className="proposal-path-line"
-            title={item.path}
-            aria-label={t('chat.proposalTargetPath', { path: item.path })}>
-            {displayTreeFileName(item.path)}
-          </Text>)}
-        </section>
-      </Box>
-    );
-  }
-  const renderBasis = () => {
-    const items = proposalBasisItems(props.proposal)
-    if (!items.length) return null
-    return (
-      <Box asChild>
-        <section className="proposal-basis" aria-label={t('chat.proposalBasis')}>
-          <Text size="1" color="gray">
-            {t('chat.proposalBasis')}
-          </Text>
-          {items.map((item) => {
-            const label = item.label?.trim()
-            return (
-              <Text
-                key={`${item.path}|${item.version}|${label ?? ''}`}
-                as="p"
-                size="1"
-                color="gray"
-                className="proposal-path-line"
-                title={item.path}
-                aria-label={proposalBasisLine(item)}>
-                {label ? `${label} · ` : null}
-                {displayTreeFileName(item.path)}
-              </Text>
-            );
-          })}
-        </section>
-      </Box>
-    );
-  }
-  const renderKindBody = () => {
-    if (props.proposal.kind === 'edit') {
-      /* 既有文件的编辑提案只渲染 hunk 差异（3 行上下文、未改动段折叠），
-         不再把整份文档前后各贴一遍；新建文件仍保留全文块。 */
-      const editPrepared = prepared?.kind === 'edit' ? prepared : null
-      return (
-        <ProposalDiffView
+  return (
+    <article
+      className={`proposal-card ${state}${settled ? ' proposal-card-settled' : ''} dsh-deep-view-card`}
+      aria-label={t('chat.fileProposal')}>
+      <DeepViewRoot>
+        <DeepViewCard title={title} view={view} busy={busy} onSubmit={handleAction} />
+      </DeepViewRoot>
+      {props.proposal.kind === 'edit'
+        ? <ProposalDiffView
           before={editPrepared?.before ?? props.proposal.oldText}
           after={editPrepared?.after ?? props.proposal.newText} />
-      );
-    }
-    if (props.proposal.kind === 'create') {
-      const createPrepared = prepared?.kind === 'create' ? prepared : null
-      return (
-        <Fragment>
-          {createPrepared && createPrepared.missingDirectories.length
-            ? <Text as="p" size="1" color="gray" className="proposal-missing-dirs">
-            {t('chat.missingDirs', { paths: createPrepared.missingDirectories.join('、') })}
-          </Text>
-            : null}
-          <Box asChild>
-            <section className="proposal-preview">
-              <Text size="1" color="gray">
-                {t('chat.newFileContent')}
-              </Text>
-              <Box asChild mt="1" overflow="auto">
-                <pre>
-                  {props.proposal.text}
-                </pre>
-              </Box>
-            </section>
-          </Box>
-        </Fragment>
-      );
-    }
-    if (props.proposal.kind === 'chapter_plan' || props.proposal.kind === 'chapter_summary') {
-      /* 后端 prepare 返回的是可读的字段前后对照（不是 YAML/全文）；核对前先用提案自身内容兜底展示。 */
-      const proposal = props.proposal
-      const metaPrepared = prepared && (prepared.kind === 'chapter_plan' || prepared.kind === 'chapter_summary') ? prepared : null
-      const fallback = proposal.kind === 'chapter_plan'
-        ? proposal.beats.map((beat, index) => `${index + 1}. ${beat}`).join('\n')
-        : CHAPTER_STATE_LABEL_ORDER.filter((key) => proposal.state[key]?.trim())
-            .map((key) => `${t(CHAPTER_STATE_LABEL_KEYS[key])}：${proposal.state[key]}`).join('\n')
-      return (
-        <Flex className="proposal-diff" direction="column" gap="3">
-          <Box asChild>
-            <section>
-              <Text size="1" color="gray">
-                {t('chat.metaBefore')}
-              </Text>
-              <Box asChild mt="1" overflow="auto">
-                <pre>
-                  {metaPrepared?.before ?? ''}
-                </pre>
-              </Box>
-            </section>
-          </Box>
-          <Box asChild>
-            <section>
-              <Text size="1" color="gray">
-                {t('chat.metaAfter')}
-              </Text>
-              <Box asChild mt="1" overflow="auto">
-                <pre>
-                  {metaPrepared?.after ?? fallback}
-                </pre>
-              </Box>
-            </section>
-          </Box>
-        </Flex>
-      );
-    }
-    if (props.proposal.kind === 'split') {
-      const splitPrepared = prepared?.kind === 'split' ? prepared : null
-      return (
-        <Flex className="proposal-diff" direction="column" gap="3">
-          <Box asChild>
-            <section>
-              <Text size="1" color="gray">
-                {t('chat.splitBefore')}
-              </Text>
-              <Box asChild mt="1" overflow="auto">
-                <pre>
-                  {splitPrepared?.before ?? ''}
-                </pre>
-              </Box>
-            </section>
-          </Box>
-          <Box asChild>
-            <section>
-              <Text size="1" color="gray">
-                {t('chat.splitAfter')}
-              </Text>
-              <Box asChild mt="1" overflow="auto">
-                <pre>
-                  {splitPrepared?.after ?? ''}
-                </pre>
-              </Box>
-            </section>
-          </Box>
-          <Box asChild>
-            <section className="proposal-split-summary">
-              <Text size="1" color="gray">
-                {t('chat.toNewFile')}
-              </Text>
-              <code title={props.proposal.newPath}>
-                {displayTreeFileName(props.proposal.newPath)}
-              </code>
-              {splitPrepared
-                ? <Text size="1" color="gray">
-                {t('chat.splitChars', { head: splitPrepared.headChars, tail: splitPrepared.tailChars })}
-              </Text>
-                : null}
-            </section>
-          </Box>
-        </Flex>
-      );
-    }
-    if (props.proposal.kind === 'merge') {
-      const mergePrepared = prepared?.kind === 'merge' ? prepared : null
-      return (
-        <Box asChild>
-          <section className="proposal-merge-summary">
-            <Text as="p" size="2">
-              <code title={props.proposal.sourcePath}>
-                {displayTreeFileName(props.proposal.sourcePath)}
-              </code>
-              {' → '}
-              <code title={props.proposal.path}>
-                {displayTreeFileName(props.proposal.path)}
-              </code>
-            </Text>
-            {mergePrepared
-              ? <Text as="p" size="2">
-              {t('chat.mergeChars', { pathChars: mergePrepared.pathChars, sourceChars: mergePrepared.sourceChars })}
-            </Text>
-              : null}
-            <Text size="1" color="gray">
-              {t('chat.mergeArchiveHint')}
-            </Text>
-          </section>
-        </Box>
-      );
-    }
-    /* renames */
-    return (
-      <Box asChild>
-        <section className="proposal-renames">
-          <ul>
-            {props.proposal.renames.map((rename) => <li key={`${rename.from}->${rename.to}`}>
-              <Text size="1" color="gray">
-                <code title={rename.from}>
-                  {displayTreeFileName(rename.from)}
-                </code>
-                {' → '}
-                <code title={rename.to}>
-                  {displayTreeFileName(rename.to)}
-                </code>
-              </Text>
-            </li>)}
-          </ul>
-        </section>
-      </Box>
-    );
-  }
-  /* §5 提案卡：header=操作类型+路径+摘要；中部 diff；底部按钮顺序
-     主「应用修改」→ 次「放弃」→ 状态行 → 依据行。 */
-  const renderBody = () => renderKindBody()
-
-  const canRecheckNow = state === 'deferred' || (state === 'expired' && canRecheck)
-  const canUndo = state === 'applied' && props.proposal.kind === 'edit' && Boolean(appliedVersion)
-  const hasActions = state === 'ready' || canRecheckNow || canUndo
-  const footer = <Flex asChild direction="column" gap="2" mt="3">
-    <footer>
-      {hasActions ? <Flex className="proposal-actions" gap="2" wrap="wrap">
-        {/* 主操作组弹性占满一行：ghost「稍后处理」能并排行尾就右对齐，
-            放不下则整个落到下一行左对齐，不产生右飘孤儿按钮。 */}
-        <Flex className="proposal-actions__main" gap="2" wrap="wrap">
-          {state === 'ready' ? <Button type="button" variant="primary" onClick={() => void apply()}>
-            {t('chat.applyChanges')}
-          </Button> : null}
-          {state === 'ready' ? <Button
-            type="button"
-            variant="secondary"
-            className="proposal-dismiss"
-            onClick={() => { setState('ignored'); setNote(t('chat.ignoredNoChange')) }}>
-            {t('chat.discardProposal')}
-          </Button> : null}
-          {canRecheckNow ? <Button type="button" variant="primary" onClick={() => void check()}>
-            {t('chat.recheck')}
-          </Button> : null}
-          {canUndo ? <Button type="button" variant="secondary" onClick={() => void undo()}>
-            {t('chat.undoThis')}
-          </Button> : null}
-        </Flex>
-        {state === 'ready' ? <Button
-          type="button"
-          variant="ghost"
-          className="proposal-defer"
-          onClick={() => { setState('deferred'); setNote(t('chat.deferred')) }}>
-          {t('chat.defer')}
-        </Button> : null}
-      </Flex> : null}
-      <Text
-        size="1"
-        color={state === 'expired' ? 'red' : 'gray'}
-        className="proposal-status"
-        role={state === 'expired' ? 'alert' : 'status'}>
-        {state === 'checking' || state === 'applying' || state === 'undoing'
-          ? <ActivityDots />
-          : state === 'applied' || state === 'undone'
-            ? <SuccessMark />
-            : null}
-        {note}
-      </Text>
-      {renderTargets()}
-      {renderBasis()}
-    </footer>
-  </Flex>
-  const metaBlock = <Flex className="proposal-meta" align="center" gap="2" wrap="wrap" minWidth="0">
-    {kindBadge ? <Badge className="proposal-kind" tone="neutral">
-      {kindBadge}
-    </Badge> : null}
-    <Text size="1" color="gray" className="proposal-path" title={headerPathTitle}>
-      {headerPathLabel}
-    </Text>
-  </Flex>
-  const titleBlock = <Text size="2" weight="medium" className="proposal-heading">
-    {props.proposal.summary}
-  </Text>
-  if (settled) {
-    /* §5：已结算卡折叠成单行 Disclosure —— chevron + 路径/标题/状态一行，
-       展开后仍是 diff + 操作行（deferred 的重新核对在展开内容里）。 */
-    return (
-      <Card
-        className={`proposal-card ${state} proposal-card-settled`}
-        size="2"
-        aria-label={t('chat.fileProposal')}
->
-        <Disclosure
-          className="proposal-settled"
-          summary={<Flex className="proposal-settled__row" align="center" gap="2" minWidth="0">
-            {metaBlock}
-            {titleBlock}
-            <Text size="1" color="gray" className="proposal-status" role="status">
-              {state === 'applied' || state === 'undone' ? <SuccessMark /> : null}
-              {note}
-            </Text>
-          </Flex>}>
-          {renderBody()}
-          {footer}
-        </Disclosure>
-      </Card>
-    );
-  }
-  return (
-    <Card
-      className={`proposal-card ${state}`}
-      size="2"
-      aria-label={t('chat.fileProposal')}
->
-      <Flex asChild align="start" direction="column" gap="1" mb="3">
-        <header>
-          {metaBlock}
-          {titleBlock}
-        </header>
-      </Flex>
-      {renderBody()}
-      {footer}
-    </Card>
-  );
+        : null}
+    </article>
+  )
 }
 
 /** 旧版提案只读：按当时审批回执区分「已写入 / 已撤销 / 从未写入」，不能再应用。 */
@@ -629,13 +320,10 @@ export function LegacyProposalCard(props: {
     return () => { live = false }
   }, [props.sessionId, props.receiptId])
   return (
-    <article className="proposal-card legacy" data-testid="dsh-chat-legacy-proposal" aria-label={t('adapter.legacyProposal')}>
-      <Text size="2" as="p">
-        {props.proposal.summary}
-      </Text>
-      <Text size="1" color="gray" mt="1" as="p">
-        {detail}
-      </Text>
+    <article className="proposal-card legacy dsh-deep-view-card" data-testid="dsh-chat-legacy-proposal" aria-label={t('adapter.legacyProposal')}>
+      <DeepViewRoot>
+        <DeepViewCard title={props.proposal.summary} view={legacyProposalView({ detail })} />
+      </DeepViewRoot>
     </article>
   )
 }

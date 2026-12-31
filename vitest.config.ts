@@ -27,6 +27,8 @@ export default defineConfig({
   }],
   resolve: {
     alias: {
+      // 官方 primitives 在 Node 里只导出插件 apply；测试用桩补上 deep-view 取用的 Menu。
+      '@deepseek-ai/dsh-client-ui-primitives': `${root}packages/dsh-editor-shell/test/support/primitives-shim.tsx`,
       'dsh-manuscript/host-api': `${root}packages/dsh-manuscript/src/host-api.ts`,
       'dsh-manuscript/client/editor-core': `${root}packages/dsh-manuscript/src/client/editor-core/index.ts`,
       'dsh-editor-workbench/contracts': `${root}packages/dsh-editor-workbench/src/contracts.ts`,
@@ -44,6 +46,8 @@ export default defineConfig({
   },
   test: {
     watch: false,
+    // deep-view 装在 node_modules 里，需要内联才能让上面的 primitives 别名与源码转换生效。
+    server: { deps: { inline: [/@klarkxy\/dsh-deep-view/] } },
     include: [
       'packages/*/src/**/*.spec.{ts,tsx}',
       'packages/*/test/**/*.spec.{ts,tsx}',

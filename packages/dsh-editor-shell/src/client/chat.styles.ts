@@ -104,6 +104,23 @@ defineStyles('dsh.surfaces', 'dsh-chat', `
   font-size: var(--dsh-ui-text-md); font-weight: var(--dsh-ui-weight-strong);
   color: var(--dsh-ui-text); display: block; margin-bottom: var(--dsh-ui-space-3);
 }
+/* deep-view WidgetCard 自带卡片外框：外层只保留语义钩子类，不再叠第二层外观。 */
+:is(.shell, .dsh-drawer) .proposal-card.dsh-deep-view-card {
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 0;
+}
+/* 两条规则作用在 deep-view 未声明的属性上（pre 的边框/背景/高度、badge 的 align-self），
+   不与它的未分层规则争同一属性，所以层序下依然生效：pre 用 deep-view 代码块自身外观，
+   badge 按内容宽度靠左、不拉满整行。 */
+:is(.shell, .dsh-drawer) .proposal-card.dsh-deep-view-card .dvui-root pre {
+  max-height: none; overflow: visible; scrollbar-gutter: auto;
+  border: 0; border-radius: 0; padding: 0; background: transparent; box-shadow: none;
+  white-space: pre; overflow-wrap: normal;
+}
+/* deep-view 的 stack 默认 stretch：状态徽标按内容宽度靠左，不拉满整行。 */
+:is(.shell, .dsh-drawer) .dsh-deep-view-card .dvui-root .dvui-stack > .dvui-badge {
+  align-self: flex-start;
+}
+:is(.shell, .dsh-drawer) .project-context-receipt.dsh-deep-view-card { min-width: 0; }
 :is(.shell, .dsh-drawer) .proposal-card pre {
   max-height: min(48dvh, 28rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   border: 0.5px solid var(--dsh-ui-line); border-radius: var(--dsh-ui-radius-md);
@@ -256,6 +273,22 @@ defineStyles('dsh.components', 'dsh-chat-change', `
   font-size: var(--dsh-ui-text-sm); white-space: pre-wrap; word-break: break-word;
 }
 :is(.shell, .dsh-drawer) .writing-change-file code { font-size: var(--dsh-ui-text-sm); }
+`)
+
+/* writing_change 展开的差异区：deep-view 卡片自带外框，差异区作为兄弟节点
+   需要自己的面板框与间距；编辑提案的 hunk 视图同样是卡片的兄弟，补同样的顶距。 */
+defineStyles('dsh.surfaces', 'dsh-chat-change-diff', `
+:is(.shell, .dsh-drawer) .writing-change-diff {
+  margin-top: var(--dsh-ui-space-2);
+  padding: var(--dsh-ui-space-4);
+  border: 0.5px solid var(--dsh-ui-line-strong);
+  border-radius: var(--dsh-ui-radius-xl);
+  background: var(--dsh-ui-raised);
+  min-width: 0;
+}
+:is(.shell, .dsh-drawer) .proposal-card.dsh-deep-view-card > .proposal-hunks {
+  margin-top: var(--dsh-ui-space-2);
+}
 `)
 
 /* 发送气泡中的凭据脱敏：原文不改写，仅视觉遮罩并在聚焦/点击时按条切换显隐。 */
