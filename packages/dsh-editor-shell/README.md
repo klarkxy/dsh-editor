@@ -27,7 +27,7 @@
 | `editor-shell` | 写作界面 | 本包根插件（三栏稿纸与设置，锁定） |
 | `dsh-editor-writing` | 写作偏好 | `dsh-editor-shell/writing-config`（原生写作配置，锁定） |
 | `ui-limit-break` | 破限模式 | `dsh-editor-shell/limit-break-config`（limitBreakMode 开关，锁定） |
-| `ui-bot` | 搭档对话 | `dsh-editor-shell/bot-config`（闲置回顾时间与缓存有效期，锁定） |
+| `ui-bot` | 搭档对话 | `dsh-editor-shell/bot-config`（对话缓存有效期，锁定） |
 
 映射关系见 package.json 的 `dshEditor.entries` 与 cordis.patch.yml。注意区分两个相近命名：「写作偏好」是本包的原生写作设置项（补全方式、写作/改写/对话模型路由、字号行宽等，src/writing-config.ts）；「写作搭档」是桌面 profile 唯一的 agent preset（apps/desktop/resources/profile/agent-presets/dsh-editor-writing/），不可开关。
 

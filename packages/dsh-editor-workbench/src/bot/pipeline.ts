@@ -63,12 +63,6 @@ export async function buildHandoff(input: HandoffBuildInput): Promise<HandoffBui
   const rows = input.transcript
   if (!rows.length) return { mode: 'verbatim' }
   const lastSeq = rows.at(-1)!.seq
-  const full = formatExchangeRows(rows)
-
-  // 1. whole transcript fits → verbatim
-  if (estimateTokens(full) <= VERBATIM_TOKEN_BUDGET) {
-    return { mode: 'verbatim', text: VERBATIM_TEMPLATE.replace('{transcript}', full) }
-  }
 
   const exchanges = transcriptExchanges(rows)
   const summaryTail = () => selectTailText(exchanges, SUMMARY_TAIL_TOKENS, SUMMARY_TAIL_EXCHANGES)
@@ -78,12 +72,17 @@ export async function buildHandoff(input: HandoffBuildInput): Promise<HandoffBui
     return selectTailText(exchanges, budget)
   }
   const summaryTemplate = (summary: string) =>
-    SUMMARY_TEMPLATE.replace('{summary}', summary).replace('{tail}', summaryTail())
+    SUMMARY_TEMPLATE.replace(/\{summary\}|\{tail\}/g, (key) => key === '{summary}' ? summary : summaryTail())
 
-  // 2. stored summary already covers the transcript tail
+  // A prepared handoff carries earlier segments even when this segment is short.
   const stored = input.storedHandoff
-  if (stored && stored.sessionId === input.sourceSessionId && stored.coversThroughSeq >= lastSeq && stored.summary) {
+  if (stored && stored.sessionId === input.sourceSessionId && stored.coversThroughSeq === lastSeq && stored.summary.trim()) {
     return { mode: 'stored', text: summaryTemplate(stored.summary) }
+  }
+
+  const full = formatExchangeRows(rows)
+  if (estimateTokens(full) <= VERBATIM_TOKEN_BUDGET) {
+    return { mode: 'verbatim', text: VERBATIM_TEMPLATE.replace('{transcript}', () => full) }
   }
 
   // 3. fresh same-prefix summary
@@ -91,5 +90,5 @@ export async function buildHandoff(input: HandoffBuildInput): Promise<HandoffBui
   if (summary) return { mode: 'summarized', text: summaryTemplate(summary) }
 
   // 4. tail fallback
-  return { mode: 'tail', text: TAIL_TEMPLATE.replace('{tail}', fullTail()) }
+  return { mode: 'tail', text: TAIL_TEMPLATE.replace('{tail}', fullTail) }
 }

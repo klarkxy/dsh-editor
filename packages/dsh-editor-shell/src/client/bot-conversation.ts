@@ -1,33 +1,21 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { WORKBENCH_RPC_CHANNEL, type BotCheckResult, type BotHistoryRow, type BotRecap, type BotRolloverReason, type BotStateView } from 'dsh-editor-workbench/contracts'
+import { WORKBENCH_RPC_CHANNEL, type BotCheckResult, type BotHistoryRow, type BotRolloverReason, type BotStateView } from 'dsh-editor-workbench/contracts'
 import { safeRpcCall } from './shared.ts'
 import { readModels, selectModel, send, type ChatRow } from '../adapter.ts'
 import type { SessionFace, SessionId } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
-import { BOT_SETTINGS_DEFAULTS, decodeBotSettings, type BotSettings } from '../bot-settings.ts'
+import { BOT_SETTINGS_DEFAULTS, BOT_SETTINGS_NAMESPACE, decodeBotSettings, type BotSettings } from '../bot-settings.ts'
 import { rolloverGuardBlocked, rolloverReasonAfterTurn, rolloverReasonOnSubmit, type BotGuard } from '../model/bot-conversation.ts'
 
 /** ui-bot namespace values via the client settings scope; defaults when unavailable. */
 export function useBotSettings(ctx: ShellContext): BotSettings {
-  const scope = (ctx as { configForms?: { get<T>(ns: string): { getSnapshot(): { value?: T }; subscribe(listener: () => void): () => void } } }).configForms?.get<Record<string, unknown>>('ui-bot')
-  /* getSnapshot must return a stable reference — decodeBotSettings allocates a
-     fresh object every call, which makes useSyncExternalStore loop forever
-     (React #185). Cache the decoded value per input. */
-  const cache = useRef<{ raw: unknown; decoded: BotSettings }>({ raw: undefined, decoded: BOT_SETTINGS_DEFAULTS })
-  const snapshot = () => {
-    const raw = scope?.getSnapshot().value
-    if (raw === cache.current.raw) return cache.current.decoded
-    const decoded = decodeBotSettings(raw)
-    const same = decoded.idleRecapMinutes === cache.current.decoded.idleRecapMinutes && decoded.cacheTtlMinutes === cache.current.decoded.cacheTtlMinutes
-    if (!same) cache.current = { raw, decoded }
-    else cache.current.raw = raw
-    return cache.current.decoded
-  }
-  return useSyncExternalStore(
+  const scope = ctx.configForms?.get<BotSettings>(BOT_SETTINGS_NAMESPACE)
+  const cacheTtlMinutes = useSyncExternalStore(
     scope ? scope.subscribe.bind(scope) : () => () => {},
-    snapshot,
-    () => BOT_SETTINGS_DEFAULTS,
+    () => decodeBotSettings(scope?.getSnapshot().value).cacheTtlMinutes,
+    () => BOT_SETTINGS_DEFAULTS.cacheTtlMinutes,
   )
+  return { cacheTtlMinutes }
 }
 
 export function botRpc<T>(ctx: ShellContext, endpoint: string, body: Record<string, unknown>) {
@@ -47,26 +35,6 @@ type Transition = { workspaceId: string; target: SessionId; history: SegmentTime
 // The shell remounts Chat on openSession. Hand off only this mounted view to its successor.
 const transitions = new WeakMap<ShellContext, Transition>()
 
-/**
- * Monotonic merge of two `BotRecap` values comparing `(sessionId, afterSeq, createdAt)`.
- * Never regresses a known recap back to `undefined` or an older entry.
- */
-export function mergeRecap(
-  prev: BotRecap | undefined,
-  next: BotRecap | undefined,
-): BotRecap | undefined {
-  if (!prev) return next
-  if (!next) return prev
-  if (prev.sessionId === next.sessionId) {
-    if (next.afterSeq !== prev.afterSeq) return next.afterSeq > prev.afterSeq ? next : prev
-    if (next.createdAt !== prev.createdAt) return next.createdAt > prev.createdAt ? next : prev
-    return prev.text === next.text ? prev : next
-  }
-  if (next.createdAt !== prev.createdAt) return next.createdAt > prev.createdAt ? next : prev
-  if (next.afterSeq !== prev.afterSeq) return next.afterSeq > prev.afterSeq ? next : prev
-  return next
-}
-
 type TargetModelSelection = { provider: string; model: string; reasoningEffort?: string }
 type PendingOpenSegment = { sessionId: SessionId; targetModel?: TargetModelSelection }
 
@@ -83,10 +51,7 @@ export type BotConversationState = {
   rollover(reason: BotRolloverReason, targetModel?: TargetModelSelection): Promise<boolean>
   onSubmit(): Promise<{ rolled: boolean; sessionId?: SessionId; blocked?: boolean }>
   onTurnEnded(): void
-  markActivity(): void
 }
-
-const IDLE_REFRESH_THROTTLE_MS = 1000
 
 export function useBotConversation({
   ctx,
@@ -105,7 +70,7 @@ export function useBotConversation({
   workspaceIdFor(sessionId: SessionId): string | undefined
   running: boolean
   pendingCount: number
-  botSettings: { idleRecapMinutes: number; cacheTtlMinutes: number }
+  botSettings: BotSettings
   captureView?(): { rows: ChatRow[]; partial: boolean; viewport: Viewport }
   hidden?: boolean
 }): BotConversationState {
@@ -139,10 +104,6 @@ export function useBotConversation({
   const refreshTicket = useRef(0)
   const activeSessionRef = useRef<SessionId | undefined>(sessionId)
   activeSessionRef.current = sessionId
-  const lastUserActivityAtRef = useRef(Date.now())
-  const lastIdleRefreshAtRef = useRef(0)
-  const idleRecapMinutesRef = useRef(botSettings.idleRecapMinutes)
-  idleRecapMinutesRef.current = botSettings.idleRecapMinutes
 
   const refresh = useCallback(async (targetSessionId?: SessionId) => {
     const id = targetSessionId ?? sessionId
@@ -151,57 +112,8 @@ export function useBotConversation({
     const result = await botRpc<BotStateView>(ctx, 'bot.state', { sessionId: id })
     if (ticket !== refreshTicket.current) return
     setStateFailed(!result.ok)
-    if (result.ok) {
-      setState((prev) => {
-        const next = result.value
-        const prevLatest = prev?.latestRecap
-        const targetSegment = next.current ?? id
-        const mergedLatest = prevLatest && prevLatest.sessionId === targetSegment
-          ? mergeRecap(prevLatest, next.latestRecap)
-          : next.latestRecap
-        if (!mergedLatest) return next
-        const sameAsNext = mergedLatest === next.latestRecap
-        const hasRecap = next.recaps.some(
-          (item) => item.sessionId === mergedLatest.sessionId
-            && item.afterSeq === mergedLatest.afterSeq
-            && item.createdAt === mergedLatest.createdAt,
-        )
-        if (sameAsNext && hasRecap) return next
-        return {
-          ...next,
-          latestRecap: mergedLatest,
-          recaps: hasRecap ? next.recaps : [...next.recaps, mergedLatest],
-        }
-      })
-    }
+    if (result.ok) setState(result.value)
   }, [ctx, sessionId])
-
-  const syncRecapFromCheck = useCallback((check: BotCheckResult | undefined) => {
-    const latestRecap = check?.latestRecap
-    if (!latestRecap) return
-    setState((current) => {
-      if (!current) return current
-      const merged = mergeRecap(current.latestRecap, latestRecap)
-      if (!merged) return current
-      const prev = current.latestRecap
-      const latestUnchanged = prev !== undefined
-        && prev.sessionId === merged.sessionId
-        && prev.afterSeq === merged.afterSeq
-        && prev.createdAt === merged.createdAt
-        && prev.text === merged.text
-      const exists = current.recaps.some(
-        (item) => item.sessionId === merged.sessionId
-          && item.afterSeq === merged.afterSeq
-          && item.createdAt === merged.createdAt,
-      )
-      if (latestUnchanged && exists) return current
-      return {
-        ...current,
-        latestRecap: merged,
-        recaps: exists ? current.recaps : [...current.recaps, merged],
-      }
-    })
-  }, [])
 
   useEffect(() => {
     void refresh()
@@ -217,51 +129,6 @@ export function useBotConversation({
     wasHiddenRef.current = hidden
     if (becameVisible && sessionId) void refresh()
   }, [hidden, sessionId, refresh])
-
-  /* Refresh persisted bot.state (including host-computed latestRecap) on
-     window focus, tab visibility, and foreground return after an idle gap,
-     without client polling or cold LLM calls. */
-  useEffect(() => {
-    if (!sessionId) return
-    const onFocus = () => { void refresh() }
-    const onVisibility = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-        void refresh()
-      }
-    }
-    const onUserActivity = () => {
-      const now = Date.now()
-      const prev = lastUserActivityAtRef.current
-      lastUserActivityAtRef.current = now
-      const thresholdMs = idleRecapMinutesRef.current * 60_000
-      if (
-        thresholdMs > 0
-        && now - prev >= thresholdMs
-        && now - lastIdleRefreshAtRef.current >= IDLE_REFRESH_THROTTLE_MS
-      ) {
-        lastIdleRefreshAtRef.current = now
-        void refresh()
-      }
-    }
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('focus', onFocus)
-      window.addEventListener('pointerdown', onUserActivity, { passive: true })
-      window.addEventListener('keydown', onUserActivity, { passive: true })
-    }
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', onVisibility)
-    }
-    return () => {
-      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('focus', onFocus)
-        window.removeEventListener('pointerdown', onUserActivity)
-        window.removeEventListener('keydown', onUserActivity)
-      }
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('visibilitychange', onVisibility)
-      }
-    }
-  }, [sessionId, refresh])
 
   // Stop at the displayed session even if attach succeeded but openSession failed.
   const oldest = history[0]
@@ -469,7 +336,6 @@ export function useBotConversation({
     }
     const check = await checkNow()
     if (inFlight.current || rolledTo.current || rollingRef.current || pendingOpenRef.current) return joinRollover()
-    syncRecapFromCheck(check)
     const reason = check ? rolloverReasonOnSubmit(check, botSettings.cacheTtlMinutes, Date.now()) : undefined
     /* The guard reads live inputs through the ref: the check above may have
        taken seconds, and pending items can appear while it is in flight. */
@@ -482,27 +348,22 @@ export function useBotConversation({
       }
     }
     return { rolled: false }
-  }, [openSegment, refresh, checkNow, syncRecapFromCheck, botSettings.cacheTtlMinutes, rollover])
+  }, [openSegment, refresh, checkNow, botSettings.cacheTtlMinutes, rollover])
 
   const onTurnEnded = useCallback(() => {
     void (async () => {
       const check = await checkNow()
-      syncRecapFromCheck(check)
       const reason = check ? rolloverReasonAfterTurn(check) : undefined
-      if (!reason) {
-        await refresh()
-        return
-      }
+      if (!reason) return
       if (rolloverGuardBlocked(guard())) {
         deferredReason.current = reason
-        await refresh()
         return
       }
       deferredReason.current = undefined
       const rolled = await rollover(reason)
       if (!rolled) await refresh()
     })()
-  }, [checkNow, syncRecapFromCheck, rollover, refresh])
+  }, [checkNow, rollover, refresh])
 
   useEffect(() => {
     if (wasRunning.current && !running) onTurnEnded()
@@ -515,10 +376,6 @@ export function useBotConversation({
     }
     wasRunning.current = running
   }, [running, pendingCount, onTurnEnded, rollover])
-
-  const markActivity = useCallback(() => {
-    lastUserActivityAtRef.current = Date.now()
-  }, [])
   return {
     state,
     history,
@@ -532,7 +389,6 @@ export function useBotConversation({
     rollover,
     onSubmit,
     onTurnEnded,
-    markActivity,
   }
 }
 

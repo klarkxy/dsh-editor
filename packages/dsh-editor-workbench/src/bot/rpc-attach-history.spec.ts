@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { HandoffCoordinator } from './handoff-coordinator.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { botHandlers, type BotRpcDeps } from './rpc.ts'
 import { loadBotState, saveBotState, type BotState } from './state.ts'
@@ -59,6 +60,72 @@ describe('bot.attach first', () => {
     const state = await stateAt(root)
     expect(state.segments.map((s) => s.sessionId)).toEqual(['old', 'fresh'])
     await rm(root, { recursive: true })
+  })
+})
+
+describe('bot.attach post-turn handoff', () => {
+  it('waits for a post-turn workspace lookup before consuming the prepared summary', async () => {
+    const { root, access } = await setup([{ sessionId: 'old' }], 'old')
+    try {
+      const handlers = botHandlers(ctx, {
+        ...depsWith({ old: { ok: [MSG(1)] } }),
+        pendingRecap: async () => {
+          const state = await stateAt(root)
+          state.handoff = { sessionId: 'old', coversThroughSeq: 1, summary: '接续', createdAt: 1, provider: 'p', model: 'm' }
+          await saveBotState(root, state)
+        },
+      })
+      const body = { sessionId: 'new', fromSessionId: 'old', reason: 'wrap-up' }
+      expect(await handlers['bot.attach'].run({ body, access } as never)).toEqual({ handoffMode: 'stored' })
+      expect((await stateAt(root)).segments.at(-1)?.handoffText).toContain('接续')
+    } finally {
+      await rm(root, { recursive: true })
+    }
+  })
+
+  it.each(['ready', 'pending', 'continued', 'failed'])('handles a %s recap for a short source', async (scenario) => {
+    const { root, access } = await setup([{ sessionId: 'old' }], 'old')
+    try {
+      const events = [MSG(1)]
+      const coordinator = new HandoffCoordinator()
+      const pendingFor = vi.spyOn(coordinator, 'pendingFor')
+      let resume!: () => void
+      const gate = new Promise<void>((resolve) => { resume = resolve })
+      const summarize = vi.fn(async () => scenario === 'failed' ? undefined : {
+        recap: '本轮回顾', handoff: '此前决定', provider: 'p', model: 'm',
+      })
+      const prepared = coordinator.prepare({
+        root, sessionId: 'old', sessionRunning: () => false,
+        readEvents: async () => { await gate; return events },
+        acquireSession: async () => ({ session: { deriveMessages: () => [{ role: 'user' }] } as never, release() {} }),
+        summarize,
+      })
+      const liveSession = vi.fn(async () => undefined)
+      const handlers = botHandlers(ctx, { ...depsWith({ old: { ok: events } }), handoffCoordinator: coordinator, liveSession })
+      if (scenario === 'ready' || scenario === 'continued') {
+        resume()
+        await prepared
+        const state = await handlers['bot.state'].run({ body: {}, access } as never)
+        expect(state).toMatchObject({ handoff: { summary: '', coversThroughSeq: 1 } })
+        if (scenario === 'continued') events.push(MSG(2))
+      }
+      const body = { sessionId: 'new', fromSessionId: 'old', reason: 'model-switch' }
+      const attached = handlers['bot.attach'].run({ body, access } as never)
+      await vi.waitFor(() => expect(pendingFor).toHaveBeenCalled())
+      resume()
+      await prepared
+      const stored = scenario === 'ready' || scenario === 'pending'
+      expect(await attached).toEqual({ handoffMode: stored ? 'stored' : 'verbatim' })
+      const text = (await stateAt(root)).segments.at(-1)?.handoffText
+      expect(text).toContain('m1')
+      if (stored) expect(text).toContain('此前决定')
+      else expect(text).not.toContain('此前决定')
+      if (scenario === 'continued') expect(text).toContain('m2')
+      expect(summarize).toHaveBeenCalledTimes(1)
+      expect(liveSession).not.toHaveBeenCalled()
+    } finally {
+      await rm(root, { recursive: true })
+    }
   })
 })
 

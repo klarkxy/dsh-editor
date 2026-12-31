@@ -681,7 +681,6 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         setNote(t('chat.sendFailedRetry'))
       }
     }
-    bot.markActivity()
     void submitConversationMessage({
       session,
       value,

@@ -28,6 +28,18 @@ describe('handoff pipeline', () => {
     expect(result).toEqual({ mode: 'verbatim', text: undefined })
   })
 
+  it('keeps a prepared handoff and literal recent dialogue even when the transcript fits', async () => {
+    const result = await buildHandoff({
+      transcript: [{ seq: 1, role: 'user', time: 1, text: '保留 $&' }],
+      storedHandoff: { sessionId: 's1', coversThroughSeq: 1, summary: '沿用 {tail}' },
+      summarize: async () => { throw new Error('unexpected model call') },
+      sourceSessionId: 's1', state: emptyBotState(),
+    })
+    expect(result.mode).toBe('stored')
+    expect(result.text).toContain('沿用 {tail}')
+    expect(result.text).toContain('保留 $&')
+  })
+
   it('prefers a stored handoff that covers the transcript', async () => {
     const big = rows(900, 100)
     const lastSeq = big.at(-1)!.seq

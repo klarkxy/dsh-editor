@@ -50,7 +50,12 @@ const server = createServer(async (req, res) => {
   const input = messages.filter(m => m.role === 'user').map(m => typeof m.content === 'string' ? m.content : (m.content ?? []).map(block => block.text ?? '').join('\n')).join('\n')
   let kind = 'chat'
   let answer = '已收到。测试回复已完成。'
-  if (system.includes('文稿行内补全引擎')) { kind = 'completion'; answer = '雨'.repeat(300) }
+  if (input.includes('<handoff>') && input.includes('</handoff>')) {
+    kind = 'handoff';
+    const turn = report.calls.filter(row => row.kind === 'handoff').length + 1;
+    answer = `<recap>后台回顾${turn}</recap>\n<handoff>后台交接${turn}</handoff>`;
+  }
+  else if (system.includes('文稿行内补全引擎')) { kind = 'completion'; answer = '雨'.repeat(300) }
   else if (system.includes('你是小说编辑')) { kind = 'rewrite'; answer = '她将旧信收进抽屉，轻轻合上。' }
   else if (system.includes('Name the current task')) { kind = 'title'; answer = JSON.stringify({ type: 'discuss', summary: '插件验收' }) }
   else if (system.includes('确认写作任务需求')) { kind = 'mood'; answer = JSON.stringify({ goal: '优化章节表达', deliverables: ['修订建议'], inScope: ['表达'], outOfScope: ['剧情'], constraints: ['保留人物与事件'], acceptance: ['表达更清晰'], assumptions: [], questions: ['仅调整表达，还是也允许修改剧情？'] }) }
@@ -260,6 +265,20 @@ try {
   assert.equal(await rail.getByText('请简短回复已收到。', { exact: true }).count(), 1);
   assert.equal(await rail.getByText('正在回复…', { exact: true }).count(), 0);
   report.checks.push('a fresh conversation applies saved chatModel and displays the completed reply');
+  const waitForHandoff = async (previousSeq, count) => {
+    const end = Date.now() + 10000;
+    while (Date.now() < end) {
+      const { handoff } = await rpc('/dsh-editor-workbench', 'bot.state', {sessionId});
+      if (handoff?.sessionId === sessionId && handoff.coversThroughSeq > previousSeq) {
+        assert.equal(report.calls.filter(row => row.kind === 'handoff').length, count);
+        assert.doesNotMatch(await rail.innerText(), /后台回顾|后台交接|<handoff>/);
+        return handoff.coversThroughSeq;
+      }
+      await delay(100);
+    }
+    throw new Error(`No fresh handoff after seq ${previousSeq}`);
+  };
+  const firstHandoff = await waitForHandoff(-1, 1);
   await page.reload();
   await rail.getByText('已收到。测试回复已完成。', { exact: true }).first().waitFor({ timeout: 20000 });
   await page.getByRole('button', { name: '目录与统计', exact: true }).click();
@@ -300,10 +319,14 @@ try {
   dialog=await openSettings();await dialog.locator(S.settingsNavSection('models')).click();
   for(const name of ['补全模型']){const picker=dialog.getByRole('combobox',{name,exact:true});await picker.click();await page.getByRole('option',{name:'跟随当前对话',exact:true}).click();await picker.filter({hasText:'跟随当前对话'}).waitFor();await page.waitForFunction(sel=>!document.querySelector(sel).disabled,S.ariaLabel(name));}
   await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+  await waitForHandoff(firstHandoff, 2);
   await composer.fill('换模型前未发出的草稿');
   const liveModel=page.locator(S.chatRail).getByRole('combobox',{name:'选择模型',exact:true});await liveModel.click();await page.getByRole('option',{name:'Local acceptance · Legacy',exact:true}).click();await liveModel.filter({hasText:'Legacy'}).waitFor();
   await page.waitForFunction(sel => document.querySelector(sel)?.value === '换模型前未发出的草稿', S.ariaLabel('输入消息'), { timeout: 10000 });
   await composer.fill('');
+  assert.equal(report.calls.filter(row => row.kind === 'handoff').length, 2);
+  assert.ok(report.botReplies.some(row => row.method === 'bot.attach' && row.result.result?.value?.handoffMode === 'stored'));
+  report.checks.push('each turn prepares one silent handoff, continuation replaces it and model change reuses the latest');
   const fallbackAt=report.calls.length;
   await editor.click();await page.keyboard.press('Control+End');await page.keyboard.press('Control+Enter');await page.locator(S.cmGhost).waitFor();
   assert.equal(report.calls.slice(fallbackAt).find(row=>row.kind==='completion').model,'fixture-legacy');
