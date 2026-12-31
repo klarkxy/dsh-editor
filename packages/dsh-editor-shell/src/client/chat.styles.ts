@@ -104,6 +104,20 @@ defineStyles('dsh.surfaces', 'dsh-chat', `
   font-size: var(--dsh-ui-text-md); font-weight: var(--dsh-ui-weight-strong);
   color: var(--dsh-ui-text); display: block; margin-bottom: var(--dsh-ui-space-3);
 }
+/* deep-view WidgetCard 自带卡片外框：外层只保留语义钩子类，不再叠第二层外观。 */
+:is(.shell, .dsh-drawer) .proposal-card.dsh-deep-view-card {
+  background: transparent; border: 0; border-radius: 0; box-shadow: none; padding: 0;
+}
+:is(.shell, .dsh-drawer) .proposal-card.dsh-deep-view-card .dvui-root pre {
+  max-height: none; overflow: visible; scrollbar-gutter: auto;
+  border: 0; border-radius: 0; padding: 0; background: transparent; box-shadow: none;
+  white-space: pre; overflow-wrap: normal;
+}
+/* deep-view 的 stack 默认 stretch：状态徽标按内容宽度靠左，不拉满整行。 */
+:is(.shell, .dsh-drawer) .dsh-deep-view-card .dvui-root .dvui-stack > .dvui-badge {
+  align-self: flex-start;
+}
+:is(.shell, .dsh-drawer) .project-context-receipt.dsh-deep-view-card { min-width: 0; }
 :is(.shell, .dsh-drawer) .proposal-card pre {
   max-height: min(48dvh, 28rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   border: 0.5px solid var(--dsh-ui-line); border-radius: var(--dsh-ui-radius-md);

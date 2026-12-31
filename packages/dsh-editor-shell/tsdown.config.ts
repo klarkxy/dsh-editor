@@ -46,6 +46,9 @@ export default defineConfig([
     target: 'es2022',
     sourcemap: true,
     hash: false,
+    /* 客户端插件由 wrap-client 包成单文件交给 DSH 模块加载器：内联动态导入，
+       不产出同目录的 require("./*.cjs") 分块。 */
+    outputOptions: { codeSplitting: false },
     /* motion 源文件带 RSC 的 "use client"。本包是浏览器 CJS,关掉这条检查。 */
     checks: { moduleLevelDirective: false },
     loader: { '.css': 'text', '.webp': 'dataurl' },
@@ -57,12 +60,25 @@ export default defineConfig([
       'node:process': shim('node-process'),
       'node:path': shim('node-path'),
       'node:url': shim('node-url'),
+      // deep-view 的 math/map 视图依赖 mafs / maplibre-gl；本包卡片不会渲染
+      // 这些节点，构建期替成本地桩，避免 CJS 顶层 require 打到 DSH 模块表。
+      'mafs': shim('mafs'),
+      'maplibre-gl': shim('maplibre-gl'),
     },
     deps: {
-      neverBundle: ['react', 'react-dom', 'react/jsx-runtime'],
+      neverBundle: [
+        'react',
+        'react-dom',
+        'react/jsx-runtime',
+        // DSH 客户端模块表提供官方 primitives（deep-view widget 只从中取 Menu）。
+        '@deepseek-ai/dsh-client-ui-primitives',
+      ],
       alwaysBundle: [
         '@deepseek-ai/dsh-typert-protocol/remote-info',
         '@deepseek-ai/dsh-util-workspace-path',
+        /^@klarkxy\/dsh-deep-view(?:\/|$)/,
+        '@dagrejs/dagre',
+        '@dagrejs/graphlib',
         'dsh-editor-seats',
         'dsh-editor-workbench/contracts',
         'dsh-editor-workspace-kit/natural-order',

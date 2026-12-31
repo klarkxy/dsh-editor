@@ -1,13 +1,13 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { WORKBENCH_RPC_CHANNEL, type WritingChangeEdit, type WritingChangeFile, type WritingChangeGetResponse, type WritingChangeReceipt, type WritingChangeRename } from 'dsh-editor-workbench/contracts'
 import type { ShellMessageCardContext } from '../seats.ts'
-import { Badge, Button, Flex, Text } from '../ui/index.ts'
-import { Disclosure } from '../ui/disclosure.tsx'
-import { ActivityDots, SuccessMark } from './ui/index.ts'
+import { Flex, Text } from '../ui/index.ts'
 import { ProposalDiffView } from './proposal-diff-view.tsx'
 import { displayTreeFileName } from '../project-files.ts'
 import { errorMessage, safeRpcCall, type ShellContext } from './shared.ts'
 import { t } from '../i18n/index.ts'
+import { DeepViewCard, DeepViewRoot } from './deep-view/host.tsx'
+import { WRITING_CHANGE_ACTION, writingChangeView } from './deep-view/views.ts'
 
 /*
  * writing_change 的写入回执卡：写入在工具调用成功时已落盘，这里只展示
@@ -28,7 +28,9 @@ export function WritingChangeCard(props: {
   const [edits, setEdits] = useState<WritingChangeEdit[] | undefined>()
   const [renames, setRenames] = useState<WritingChangeRename[] | undefined>()
   const [note, setNote] = useState(receipt.message ?? '')
+  const [errorNote, setErrorNote] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [diffOpen, setDiffOpen] = useState(false)
   const notifiedRef = useRef(false)
 
   const notify = (paths: readonly string[], moves: readonly { from: string; to: string }[]) => {
@@ -66,6 +68,7 @@ export function WritingChangeCard(props: {
   }, [props.sessionId, receipt.id])
 
   const undo = async () => {
+    if (busy) return
     setBusy(true)
     const result = await safeRpcCall<WritingChangeReceipt>(() => props.ctx.connection.rpc.call(WORKBENCH_RPC_CHANNEL, 'writing.change.undo', {
       sessionId: props.sessionId,
@@ -75,9 +78,11 @@ export function WritingChangeCard(props: {
     if (!result.ok) {
       /* 拒绝/草稿守卫消息由 workbench 直接给出（已是作者可读文案），
          空消息才退回通用错误映射。 */
+      setErrorNote(true)
       setNote(result.error.message || errorMessage(result))
       return
     }
+    setErrorNote(false)
     setStatus(result.value.status)
     setNote(result.value.message ?? t('chat.changeUndone'))
     const moves: { from: string; to: string }[] = renames
@@ -90,6 +95,12 @@ export function WritingChangeCard(props: {
     const target = files.find((file) => file.after !== null)?.path ?? receipt.paths[0]
     if (!target) return
     props.messageCardContext.onLocate?.(target, edits?.[0]?.newText ?? '', edits?.[0]?.afterStart)
+  }
+
+  const handleAction = (action: string) => {
+    if (action === WRITING_CHANGE_ACTION.locate) locate()
+    else if (action === WRITING_CHANGE_ACTION.undo) void undo()
+    else if (action === WRITING_CHANGE_ACTION.toggleDiff) setDiffOpen((open) => !open)
   }
 
   const headline = receipt.kind === 'edit'
@@ -105,38 +116,28 @@ export function WritingChangeCard(props: {
           })
           : t('chat.movedFiles', { count: receipt.count })
 
+  const view = writingChangeView({
+    status,
+    summary: receipt.summary ?? '',
+    note,
+    noteTone: errorNote ? 'bad' : status === 'undone' ? 'good' : 'info',
+    busy,
+    labels: {
+      applied: t('chat.changeApplied'),
+      undone: t('chat.changeUndone'),
+      locate: t('chat.changeLocate'),
+      undo: t('chat.changeUndo'),
+      undoing: t('chat.changeUndoing'),
+      viewDiff: t('chat.changeViewDiff'),
+    },
+  })
+
   return (
-    <article className={`proposal-card writing-change ${status}`} data-testid="dsh-chat-writing-change" aria-label={t('chat.changeCardLabel')}>
-      <Flex className="writing-change-line" align="center" gap="2" wrap="wrap">
-        <Text size="2">
-          {headline}
-        </Text>
-        <Badge className="cards-badge" tone={status === 'undone' ? 'neutral' : 'accent'}>
-          {status === 'undone' ? t('chat.changeUndone') : t('chat.changeApplied')}
-        </Badge>
-      </Flex>
-      {receipt.summary ? <Text as="p" size="1" color="gray" mt="1">
-        {receipt.summary}
-      </Text> : null}
-      <Flex className="proposal-actions" gap="2" wrap="wrap" mt="2">
-        <Button type="button" variant="secondary" size="sm" onClick={locate} data-testid="dsh-change-locate">
-          {t('chat.changeLocate')}
-        </Button>
-        {status === 'applied' ? <Button
-          type="button"
-          variant="secondary"
-          size="sm"
-          disabled={busy}
-          onClick={() => void undo()}
-          data-testid="dsh-change-undo">
-          {busy ? <Fragment><ActivityDots />{t('chat.changeUndoing')}</Fragment> : t('chat.changeUndo')}
-        </Button> : null}
-      </Flex>
-      {note ? <Text size="1" color="gray" role="status" mt="2" as="p">
-        {status === 'undone' ? <SuccessMark /> : null}
-        {note}
-      </Text> : null}
-      <Disclosure className="writing-change-diff" summary={t('chat.changeViewDiff')} summaryTestId="dsh-change-diff-summary">
+    <article className={`proposal-card writing-change dsh-deep-view-card ${status}`} data-testid="dsh-chat-writing-change" aria-label={t('chat.changeCardLabel')}>
+      <DeepViewRoot>
+        <DeepViewCard title={headline} view={view} onSubmit={handleAction} />
+      </DeepViewRoot>
+      {diffOpen ? <div className="writing-change-diff">
         <Flex direction="column" gap="3">
           {files.map((file) => <section key={file.path} className="writing-change-file">
             <Text size="1" color="gray">
@@ -148,7 +149,7 @@ export function WritingChangeCard(props: {
               : <pre className="writing-change-full">{file.after ?? file.before ?? ''}</pre>}
           </section>)}
         </Flex>
-      </Disclosure>
+      </div> : null}
     </article>
   )
 }

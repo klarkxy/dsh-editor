@@ -4,18 +4,12 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
   type ReactNode,
 } from 'react';
 import {
   Box,
-  Button,
-  Card,
   Flex,
   IconButton,
-  Input,
-  Notice,
-  SegmentedControl,
   Text,
 } from '../ui/index.ts'
 import {
@@ -30,8 +24,19 @@ import type { ProjectContextReceiptBundle } from 'dsh-editor-workbench/contracts
 import type { ShellMessageCardContext, ShellMessageCardRegistry } from '../seats.ts'
 import { Markdown } from './markdown.tsx'
 import { CrossIcon } from './icons.tsx'
-import { ActivityDots, SuccessMark } from './ui/index.ts'
+import { ActivityDots } from './ui/index.ts'
 import { Disclosure } from '../ui/disclosure.tsx'
+import { DeepViewCard, DeepViewRoot } from './deep-view/host.tsx'
+import {
+  APPROVAL_ACTION,
+  QUESTIONS_ACTION,
+  QUESTION_TAB_PREFIX,
+  approvalView,
+  contextReceiptView,
+  isQuestionAnswered,
+  questionCustomInputId,
+  questionsView,
+} from './deep-view/views.ts'
 import { t, type Locale } from '../i18n/index.ts'
 import { WritingChangeCard } from './chat-writing-change.tsx'
 import { LegacyProposalCard } from './chat-proposal.tsx'
@@ -220,50 +225,58 @@ export function ChatProcessBlock(props: {
 export function PendingCard({ item }: { item: PendingInteraction }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
-  const [answers, setAnswers] = useState<Record<string, string>>({})
-  const [tab, setTab] = useState(0)
+  const [liveValues, setLiveValues] = useState<Record<string, unknown>>({})
+  const [activeQuestionId, setActiveQuestionId] = useState('')
+  const valuesRef = useRef<Record<string, unknown>>({})
   if (item.kind === 'approval') {
     const decide = (outcome: 'allowed-once' | 'rejected') => {
+      if (busy) return
       setBusy(true)
       void answerApproval(item, outcome).then((receipt) => {
         if (!receipt.accepted) setNote(t('note.proposalStale'))
       }).catch(() => setNote(t('note.submitFailed'))).finally(() => setBusy(false))
     }
+    const handleAction = (action: string) => {
+      if (action === APPROVAL_ACTION.allowOnce) decide('allowed-once')
+      else if (action === APPROVAL_ACTION.refuse) decide('rejected')
+    }
+    const view = approvalView({
+      message: `${item.payload.reason || t('chat.allowStep')}${item.payload.toolName ? ` ${item.payload.toolName}` : ''}`,
+      note,
+      busy,
+      labels: { allowOnce: t('chat.allowOnce'), refuse: t('chat.refuse') },
+    })
     return (
-      <Card size="2">
-        <article className="pending-card" aria-label={t('chat.approvalTitle')}>
-          <Flex direction="column" gap="3">
-            <Text size="2" weight="medium">
-              {t('chat.needsAuth')}
-            </Text>
-            <Text size="2">
-              {item.payload.reason || t('chat.allowStep')}
-              {item.payload.toolName ? <code> {item.payload.toolName}</code> : null}
-            </Text>
-            <Flex gap="2" wrap="wrap">
-              <Button type="button" variant="primary" disabled={busy} onClick={() => decide('allowed-once')}>
-                {t('chat.allowOnce')}
-              </Button>
-              <Button type="button" variant="secondary" disabled={busy} onClick={() => decide('rejected')}>
-                {t('chat.refuse')}
-              </Button>
-            </Flex>
-            {note ? <Text size="1" className="warning" color="red" role="alert">
-              {note}
-            </Text> : null}
-          </Flex>
-        </article>
-      </Card>
+      <article className="pending-card dsh-deep-view-card" aria-label={t('chat.approvalTitle')}>
+        <DeepViewRoot>
+          <DeepViewCard title={t('chat.needsAuth')} view={view} busy={busy} onSubmit={handleAction} />
+        </DeepViewRoot>
+      </article>
     );
   }
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    const encoded: QuestionAnswerItem[] = item.payload.questions.map((question) => {
-      const value = answers[question.id]?.trim() ?? ''
+  const questions = item.payload.questions
+  const activeId = questions.some((question) => question.id === activeQuestionId)
+    ? activeQuestionId
+    : questions[0]?.id ?? ''
+  const submit = (values: Record<string, unknown>) => {
+    if (busy) return
+    const rawInputs = values.inputs
+    const inputs = rawInputs && typeof rawInputs === 'object' && !Array.isArray(rawInputs)
+      ? rawInputs as Record<string, unknown>
+      : {}
+    const text = (value: unknown) => typeof value === 'string' ? value.trim() : ''
+    const encoded: QuestionAnswerItem[] = questions.map((question) => {
       const labels = question.options?.map((option) => option.label) ?? []
-      return labels.includes(value)
-        ? { id: question.id, selected: [value] }
-        : { id: question.id, selected: [], ...(value ? { custom: value } : {}) }
+      if (labels.length) {
+        const custom = text(inputs[questionCustomInputId(question.id)])
+        if (custom) return { id: question.id, selected: [], custom }
+        const chosen = text(inputs[question.id])
+        return labels.includes(chosen)
+          ? { id: question.id, selected: [chosen] }
+          : { id: question.id, selected: [] }
+      }
+      const value = text(inputs[question.id])
+      return { id: question.id, selected: [], ...(value ? { custom: value } : {}) }
     })
     if (encoded.some((answer) => answer.selected.length === 0 && !answer.custom)) { setNote(t('chat.answerAll')); return }
     setBusy(true)
@@ -271,88 +284,47 @@ export function PendingCard({ item }: { item: PendingInteraction }) {
       if (!receipt.accepted) setNote(t('chat.questionsStale'))
     }).catch(() => setNote(t('note.submitFailed'))).finally(() => setBusy(false))
   }
-  const questions = item.payload.questions
-  const current = questions.length ? questions[Math.min(tab, questions.length - 1)] : undefined
-  const isAnswered = (id: string, source: Record<string, string> = answers) => Boolean(source[id]?.trim())
-  const choose = (questionId: string, label: string) => {
-    const next = { ...answers, [questionId]: label }
-    setAnswers(next)
-    setNote('')
+  /* 原版在选题后跳到下一道未答题；deep-view tabs 自己保存活动序号，
+     这里改由编辑器状态驱动切换，依据选项值的变化前进。 */
+  const advanceAfterChoice = (previous: Record<string, unknown>, next: Record<string, unknown>) => {
+    if (questions.length < 2) return
+    const current = questions.find((question) => question.id === activeId)
+    if (!current?.options?.length) return
+    const pick = (value: unknown) => typeof value === 'string' ? value.trim() : ''
+    const nextChoice = pick(next[current.id])
+    if (!nextChoice || nextChoice === pick(previous[current.id])) return
+    const start = questions.findIndex((question) => question.id === current.id)
     for (let step = 1; step < questions.length; step += 1) {
-      const index = (tab + step) % questions.length
-      if (!isAnswered(questions[index].id, next)) { setTab(index); return }
+      const candidate = questions[(start + step) % questions.length]!
+      if (!isQuestionAnswered(candidate, next)) { setActiveQuestionId(candidate.id); return }
     }
   }
+  const handleValuesChange = (values: Record<string, unknown>) => {
+    const previous = valuesRef.current
+    valuesRef.current = values
+    setLiveValues(values)
+    setNote('')
+    advanceAfterChoice(previous, values)
+  }
+  const handleAction = (action: string, values: Record<string, unknown>) => {
+    if (action === QUESTIONS_ACTION.submit) { submit(values); return }
+    if (!action.startsWith(QUESTION_TAB_PREFIX)) return
+    const id = action.slice(QUESTION_TAB_PREFIX.length)
+    if (questions.some((question) => question.id === id)) setActiveQuestionId(id)
+  }
+  const view = questionsView({ questions, activeQuestionId: activeId, liveValues, note, busy, t })
   return (
-    <Card size="2">
-      <form
-        className="pending-card"
-        aria-label={t('chat.answerQuestions')}
-        onSubmit={submit}>
-        <Flex direction="column" gap="3">
-          {questions.length > 1 ? <SegmentedControl
-            className="question-tabs"
-            aria-label={t('chat.answerQuestions')}
-            value={String(tab)}
-            onValueChange={(value) => setTab(Number(value))}
-            options={questions.map((question, index) => ({
-              value: String(index),
-              label: isAnswered(question.id) ? '✓' : String(index + 1),
-              className: `question-tab${index === tab ? ' is-active' : ''}${isAnswered(question.id) ? ' is-done' : ''}`,
-              'aria-label': t('chat.questionTab', { index: index + 1 }),
-            }))} /> : null}
-          {current ? <Box className="question-panel" role="tabpanel">
-            <Flex direction="column" gap="2">
-              <Text size="1" color="gray" weight="medium">
-                {current.header ?? t('chat.needsAnswers')}
-              </Text>
-              <Text size="2">
-                {current.question}
-              </Text>
-              {current.detail ? <Text size="1" color="gray">
-                {current.detail}
-              </Text> : null}
-              {current.options?.length ? <Flex className="question-options" direction="column" gap="2">
-                {current.options.map((option) => <Button
-                  key={option.label}
-                  type="button"
-                  variant="secondary"
-                  className={`question-option${answers[current.id] === option.label ? ' is-selected' : ''}`}
-                  aria-pressed={answers[current.id] === option.label}
-                  onClick={() => choose(current.id, option.label)}>
-                  <Flex direction="column" align="start" gap="1">
-                    <Text size="2" weight="medium">
-                      {option.label}
-                    </Text>
-                    {option.description ? <Text size="1" color="gray">
-                      {option.description}
-                    </Text> : null}
-                  </Flex>
-                </Button>)}
-              </Flex> : null}
-              <Input
-                placeholder={t('chat.customAnswer')}
-                aria-label={t('chat.customAnswerFor', { question: current.question })}
-                value={current.options?.some((option) => option.label === answers[current.id]) ? '' : answers[current.id] ?? ''}
-                onChange={(value) => {
-                  setAnswers((old) => ({ ...old, [current.id]: value }))
-                  setNote('')
-                }}
-                className="question-custom" />
-            </Flex>
-          </Box> : null}
-          <Button type="submit" variant="primary" disabled={busy}>
-            {busy ? <Fragment>
-              <ActivityDots />
-              {t('chat.submitting')}
-            </Fragment> : t('chat.submitAllAnswers')}
-          </Button>
-          {note ? <Text size="1" className="warning" color="red" role="alert">
-            {note}
-          </Text> : null}
-        </Flex>
-      </form>
-    </Card>
+    <article className="pending-card dsh-deep-view-card" aria-label={t('chat.answerQuestions')}>
+      <DeepViewRoot>
+        <DeepViewCard
+          title={t('chat.needsAnswers')}
+          view={view}
+          busy={busy}
+          onSubmit={handleAction}
+          onValuesChange={handleValuesChange}
+        />
+      </DeepViewRoot>
+    </article>
   );
 }
 
@@ -371,36 +343,19 @@ export function ProjectContextReceiptView({ receipt }: { receipt: ProjectContext
   const includedFixed = fixed.filter((item) => item.status === 'included' && item.includedChars > 0).length
   const worldbook = receipt.sources.filter((item) => item.kind === 'worldbook')
   const matchedByText = (value: string | undefined) => value === 'both' ? t('chat.requestAndDoc') : value === 'saved-document' ? t('chat.currentDoc') : t('chat.thisRequest')
+  const summary = `${t('chat.contextSummary', { included: includedFixed, total: fixed.length, worldbook: worldbook.length })}${receipt.authorPreferencesChars ? t('chat.contextAuthorPref', { count: receipt.authorPreferencesChars }) : ''}${receipt.authorMemoryChars ? t('chat.contextAuthorMemory', { count: receipt.authorMemoryChars }) : ''}`
+  const lines = receipt.sources.map((item) => `${displayTreeFileName(item.path)} · ${item.status === 'included'
+    ? item.includedChars > 0 ? t('chat.includedChars', { count: item.includedChars }) : item.truncated ? t('chat.notIncludedCap') : t('chat.emptyFile')
+    : item.status === 'missing' ? t('chat.missingFile') : t('chat.readFailed')}${item.truncated ? t('chat.truncated') : ''}${item.kind === 'worldbook' ? t('chat.worldbookMatch', { priority: item.priority ?? 0, matched: `${matchedByText(item.matchedBy)}${item.matchedTriggers?.length ? ` (${item.matchedTriggers.join('、')})` : ''}` }) : ''}${item.version ? ` · ${item.version}` : ''}`)
+  const scan = receipt.scan
+    ? t('chat.worldbookScan', { scanned: receipt.scan.scanned, unmatched: receipt.scan.unmatched, disabled: receipt.scan.disabled, invalid: receipt.scan.invalid, limits: receipt.scan.limits, errors: receipt.scan.readErrors })
+    : undefined
   return (
-    <Box asChild>
-      <details className="project-context-receipt" data-chat-quote-exclude="">
-        <summary>
-          <Text size="1" color="gray">
-            {`${t('chat.contextSummary', { included: includedFixed, total: fixed.length, worldbook: worldbook.length })}${receipt.authorPreferencesChars ? t('chat.contextAuthorPref', { count: receipt.authorPreferencesChars }) : ''}${receipt.authorMemoryChars ? t('chat.contextAuthorMemory', { count: receipt.authorMemoryChars }) : ''}`}
-          </Text>
-        </summary>
-        <Box asChild my="2">
-          <ul>
-            {receipt.sources.map((item) => <li key={item.path}>
-              <Text size="1" color="gray">
-                <code title={item.path}>
-                  {displayTreeFileName(item.path)}
-                </code>
-                {` · ${item.status === 'included'
-                  ? item.includedChars > 0 ? t('chat.includedChars', { count: item.includedChars }) : item.truncated ? t('chat.notIncludedCap') : t('chat.emptyFile')
-                  : item.status === 'missing' ? t('chat.missingFile') : t('chat.readFailed')}`}
-                {item.truncated ? t('chat.truncated') : ''}
-                {item.kind === 'worldbook' ? t('chat.worldbookMatch', { priority: item.priority ?? 0, matched: `${matchedByText(item.matchedBy)}${item.matchedTriggers?.length ? ` (${item.matchedTriggers.join('、')})` : ''}` }) : ''}
-                {item.version ? ` · ${item.version}` : ''}
-              </Text>
-            </li>)}
-          </ul>
-        </Box>
-        {receipt.scan ? <Text as="p" size="1" color="gray" className="muted">
-          {t('chat.worldbookScan', { scanned: receipt.scan.scanned, unmatched: receipt.scan.unmatched, disabled: receipt.scan.disabled, invalid: receipt.scan.invalid, limits: receipt.scan.limits, errors: receipt.scan.readErrors })}
-        </Text> : null}
-      </details>
-    </Box>
+    <div className="project-context-receipt dsh-deep-view-card" data-chat-quote-exclude="">
+      <DeepViewRoot>
+        <DeepViewCard view={contextReceiptView({ summary, lines, scan })} />
+      </DeepViewRoot>
+    </div>
   );
 }
 

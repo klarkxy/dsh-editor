@@ -10,6 +10,8 @@ import { SeatButton } from 'dsh-editor-seats/seat-button'
 import { PanelEmpty, PanelHeader, PanelList, PanelNotice, PanelRow } from 'dsh-editor-panel-base/chrome'
 import { errorMessage, LatestRequestGate, safeRpcCall, snapshotTimeLabel } from './rpc.ts'
 import { setMemoryLocale, t, type MessageKey } from './messages.ts'
+import { MemoryDeepViewCard, MemoryDeepViewRoot } from './deep-view.tsx'
+import { MEMORY_ACTION, memoryChangeView } from './memory-view.ts'
 import { consumeMemoryRequest, pendingMemoryRequest, subscribeMemoryRequest, type MemoryRequest } from './requests.ts'
 
 export type RpcCaller = {
@@ -150,6 +152,12 @@ export function MemoryChangeDetail(props: {
     props.onRefresh?.(record.update.path)
   }, [record])
 
+  const handleAction = (action: string) => {
+    if (action === MEMORY_ACTION.confirm) void apply()
+    else if (action === MEMORY_ACTION.undo) void undo()
+    else if (action === MEMORY_ACTION.back) props.onBack?.()
+  }
+
   if (failed) {
     return (
       <article className="proposal-card expired" aria-label={t('memory.title')}>
@@ -274,31 +282,55 @@ export function MemoryChangeDetail(props: {
       {t('memory.back')}
     </SeatButton> : null}
   </footer>
-  /* 聊天卡：已应用/已撤销默认收起差异与引用，摘要状态留在 summary；pending/failed/stale 需要作者注意，默认展开。 */
+  /* 聊天卡：已应用/已撤销默认收起差异与引用，摘要状态留在 disclosure summary；
+     pending/failed/stale 需要作者注意，默认展开（见 memoryChangeView）。 */
   if (props.chatCard) {
-    const needsAttention = record.status === 'pending' || record.status === 'failed' || record.status === 'stale'
+    const view = memoryChangeView({
+      summary: record.summary,
+      path: record.path,
+      status: record.status,
+      meta: [
+        t(update.category === 'rule' ? 'memory.category.rule' : 'memory.category.fact'),
+        t(update.certainty === 'explicit' ? 'memory.certainty.explicit' : 'memory.certainty.uncertain'),
+        createdLabel(record.createdAt),
+      ],
+      before: record.before,
+      after: record.after,
+      evidence: update.evidence.map((item) => ({
+        source: item.kind === 'file' ? item.path : t('memory.evidenceUser'),
+        quote: item.quote,
+      })),
+      failedMessage: record.status === 'failed' ? (record.message ?? '') : '',
+      note,
+      busy,
+      canConfirm: record.status === 'pending' && Boolean(record.undoOf),
+      canUndo: record.status === 'applied',
+      canBack: Boolean(props.onBack),
+      labels: {
+        status: t(STATUS_LABEL[record.status]),
+        newContent: t('memory.newContent'),
+        before: t('memory.before'),
+        after: t('memory.after'),
+        evidence: t('memory.evidence'),
+        confirm: t('memory.confirm'),
+        applying: t('memory.applying'),
+        undo: t('memory.undo'),
+        undoing: t('memory.undoing'),
+        back: t('memory.back'),
+      },
+    })
     return (
-      <details
-        className={`proposal-card memory-change memory-change-chat ${record.status}`}
-        open={needsAttention || undefined}
+      <article
+        className={`proposal-card memory-change memory-change-chat dsh-deep-view-card ${record.status}`}
         aria-label={t('memory.title')}>
-        <summary>
-          <strong>
-            {record.summary}
-          </strong>
-          <code>
-            {record.path}
-          </code>
-          <em className="cards-badge">
-            {t(STATUS_LABEL[record.status])}
-          </em>
-        </summary>
-        {metaRow}
-        {contentBody}
-        {evidenceBody}
-        {failedMessage}
-        {footerRow}
-      </details>
+        <MemoryDeepViewRoot>
+          <MemoryDeepViewCard
+            inChat
+            view={view}
+            busy={Boolean(busy)}
+            onSubmit={handleAction} />
+        </MemoryDeepViewRoot>
+      </article>
     );
   }
   return (

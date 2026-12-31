@@ -422,15 +422,22 @@ await build({
   entry: { mount: fixtureSrc }, format: ['esm'], platform: 'browser', target: 'es2022',
   outDir: resolve(fixtureDir, 'out'), clean: true, hash: false, dts: false,
   deps: { alwaysBundle: [/.*/] },
-  plugins: [{
-    name: 'probe-css',
-    resolveId(id) { if (id.endsWith('.css')) return `\0probe-css:${id}.as-text` },
-    async load(id) {
-      if (!id.startsWith('\0probe-css:')) return
-      const spec = id.slice('\0probe-css:'.length, -'.as-text'.length)
-      return `export default ${JSON.stringify(await readFile(shellRequire.resolve(spec), 'utf8'))}`
+  plugins: [
+    {
+      name: 'probe-css',
+      resolveId(id) { if (id.endsWith('.css')) return `\0probe-css:${id}.as-text` },
+      async load(id) {
+        if (!id.startsWith('\0probe-css:')) return
+        const spec = id.slice('\0probe-css:'.length, -'.as-text'.length)
+        return `export default ${JSON.stringify(await readFile(shellRequire.resolve(spec), 'utf8'))}`
+      },
     },
-  }],
+    {
+      name: 'fixture-primitives-shim',
+      resolveId(id) { if (id === '@deepseek-ai/dsh-client-ui-primitives') return '\0fixture-primitives' },
+      load(id) { if (id === '\0fixture-primitives') return 'export function Menu(props) { return (props && props.anchor) || null }' },
+    },
+  ],
 })
 
 const VIEWPORTS = [
@@ -479,14 +486,15 @@ try {
       return 'ok'
     }, scopeSelector)
     if (mounted !== 'ok') { failures.push(`${label}: proposal probe mount failed (${mounted})`); return }
-    /* 等两条卡都核对完成：首卡出现主操作「应用修改」说明全宽行已在量测对象里。 */
-    await page.locator('#li-proposal-probe .proposal-actions button').first().waitFor({ timeout: 10_000 }).catch(() => undefined)
-    await page.locator('#li-proposal-probe .proposal-actions').first()
+    /* 等两条卡都核对完成：首卡出现主操作「应用修改」说明动作行已在量测对象里。
+       卡片改由 deep-view WidgetCard 渲染后，每个 submit 各自占一行 .dvui-actions。 */
+    await page.locator('#li-proposal-probe .dvui-actions button').first().waitFor({ timeout: 10_000 }).catch(() => undefined)
+    await page.locator('#li-proposal-probe .dvui-actions').first()
       .getByRole('button', { name: /应用修改/ }).waitFor({ timeout: 10_000 }).catch(() => undefined)
     const rows = await page.evaluate(() => {
       const probe = document.querySelector('#li-proposal-probe')
       if (!probe) return null
-      return [...probe.querySelectorAll('.proposal-actions')].map((row) => {
+      return [...probe.querySelectorAll('.dvui-actions')].map((row) => {
         const rowLeft = row.getBoundingClientRect().left
         const buttons = [...row.querySelectorAll('button')].filter((b) => b.getClientRects().length)
         const lines = []
