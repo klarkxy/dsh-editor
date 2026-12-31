@@ -135,9 +135,15 @@ try {
     // 定位：调用 onLocate 带上目标路径与第一处新文本。
     await page.getByRole('button', { name: '定位', exact: true }).click()
     assert.deepEqual(await page.evaluate(() => window.probe.located), [['正文/001.md', '新句。', 0]])
-    // 查看改动：按钮展开渲染 diff。
+    // 查看改动：按钮展开渲染 diff，标签切换为「隐藏改动」，差异区有可访问名称。
     await page.locator(S.changeCard).getByRole('button', { name: '查看改动', exact: true }).click()
     assert.ok(await page.locator(S.changeHunks).count() >= 1)
+    const diffRegion = page.getByRole('region', { name: '修改对照' })
+    assert.equal(await diffRegion.count(), 1)
+    assert.equal(await page.locator(S.changeCard).getByRole('button', { name: '隐藏改动', exact: true }).count(), 1)
+    await page.locator(S.changeCard).getByRole('button', { name: '隐藏改动', exact: true }).click()
+    assert.equal(await diffRegion.count(), 0)
+    assert.equal(await page.locator(S.changeCard).getByRole('button', { name: '查看改动', exact: true }).count(), 1)
     // 撤销成功：状态翻转为已撤销，消息可见，路径刷新。
     await page.getByRole('button', { name: '撤销', exact: true }).click()
     await page.locator(S.changeCardUndone).waitFor()

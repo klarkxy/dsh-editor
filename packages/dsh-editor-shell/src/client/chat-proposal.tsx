@@ -286,7 +286,7 @@ export function ProposalCard(props: {
       <DeepViewRoot>
         <DeepViewCard title={title} view={view} busy={busy} onSubmit={handleAction} />
       </DeepViewRoot>
-      {!settled && props.proposal.kind === 'edit'
+      {props.proposal.kind === 'edit'
         ? <ProposalDiffView
           before={editPrepared?.before ?? props.proposal.oldText}
           after={editPrepared?.after ?? props.proposal.newText} />

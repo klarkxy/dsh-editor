@@ -30,6 +30,8 @@ export type MemoryChangeViewInput = {
   evidence: readonly MemoryEvidenceViewItem[]
   failedMessage: string
   note: string
+  /** note 是动作失败/拒绝原因：用 assertive bad callout 即时播报，普通结果走 polite。 */
+  noteFailed: boolean
   busy: '' | 'apply' | 'undo'
   canConfirm: boolean
   canUndo: boolean
@@ -59,6 +61,11 @@ function needsAttention(status: MemoryViewStatus): boolean {
   return status === 'pending' || status === 'failed' || status === 'stale'
 }
 
+/** deep-view disclosure 只在挂载时读 defaultOpen；聊天卡按状态换 key 重建，状态变化后重新折叠/展开。 */
+export function memoryCardKey(status: MemoryViewStatus): MemoryViewStatus {
+  return status
+}
+
 export function memoryChangeView(input: MemoryChangeViewInput): ViewNode {
   const { labels } = input
   const children: ViewNode[] = []
@@ -76,7 +83,11 @@ export function memoryChangeView(input: MemoryChangeViewInput): ViewNode {
     }
   }
   if (input.failedMessage) children.push({ type: 'callout', tone: 'bad', text: input.failedMessage, live: 'assertive' })
-  if (input.note) children.push({ type: 'text', tone: 'muted', text: input.note })
+  if (input.note) {
+    children.push(input.noteFailed
+      ? { type: 'callout', tone: 'bad', text: input.note, live: 'assertive' }
+      : { type: 'callout', tone: 'info', text: input.note, live: 'polite' })
+  }
   const actions: ViewNode[] = []
   if (input.canConfirm) {
     const applying = input.busy === 'apply'

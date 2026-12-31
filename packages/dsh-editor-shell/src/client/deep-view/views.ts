@@ -1,8 +1,7 @@
-import type { DiffHunk, ViewNode } from '@klarkxy/dsh-deep-view/contracts'
+import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
 import type { AuthorProposal } from '../../adapter.ts'
 import type { MessageKey } from '../../i18n/index.ts'
 import { displayTreeFileName } from '../../project-files.ts'
-import { proposalDiffRows } from '../../model/proposal-diff.ts'
 import {
   proposalBasisItems,
   proposalTargetBaselines,
@@ -73,6 +72,8 @@ export type WritingChangeViewInput = {
   note: string
   noteTone: CalloutTone
   busy: boolean
+  /** 「查看改动」按钮对应的差异区是否展开，标签随状态切换。 */
+  diffOpen: boolean
   labels: {
     applied: string
     undone: string
@@ -80,6 +81,7 @@ export type WritingChangeViewInput = {
     undo: string
     undoing: string
     viewDiff: string
+    hideDiff: string
   }
 }
 
@@ -107,7 +109,12 @@ export function writingChangeView(input: WritingChangeViewInput): ViewNode {
     })
   }
   children.push({ type: 'submit-row', children: actions })
-  children.push({ type: 'submit', id: WRITING_CHANGE_ACTION.toggleDiff, label: input.labels.viewDiff, tone: 'neutral' })
+  children.push({
+    type: 'submit',
+    id: WRITING_CHANGE_ACTION.toggleDiff,
+    label: input.diffOpen ? input.labels.hideDiff : input.labels.viewDiff,
+    tone: 'neutral',
+  })
   return { type: 'stack', children }
 }
 
@@ -133,16 +140,10 @@ function proposalKindBadge(proposal: AuthorProposal, t: ViewTranslate): string {
   return ''
 }
 
-function proposalKindBody(proposal: AuthorProposal, prepared: ProposalPrepared | null, settled: boolean, t: ViewTranslate): ViewNode[] {
-  if (proposal.kind === 'edit') {
-    /* 进行中的编辑提案把可展开未改动段的编辑器 hunk 视图放在卡片下方；
-       已结算的折叠卡在 deep-view disclosure 里用原生 diff 显示 hunk。 */
-    if (!settled) return []
-    const editPrepared = prepared?.kind === 'edit' ? prepared : null
-    const before = editPrepared?.before ?? proposal.oldText
-    const after = editPrepared?.after ?? proposal.newText
-    return nativeDiffNodes(before, after)
-  }
+function proposalKindBody(proposal: AuthorProposal, prepared: ProposalPrepared | null, t: ViewTranslate): ViewNode[] {
+  /* 编辑提案的 hunk 视图（含「展开未改动的 N 行」）由卡片组件在 deep-view 卡片旁渲染，
+     不进入视图节点；进行中与已结算一致。 */
+  if (proposal.kind === 'edit') return []
   if (proposal.kind === 'create') {
     const createPrepared = prepared?.kind === 'create' ? prepared : null
     const nodes: ViewNode[] = []
@@ -184,27 +185,6 @@ function proposalKindBody(proposal: AuthorProposal, prepared: ProposalPrepared |
     return nodes
   }
   return [mutedLines(proposal.renames.map((rename) => `${displayTreeFileName(rename.from)} → ${displayTreeFileName(rename.to)}`))]
-}
-
-function nativeDiffNodes(before: string, after: string): ViewNode[] {
-  const rows = proposalDiffRows(before, after)
-  const hunks: DiffHunk[] = []
-  let added = 0
-  let removed = 0
-  for (const row of rows) {
-    if (row.kind !== 'hunk') continue
-    const lines = row.hunk.lines.map((line) => {
-      if (line.kind === 'add') added += 1
-      if (line.kind === 'del') removed += 1
-      return { type: line.kind, text: line.text }
-    })
-    hunks.push({
-      header: `@@ -${row.hunk.oldStart},${row.hunk.oldLines} +${row.hunk.newStart},${row.hunk.newLines} @@`,
-      lines,
-    })
-  }
-  if (!hunks.length) return []
-  return [{ type: 'diff', hunks, stat: { added, removed }, maxLines: 24 }]
 }
 
 function proposalReferenceNodes(proposal: AuthorProposal, t: ViewTranslate): ViewNode[] {
@@ -265,7 +245,7 @@ export function proposalView(input: ProposalViewInput): { title?: string; view: 
   const pathLabel = proposal.kind === 'renames'
     ? t('chat.fileCount', { count: proposal.renames.length })
     : displayTreeFileName(proposal.path)
-  const body = proposalKindBody(proposal, prepared, settled, t)
+  const body = proposalKindBody(proposal, prepared, t)
   const references = proposalReferenceNodes(proposal, t)
   const actions = proposalActionNodes(input)
 
@@ -375,14 +355,16 @@ function questionPanelNodes(question: QuestionViewItem, t: ViewTranslate): ViewN
     children.push({
       type: 'input',
       id: questionCustomInputId(question.id),
-      label: t('chat.customAnswer'),
+      label: t('chat.customAnswerFor', { question: question.question }),
+      placeholder: t('chat.customAnswer'),
       value: '',
     })
   } else {
     children.push({
       type: 'input',
       id: question.id,
-      label: t('chat.customAnswer'),
+      label: t('chat.customAnswerFor', { question: question.question }),
+      placeholder: t('chat.customAnswer'),
       value: '',
     })
   }

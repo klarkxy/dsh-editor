@@ -11,7 +11,7 @@ import { PanelEmpty, PanelHeader, PanelList, PanelNotice, PanelRow } from 'dsh-e
 import { errorMessage, LatestRequestGate, safeRpcCall, snapshotTimeLabel } from './rpc.ts'
 import { setMemoryLocale, t, type MessageKey } from './messages.ts'
 import { MemoryDeepViewCard, MemoryDeepViewRoot } from './deep-view.tsx'
-import { MEMORY_ACTION, memoryChangeView } from './memory-view.ts'
+import { MEMORY_ACTION, memoryCardKey, memoryChangeView } from './memory-view.ts'
 import { consumeMemoryRequest, pendingMemoryRequest, subscribeMemoryRequest, type MemoryRequest } from './requests.ts'
 
 export type RpcCaller = {
@@ -68,6 +68,7 @@ export function MemoryChangeDetail(props: {
 }) {
   const [record, setRecord] = useState<MemoryChange | null>(null)
   const [note, setNote] = useState('')
+  const [noteFailed, setNoteFailed] = useState(false)
   const [failed, setFailed] = useState('')
   const [busy, setBusy] = useState<'' | 'apply' | 'undo'>('')
   const generation = useRef(0)
@@ -87,6 +88,7 @@ export function MemoryChangeDetail(props: {
   useEffect(() => {
     setRecord(null)
     setNote('')
+    setNoteFailed(false)
     setFailed('')
     setBusy('')
     void load(props.id)
@@ -98,6 +100,7 @@ export function MemoryChangeDetail(props: {
     if (!current || busy || current.status !== 'pending') return
     const gen = ++generation.current
     setBusy('apply')
+    setNoteFailed(false)
     setNote(t('memory.applying'))
     const result = await safeRpcCall<MemoryUpdateReceipt>(() => props.rpc.call(WORKBENCH_RPC_CHANNEL, 'memory.apply', {
       sessionId: props.sessionId,
@@ -106,10 +109,12 @@ export function MemoryChangeDetail(props: {
     if (generation.current !== gen) return
     setBusy('')
     if (!result.ok) {
+      setNoteFailed(true)
       setNote(errorMessage(result))
       await load(current.id)
       return
     }
+    setNoteFailed(false)
     setNote(result.value.message ?? t('memory.applied'))
     props.onApplied(current.update.path)
     props.onChanged?.()
@@ -121,6 +126,7 @@ export function MemoryChangeDetail(props: {
     if (!current || busy || current.status !== 'applied') return
     const gen = ++generation.current
     setBusy('undo')
+    setNoteFailed(false)
     setNote(t('memory.undoing'))
     const result = await safeRpcCall<MemoryUpdateReceipt>(() => props.rpc.call(WORKBENCH_RPC_CHANNEL, 'memory.undo', {
       sessionId: props.sessionId,
@@ -129,10 +135,12 @@ export function MemoryChangeDetail(props: {
     if (generation.current !== gen) return
     setBusy('')
     if (!result.ok) {
+      setNoteFailed(true)
       setNote(errorMessage(result))
       await load(current.id)
       return
     }
+    setNoteFailed(false)
     props.onApplied(current.update.path)
     props.onChanged?.()
     if (result.value.id !== current.id && result.value.status === 'pending') {
@@ -302,6 +310,7 @@ export function MemoryChangeDetail(props: {
       })),
       failedMessage: record.status === 'failed' ? (record.message ?? '') : '',
       note,
+      noteFailed,
       busy,
       canConfirm: record.status === 'pending' && Boolean(record.undoOf),
       canUndo: record.status === 'applied',
@@ -325,6 +334,7 @@ export function MemoryChangeDetail(props: {
         aria-label={t('memory.title')}>
         <MemoryDeepViewRoot>
           <MemoryDeepViewCard
+            key={memoryCardKey(record.status)}
             inChat
             view={view}
             busy={Boolean(busy)}

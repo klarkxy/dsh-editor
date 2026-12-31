@@ -102,6 +102,7 @@ describe('deep-view host adapter', () => {
             note: '',
             noteTone: 'info',
             busy: false,
+            diffOpen: false,
             labels: {
               applied: '已写入',
               undone: '已撤销',
@@ -109,6 +110,7 @@ describe('deep-view host adapter', () => {
               undo: '撤销',
               undoing: '正在撤销…',
               viewDiff: '查看改动',
+              hideDiff: '隐藏改动',
             },
           }),
           onSubmit: () => {},
