@@ -135,10 +135,11 @@ export function buildEditorTurnEnvelope(input: {
   const path = normalizeDocumentPath(input.document.path)
   if (!path) return undefined
   const unsaved = input.document.text !== input.document.savedText
+  /* user_request 排在最前：官方回合大纲只保留前 49 个字符的预览，作者的话要落在里面。 */
   const envelope: EditorTurnEnvelope = {
+    user_request: input.userRequest,
     schema: PROJECT_CONTEXT_SCHEMA,
     version: EDITOR_TURN_ENVELOPE_VERSION,
-    user_request: input.userRequest,
     active_path: path,
     active_document: { status: 'unknown', unsaved },
   }
@@ -199,7 +200,7 @@ export function createTurnBaselineStore(): TurnBaselineStore {
       }
       if (envelope && parseProjectContextEnvelope(text)) return { text, commit }
       /* 变化没能通过信封校验时只报路径：模型据此读文件，基线照常推进，避免此后每轮都退回纯文本。 */
-      const bare = JSON.stringify({ schema: PROJECT_CONTEXT_SCHEMA, version: EDITOR_TURN_ENVELOPE_VERSION, user_request: userRequest, active_path: path })
+      const bare = JSON.stringify({ user_request: userRequest, schema: PROJECT_CONTEXT_SCHEMA, version: EDITOR_TURN_ENVELOPE_VERSION, active_path: path })
       if (!parseProjectContextEnvelope(bare)) return { text: userRequest, commit() {} }
       return { text: bare, commit }
     },

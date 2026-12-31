@@ -215,13 +215,16 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     const text = handle?.getText() || handle?.getDocument()?.text || ''
     return readableDocumentTitle(path, text)
   }, [path, editorHandleRef])
-  /* 搭档每轮发送时读取：实时缓冲区（含未保存改动）与已存盘文本。 */
+  /* 搭档每轮发送时读取：实时缓冲区（含未保存改动）与已存盘文本。
+     路径与会话取自 ref：发送前要等换段检查，闭包里的 path 可能已经过期；
+     句柄仍持有上一篇文档时不带上下文，避免把别的文档或别的作品的同名路径报给搭档。 */
   const getActiveDocument = useCallback((): ActiveDocumentSnapshot | undefined => {
     const handle = editorHandleRef.current
     const doc = handle?.getDocument()
-    if (!handle || !doc || !path || doc.path !== path) return undefined
+    const latest = latestDocRef.current
+    if (!handle || !doc || !latest.path || doc.path !== latest.path || doc.sessionId !== latest.fileSessionId) return undefined
     return { path: doc.path, text: handle.getText(), savedText: doc.text }
-  }, [path, editorHandleRef])
+  }, [editorHandleRef, latestDocRef])
   const fileActions = useRootFileActions({ ctx, fileSession, workspaceOpen, path, setPath, setReferencePreviewPath, editorDirty, editorDirtyRef,
     chapterFiles, openDocument, setWorkbenchNote, setTreeRevision, setContentRevision,
     setTreeExpansionPath, saveEditorBeforeAction, openWorkspaceId })

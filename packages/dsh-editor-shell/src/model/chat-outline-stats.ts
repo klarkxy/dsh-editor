@@ -68,13 +68,15 @@ function unescapePartial(raw: string): string {
 function outlineRequestText(text: string): string {
   const envelope = parseProjectContextEnvelope(text)
   if (envelope) return envelope.user_request
-  if (!text.trimStart().startsWith(ENVELOPE_PREFIX)) return text
+  if (!text.trimStart().startsWith('{')) return text
   const whole = /"user_request"\s*:\s*("(?:[^"\\]|\\.)*")/.exec(text)
   if (whole) {
     try { return JSON.parse(whole[1]!) as string } catch { return '' }
   }
   const partial = /"user_request"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text)
-  return partial ? unescapePartial(partial[1]!) : ''
+  if (partial) return unescapePartial(partial[1]!)
+  /* 截断落在请求之前（schema 在前的旧信封）：整段都是外壳，不显示。 */
+  return text.trimStart().startsWith(ENVELOPE_PREFIX) ? '' : text
 }
 
 // DSH turnOutline clips the normalized prompt to 49 characters plus an ellipsis.

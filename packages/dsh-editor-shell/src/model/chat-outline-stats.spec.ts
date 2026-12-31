@@ -12,6 +12,7 @@ import {
   sanitizeOutlinePrompt,
   earliestLoadedSeq,
 } from './chat-outline-stats.ts'
+import { buildEditorTurnEnvelope } from './turn-context.ts'
 
 describe('parseTurnOutline & formatOutlineState', () => {
   it('returns unavailable when the projection is missing or non-array', () => {
@@ -82,6 +83,17 @@ describe('parseTurnOutline & formatOutlineState', () => {
     expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_request":"第一行\\n第二行')).toBe('第一行 第二行')
     expect(sanitizeOutlinePrompt('第一轮提问')).toBe('第一轮提问')
     expect(sanitizeOutlinePrompt({ schema: 'dsh-editor.project-context' })).toBe('')
+  })
+
+  it('shows the request from the 49-character preview the official outline keeps of a per-turn envelope', () => {
+    const wire = JSON.stringify(buildEditorTurnEnvelope({
+      userRequest: '接着写下一段',
+      document: { path: '正文/001.md', text: '一\n二改', savedText: '一\n二' },
+      baseline: '一\n二',
+    }))
+    expect(wire.startsWith('{"user_request":"接着写下一段"')).toBe(true)
+    const preview = `${wire.slice(0, 49).trimEnd()}…`
+    expect(sanitizeOutlinePrompt(preview)).toBe('接着写下一段')
   })
 })
 
