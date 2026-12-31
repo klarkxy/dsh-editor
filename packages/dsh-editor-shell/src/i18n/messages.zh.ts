@@ -891,6 +891,7 @@ export const zh = {
   'models.foundModels': '找到 {n} 个模型',
   'models.filterModels': '筛选模型',
   'models.manyModelsHint': '模型较多，勾选你要用的。',
+  'models.showMoreCandidates': '显示更多（已显示 {shown} / {total}）',
   'models.addedNote': '已添加「{name}」，{n} 个模型可用。',
   'models.keyHint': '不需要密钥的服务（比如本机网关）可以留空。',
   'models.localService': '本机服务（端口 {port}）',

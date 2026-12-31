@@ -2,7 +2,7 @@ import { isValidElement, useState, type ReactElement, type ReactNode, type SetSt
 import { Button, Card, Checkbox, Input, Text } from '../ui/index.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import Schema from '@deepseek-ai/schemastery'
-import { ModelListEditor, type ModelFamily } from './settings-models-catalog.tsx'
+import { CANDIDATE_PAGE_SIZE, lookupCatalogFacts, ModelListEditor, type ModelFamily } from './settings-models-catalog.tsx'
 import { reasoningEffortsFromCatalog } from './settings-models-store.ts'
 import { Select } from './select.tsx'
 import { text } from './settings-models-copy.ts'
@@ -475,6 +475,29 @@ describe('models.dev autofill', () => {
     await settle()
     expect(call).toHaveBeenCalledTimes(1)
     expect(form.models()).toEqual([{ id: 'vision-m', contextWindow: 100, input: ['text', 'image'], maxTokens: 50 }])
+  })
+
+  it('bounds lookupCatalogFacts wait when timeoutMs elapses', async () => {
+    const never = new Promise(() => {})
+    const ctx = { connection: { rpc: { call: vi.fn(() => never) } } } as unknown as ShellContext
+    const result = await lookupCatalogFacts(ctx, 'custom', ['m-1'], { timeoutMs: 15 })
+    expect(result.facts).toEqual({})
+    expect(result.failure?.start).toBe(0)
+  })
+
+  it('slices large discovered candidate lists to CANDIDATE_PAGE_SIZE and expands on Show more', async () => {
+    const total = CANDIDATE_PAGE_SIZE + 25
+    const discover = vi.fn(async () => ({
+      ok: true,
+      value: Array.from({ length: total }, (_, i) => ({ id: `m-${i}` })),
+    }))
+    const form = editor([], { discover })
+    pressButton(form.render(), text().fetchModels)
+    await settle()
+    const initial = form.render()
+    expect(nodes(initial, node => node.type === Checkbox)).toHaveLength(CANDIDATE_PAGE_SIZE)
+    pressButton(initial, text().showMoreCandidates(CANDIDATE_PAGE_SIZE, total))
+    expect(nodes(form.render(), node => node.type === Checkbox)).toHaveLength(total)
   })
 })
 

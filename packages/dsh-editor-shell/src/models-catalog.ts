@@ -33,6 +33,8 @@ export type RpcResult<T> =
 const MODELS_DEV_URL = 'https://models.dev/api.json'
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 15_000
+export const FAILURE_COOLDOWN_MS = 60_000
+const STALE_WAIT_MS = 2_000
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000
 const MAX_IDS = 200
 const MAX_ID_LENGTH = 200
@@ -117,6 +119,8 @@ export type ModelsCatalogDeps = {
   cacheFile?: string
   maxBytes?: number
   ttlMs?: number
+  failureCooldownMs?: number
+  staleWaitMs?: number
   now?: () => number
 }
 
@@ -279,6 +283,8 @@ export function createModelsCatalog(deps: ModelsCatalogDeps = {}) {
   const cacheFile = deps.cacheFile ?? join(resolveShellHome(), 'cache', 'dsh-editor', 'models-dev-index.json')
   const maxBytes = deps.maxBytes ?? DEFAULT_MAX_BYTES
   const ttlMs = deps.ttlMs ?? DEFAULT_TTL_MS
+  const failureCooldownMs = deps.failureCooldownMs ?? FAILURE_COOLDOWN_MS
+  const staleWaitMs = deps.staleWaitMs ?? STALE_WAIT_MS
   const now = deps.now ?? Date.now
 
   let memory: CachedEntry | undefined
@@ -332,6 +338,10 @@ export function createModelsCatalog(deps: ModelsCatalogDeps = {}) {
       lastFailure = undefined
       await writeDiskCache({ fetchedAt: record.fetchedAt, index: record.index })
       return record
+    } catch (error) {
+      lastFailureAt = now()
+      lastFailure = error
+      throw error
     } finally {
       refreshing = undefined
     }
@@ -340,20 +350,33 @@ export function createModelsCatalog(deps: ModelsCatalogDeps = {}) {
   const ensureIndex = async (): Promise<{ entry: CachedEntry; stale: boolean }> => {
     if (memory === undefined) memory = await diskCache()
     if (memory !== undefined && now() - memory.fetchedAtMs < ttlMs) return { entry: memory, stale: false }
-    /* 刷新刚失败时,FETCH_TIMEOUT_MS 内不再打网络:批量采纳的后续
-       批次会立刻拿到同一失败或 stale 缓存,而不是再叠一次 15s 超时。 */
-    if (lastFailureAt !== undefined && now() - lastFailureAt < FETCH_TIMEOUT_MS) {
+    /* 刷新刚失败时,冷却期内不再打网络:避免 models.dev 不可达时连续叠超时。 */
+    if (lastFailureAt !== undefined && now() - lastFailureAt < failureCooldownMs) {
       if (memory !== undefined) return { entry: memory, stale: true }
       throw lastFailure
     }
-    try {
-      return { entry: await refresh(), stale: false }
-    } catch (error) {
-      lastFailureAt = now()
-      lastFailure = error
-      if (memory !== undefined) return { entry: memory, stale: true }
-      throw error
+    const pending = refresh()
+    if (memory !== undefined) {
+      /* 已有过期缓存时最多等 staleWaitMs;超时先回旧缓存,后台刷新继续落盘。 */
+      const cached = memory
+      void pending.catch(() => undefined)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        const fresh = await Promise.race([
+          pending,
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), staleWaitMs)
+          }),
+        ])
+        if (fresh !== undefined) return { entry: fresh, stale: false }
+        return { entry: cached, stale: true }
+      } catch {
+        return { entry: cached, stale: true }
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
     }
+    return { entry: await pending, stale: false }
   }
 
   const handle = async (payload: unknown, signal?: AbortSignal): Promise<RpcResult<ModelsCatalogLookupValue>> => {

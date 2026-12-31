@@ -15,7 +15,7 @@ import { safeRpcCall, type SettingsSchemaService, type ShellContext } from './sh
 import { t } from '../i18n/index.ts'
 import { failureMessage, modelFailureLabel, protocolLabel, targetLabel, text } from './settings-models-copy.ts'
 import { nativeEnvWouldReuseClearedKey, shouldDeleteCredentialOnClear, type ModelsStore as Store } from './settings-models-state.ts'
-import { ModelListEditor, lookupCatalogFacts } from './settings-models-catalog.tsx'
+import { AUTO_LOOKUP_TIMEOUT_MS, CANDIDATE_PAGE_SIZE, ModelListEditor, lookupCatalogFacts } from './settings-models-catalog.tsx'
 
 /* A loose draft object we hand to the editor. The store layer accepts plain
    records only, so the editor serializes its working copy through this type. */
@@ -657,6 +657,7 @@ export function CustomProviderCard(props: {
   const [candidates, setCandidates] = useState<DiscoveredModelView[] | undefined>(undefined)
   const [picked, setPicked] = useState<Set<string>>(() => new Set())
   const [filter, setFilter] = useState('')
+  const [visibleCandidates, setVisibleCandidates] = useState(CANDIDATE_PAGE_SIZE)
   /* 连接失败或端点返回空列表后给出手动兜底输入。 */
   const [manual, setManual] = useState(false)
   const [manualIds, setManualIds] = useState('')
@@ -701,6 +702,7 @@ export function CustomProviderCard(props: {
     setCandidates(undefined)
     setPicked(new Set())
     setFilter('')
+    setVisibleCandidates(CANDIDATE_PAGE_SIZE)
     setManual(false)
   }
   const editConnection = (setter: (value: string) => void) => (value: string): void => {
@@ -801,6 +803,7 @@ export function CustomProviderCard(props: {
       }
       setCandidates(result.value)
       setPicked(result.value.length <= 20 ? new Set(result.value.map((candidate) => candidate.id)) : new Set())
+      setVisibleCandidates(CANDIDATE_PAGE_SIZE)
       setManual(false)
       setDisplayName((current) => (current.trim() === '' ? defaultName(normalized) : current))
     } catch (error) {
@@ -841,10 +844,10 @@ export function CustomProviderCard(props: {
       let models: Record<string, unknown>[] = [...discoveredModels, ...manualAdditions]
       const ids = models.map((model) => model['id'] as string)
       const catalogRoute = pinnedRoute ?? deriveRoute(normalized, taken)
-      /* models.dev 补空字段;查询失败或未收录时仍应用文档家族推理档位兜底。 */
+      /* models.dev 补空字段;限定前端等待上限,超时或失败时仍应用文档家族推理档位兜底,不阻塞保存。 */
       let lookedUp: Record<string, CatalogFacts> = {}
       try {
-        const answer = await lookupCatalogFacts(ctx, catalogRoute, ids)
+        const answer = await lookupCatalogFacts(ctx, catalogRoute, ids, { timeoutMs: AUTO_LOOKUP_TIMEOUT_MS })
         lookedUp = answer.facts
       } catch { /* 补全失败不挡保存 */ }
       models = models.map((model) => {
@@ -1077,7 +1080,7 @@ export function CustomProviderCard(props: {
             value={filter}
             aria-label={text().filterModels}
             disabled={readOnly || busy}
-            onChange={setFilter} />
+            onChange={(value) => { setFilter(value); setVisibleCandidates(CANDIDATE_PAGE_SIZE) }} />
           <Button
             variant="secondary"
             size="sm"
@@ -1089,7 +1092,7 @@ export function CustomProviderCard(props: {
         </Flex> : null}
         <Flex asChild direction="column" gap="1" m="0" p="0">
           <ul className="models-candidate-list models-pick-list">
-          {filtered.map((candidate) => <li key={candidate.id} className="models-candidate">
+          {filtered.slice(0, visibleCandidates).map((candidate) => <li key={candidate.id} className="models-candidate">
             <Flex className="models-candidate-label" align="center" gap="2">
               <Checkbox
                 id={`model-pick-${candidate.id}`}
@@ -1106,6 +1109,14 @@ export function CustomProviderCard(props: {
           </li>)}
           </ul>
         </Flex>
+        {filtered.length > visibleCandidates ? <Button
+          variant="ghost"
+          size="sm"
+          className="models-button"
+          disabled={readOnly || busy}
+          onClick={() => setVisibleCandidates((count) => count + CANDIDATE_PAGE_SIZE)}>
+          {text().showMoreCandidates(visibleCandidates, filtered.length)}
+        </Button> : null}
         {manual ? manualInputBlock : <Button
           variant="ghost"
           size="sm"

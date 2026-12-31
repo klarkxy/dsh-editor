@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
+import { readModels } from './adapter.ts'
 import { workspaceResumeExcludedIds } from './client/root.tsx'
 import { buildNovelIndexPrompt } from './novel-index.ts'
 import { zh } from './i18n/index.ts'
@@ -77,18 +78,28 @@ describe('shell client inject', () => {
     const namespace = root.plugin({ name: 'models-namespace-provider', apply(ctx: Context) { new ModelsRemote(ctx) } })
     await namespace
     let resolved: unknown
+    let hasModelsProp: boolean | undefined
+    let viaReadModels: unknown
+    const session = {
+      sessionId: 's1',
+      projections: { faceOf: () => ({ getSnapshot: () => ({ next: { provider: 'deepseek', model: 'deepseek-chat' } }) }) },
+    } as never
     const fiber = root.plugin({
       name: 'shell-models-namespace-regression',
       inject: inject.filter((key) => key === 'remote' || key === 'remote:models'),
       async apply(ctx: Context) {
         const remote = (ctx as unknown as { remote: { models: { catalog(): Promise<unknown> } } }).remote
+        hasModelsProp = 'models' in remote
         resolved = await remote.models.catalog()
+        viaReadModels = await readModels(remote as never, session)
       },
     })
     try {
       await fiber
-      expect(catalog).toHaveBeenCalledTimes(1)
+      expect(hasModelsProp).toBe(false)
+      expect(catalog).toHaveBeenCalledTimes(2)
       expect(resolved).toMatchObject({ ok: true, value: { default: { provider: 'deepseek', model: 'deepseek-chat' } } })
+      expect(viaReadModels).toMatchObject({ ok: true, value: { current: { provider: 'deepseek', model: 'deepseek-chat' } } })
     } finally { await fiber.dispose(); await namespace.dispose() }
   })
 

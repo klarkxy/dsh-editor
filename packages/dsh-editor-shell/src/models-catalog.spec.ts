@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createModelsCatalog, factsFor, indexFromPayload, resolveShellHome, type CatalogIndex } from './models-catalog.ts'
+import { createModelsCatalog, FAILURE_COOLDOWN_MS, factsFor, indexFromPayload, resolveShellHome, type CatalogIndex } from './models-catalog.ts'
 
 /* models.dev api.json 的真实条目摘录（T:/modelsdev.json，2026-11）：deepseek
    的 effort+toggle、无 reasoning 的图像模型与只有 toggle 的档位。 */
@@ -295,19 +295,20 @@ describe('models.catalog.lookup', () => {
     })
   })
 
-  it('does not refetch within the fetch timeout after a failed refresh', async () => {
+  it('does not refetch within the failure cooldown after a failed refresh', async () => {
     const fetcher = vi.fn(async () => { throw new Error('offline') })
     const { catalog, advance } = catalogFixture({ fetcher: fetcher as unknown as typeof fetch })
     expect(await catalog.handle({ ids: ['m1'] })).toMatchObject({ ok: false, error: { code: 'network' } })
     expect(fetcher).toHaveBeenCalledTimes(1)
+    advance(15_000)
     expect(await catalog.handle({ ids: ['m2'] })).toMatchObject({ ok: false, error: { code: 'network' } })
     expect(fetcher).toHaveBeenCalledTimes(1)
-    advance(15_000 + 1)
+    advance(FAILURE_COOLDOWN_MS)
     expect(await catalog.handle({ ids: ['m3'] })).toMatchObject({ ok: false, error: { code: 'network' } })
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
-  it('reuses the last refresh failure as stale cache until the fetch timeout elapses', async () => {
+  it('reuses the last refresh failure as stale cache until the failure cooldown elapses', async () => {
     const dir = specDir()
     const cacheFile = join(dir, 'models-dev-index.json')
     const index: CatalogIndex = { acme: { m1: { contextWindow: 100 } } }
@@ -330,12 +331,43 @@ describe('models.catalog.lookup', () => {
       value: { stale: true, models: { m1: { contextWindow: 100 } } },
     })
     expect(fetcher).toHaveBeenCalledTimes(1)
-    clock += 15_000
+    clock += FAILURE_COOLDOWN_MS
     expect(await catalog.handle({ ids: ['m1'] })).toMatchObject({
       ok: true,
       value: { stale: true, models: { m1: { contextWindow: 100 } } },
     })
     expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns expired cache promptly when refresh exceeds staleWaitMs and finishes refresh in background', async () => {
+    const dir = specDir()
+    const cacheFile = join(dir, 'models-dev-index.json')
+    const oldIndex: CatalogIndex = { acme: { m1: { contextWindow: 100 } } }
+    await writeFile(cacheFile, JSON.stringify({ fetchedAt: new Date(500).toISOString(), index: oldIndex }))
+    let release!: (res: Response) => void
+    const fetcher = vi.fn(() => new Promise<Response>((resolve) => { release = resolve }))
+    const clock = 500 + 24 * 60 * 60 * 1000 + 1
+    const catalog = createModelsCatalog({
+      fetcher: fetcher as unknown as typeof fetch,
+      cacheFile,
+      staleWaitMs: 20,
+      now: () => clock,
+    })
+    const staleResult = await catalog.handle({ ids: ['m1'] })
+    expect(staleResult).toMatchObject({
+      ok: true,
+      value: { stale: true, models: { m1: { contextWindow: 100 } } },
+    })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    release(new Response(JSON.stringify({ acme: { models: { m1: { limit: { context: 2048 } } } } })))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const freshResult = await catalog.handle({ ids: ['m1'] })
+    expect(freshResult).toMatchObject({
+      ok: true,
+      value: { stale: false, models: { m1: { contextWindow: 2048 } } },
+    })
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
   it('rejects responses beyond the size bound', async () => {

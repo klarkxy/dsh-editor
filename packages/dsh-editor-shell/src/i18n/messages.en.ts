@@ -893,6 +893,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'models.foundModels': 'Found {n} models',
   'models.filterModels': 'Filter models',
   'models.manyModelsHint': 'Many models — check the ones you need.',
+  'models.showMoreCandidates': 'Show more ({shown} / {total} shown)',
   'models.addedNote': 'Added "{name}" — {n} models available.',
   'models.keyHint': 'Leave empty for services that need no key (such as a local gateway).',
   'models.localService': 'Local service (port {port})',
