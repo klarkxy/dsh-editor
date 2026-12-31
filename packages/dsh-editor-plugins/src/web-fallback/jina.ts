@@ -8,7 +8,9 @@ const JINA_TIMEOUT_MS = 20_000
 const JINA_MAX_BODY_BYTES = 5 * 1024 * 1024
 const JINA_MAX_CONTENT_CHARS = 100_000
 
-const BLOCKED_HOST_SUFFIXES = ['.local', '.internal', '.localhost', '.home.arpa', '.lan', '.intranet']
+const BLOCKED_HOST_SUFFIXES = [
+  '.local', '.internal', '.localhost', '.localdomain', '.home.arpa', '.home', '.lan', '.intranet', '.corp', '.private',
+]
 /** Query parameters that carry a secret; such URLs never leave the machine. */
 const SECRET_QUERY_KEY = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth(?:orization|[_-]?token)?|secret|password|passwd|token|key|credential|client[_-]?secret|sig(?:nature)?|x-amz-signature|x-goog-signature)$/i
 
@@ -27,7 +29,11 @@ function ipv4Octets(address: string): number[] | undefined {
   return octets.some((octet) => Number.isNaN(octet) || octet > 255) ? undefined : octets
 }
 
-/** Loopback, private, link-local, shared-address, documentation, multicast and reserved IPv4. */
+/**
+ * Loopback, private, link-local, shared-address, documentation, multicast and reserved IPv4.
+ * The 198.18.0.0/15 benchmarking range is deliberately absent: local proxies answer every hostname
+ * with a fake address from it, so counting it as local would keep every page on the local fetcher.
+ */
 function isLocalIpv4(octets: number[]): boolean {
   const [a, b] = octets as [number, number, number, number]
   if (a === 0 || a === 10 || a === 127 || a >= 224) return true
@@ -35,7 +41,7 @@ function isLocalIpv4(octets: number[]): boolean {
   if (a === 169 && b === 254) return true
   if (a === 172 && b >= 16 && b <= 31) return true
   if (a === 192 && (b === 0 || b === 168)) return true
-  if (a === 198 && (b === 18 || b === 19 || b === 51)) return true
+  if (a === 198 && b === 51) return true
   if (a === 203 && b === 0) return true
   return false
 }
@@ -101,7 +107,8 @@ export function isLocalAddress(address: string): boolean {
  * Whether a URL may leave the machine for the third-party reader. Non-http(s) URLs, URLs carrying
  * credentials or a secret query parameter, IP literals, single-label and intranet-style hosts, and
  * hostnames that resolve to a local or private address stay local. A hostname that cannot be
- * resolved stays local too.
+ * resolved stays local too. A fake address from 198.18.0.0/15 (what local proxies answer with) says
+ * nothing about the host, so the hostname-shape rules stay the only gate there.
  */
 export async function canForwardToReader(rawUrl: string, resolve: HostResolver = systemResolver): Promise<boolean> {
   let url: URL

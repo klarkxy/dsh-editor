@@ -293,6 +293,10 @@ describe('Jina reader', () => {
       'http://box.home.arpa/',
       'http://nas.lan/',
       'http://intranet.intranet/',
+      'http://localhost.localdomain/',
+      'http://nas.home/',
+      'http://wiki.corp/',
+      'http://db.private/',
       'http://localhost./',
       'http://jenkins/job/build',
       'https://example.com/page?token=abc',
@@ -322,6 +326,11 @@ describe('Jina reader', () => {
     for (const [url, resolve] of cases) expect(await canForwardToReader(url, resolve), url).toBe(false)
     const publicResolver: HostResolver = async () => ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']
     expect(await canForwardToReader('https://public.example.com/', publicResolver)).toBe(true)
+    // A local proxy answers every hostname with a fake address, which says nothing about the host.
+    const fakeResolver: HostResolver = async () => ['198.18.6.91']
+    expect(await canForwardToReader('https://public.example.com/', fakeResolver)).toBe(true)
+    expect(await canForwardToReader('http://jenkins/job/build', fakeResolver)).toBe(false)
+    expect(await canForwardToReader('http://nas.lan/', fakeResolver)).toBe(false)
   })
 
   it('classifies local and public addresses', () => {
@@ -333,7 +342,7 @@ describe('Jina reader', () => {
       expect(isLocalAddress(address), address).toBe(true)
     }
     for (const address of [
-      '93.184.216.34', '8.8.8.8', '172.32.0.1', '192.169.1.1',
+      '93.184.216.34', '8.8.8.8', '172.32.0.1', '192.169.1.1', '198.18.6.91', '198.19.255.255',
       '2606:2800:220:1:248:1893:25c8:1946', '::ffff:93.184.216.34',
     ]) {
       expect(isLocalAddress(address), address).toBe(false)

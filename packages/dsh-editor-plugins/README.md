@@ -15,7 +15,7 @@
 `dsh-editor-plugins/web-fallback` 是宿主插件，在 `ctx.web` 上注册搜索提供者 `editor-web` 与读取提供者 `editor-web-fetch`；桌面 profile 的网络接缝已钉到这两个 id（见 `apps/desktop/resources/profile/cordis.patch.yml` 的 `web` 行）。
 
 - 搜索：`llmProvider` 为 `deepseek-official` 或 `deepseek-account` 时先尝试 `deepseek-official`，再尝试 `deepseek-search-api`；其他路由顺序相反。候选已注册、可用且 `ready()` 没有返回 `false` 时直接委托，结果原样返回。官方搜索不可用时改用 DuckDuckGo Lite（`https://lite.duckduckgo.com/lite/`，无需 API Key），并在 `content` 中注明结果来自 DuckDuckGo；遇到 DuckDuckGo 人机验证（HTTP 202 或 `anomaly.js` / `anomaly-modal`）报 `WEB_PROVIDER_CHALLENGE`。
-- 读取：任一官方搜索提供者可用且 `ready(undefined)` 没有返回 `false` 时，委托给官方 `http` 读取提供者。未连接时先请求 r.jina.ai（要求 HTTP 2xx、`code === 200` 且 `data.content` 非空，正文上限约 10 万字符）；解析到本机或内网地址的主机名、单标签主机名、IP 字面量、带凭据（用户名密码或密钥参数）的 URL 不转发给第三方，直接交给 `http`；阅读器失败时回退到 `http`，调用方取消则以 `WEB_ABORTED` 结束。
+- 读取：任一官方搜索提供者可用且 `ready(undefined)` 没有返回 `false` 时，委托给官方 `http` 读取提供者。未连接时先请求 r.jina.ai（要求 HTTP 2xx、`code === 200` 且 `data.content` 非空，正文上限约 10 万字符）；解析到本机或内网地址的主机名、单标签主机名、IP 字面量、带凭据（用户名密码或密钥参数）的 URL 不转发给第三方，直接交给 `http`；解析器对所有域名都返回 fake-ip 地址 198.18.0.0/15 时（本地代理常见）地址判断不成立，只按主机名形态拦截；阅读器失败时回退到 `http`，调用方取消则以 `WEB_ABORTED` 结束。
 - 官方提供者注册表从 `ctx.web` 的私有 `searchProviders` / `fetchProviders` Map 读取；运行时结构不符时按「官方未连接」处理，并通过 `ctx.logger.warn` 记录一次警告。
 
 ## 架构指针
