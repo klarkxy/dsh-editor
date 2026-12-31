@@ -25,7 +25,7 @@ import { getLocale, subscribeLocale, t } from '../i18n/index.ts'
 export type SettingsRenderSlot = (
   key: string,
   owner?: object,
-  opts?: { only?: string; entryKey?: string },
+  opts?: { only?: string; entryKey?: string; children?: ReactNode },
 ) => ReactNode
 
 import { officialSettingsStamp, projectOfficialSettingsSections, isLocaleSource, isSlotLedger, readService, type LocaleRevisionSource, type OfficialSettingsSection, type SlotLedger } from '../model/settings-plugins.ts'

@@ -12,6 +12,7 @@ import {
   sanitizeOutlinePrompt,
   earliestLoadedSeq,
 } from './chat-outline-stats.ts'
+import { buildEditorTurnEnvelope } from './turn-context.ts'
 
 describe('parseTurnOutline & formatOutlineState', () => {
   it('returns unavailable when the projection is missing or non-array', () => {
@@ -64,6 +65,41 @@ describe('parseTurnOutline & formatOutlineState', () => {
         { turn: 2, seq: 10, prompt: '下一章怎么写', response: '从港口冲突起笔。', loaded: true },
       ],
     })
+  })
+
+  it('shows the author request of an editor envelope, also from a truncated official preview', () => {
+    const envelope = JSON.stringify({
+      schema: 'dsh-editor.project-context',
+      version: 4,
+      user_request: '接着写',
+      active_path: '正文/001.md',
+      active_document: { status: 'changed', unsaved: true, changes: [{ line: 2, removed: '二', added: '二改' }] },
+    })
+    expect(sanitizeOutlinePrompt(envelope)).toBe('接着写')
+    expect(sanitizeOutlinePrompt(envelope.slice(0, envelope.indexOf(',"active_path"')))).toBe('接着写')
+    expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_req')).toBe('')
+    /* 官方预览把信封截断在请求内部时，显示已经露出的部分。 */
+    expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_request":"接着写下一段，')).toBe('接着写下一段，')
+    expect(sanitizeOutlinePrompt('{"schema":"dsh-editor.project-context","version":4,"user_request":"第一行\\n第二行')).toBe('第一行 第二行')
+    expect(sanitizeOutlinePrompt('第一轮提问')).toBe('第一轮提问')
+    expect(sanitizeOutlinePrompt({ schema: 'dsh-editor.project-context' })).toBe('')
+  })
+
+  it('leaves author text that merely looks like an envelope alone', () => {
+    expect(sanitizeOutlinePrompt('{"user_request":"接着写"} 这种写法对吗？')).toBe('{"user_request":"接着写"} 这种写法对吗？')
+    expect(sanitizeOutlinePrompt('{"user_request":"C:\\path"}')).toBe('{"user_request":"C:\\path"}')
+    expect(sanitizeOutlinePrompt('{"user_request":"未闭合')).toBe('{"user_request":"未闭合')
+  })
+
+  it('shows the request from the 49-character preview the official outline keeps of a per-turn envelope', () => {
+    const wire = JSON.stringify(buildEditorTurnEnvelope({
+      userRequest: '接着写下一段',
+      document: { path: '正文/001.md', text: '一\n二改', savedText: '一\n二' },
+      baseline: '一\n二',
+    }))
+    expect(wire.startsWith('{"user_request":"接着写下一段"')).toBe(true)
+    const preview = `${wire.slice(0, 49).trimEnd()}…`
+    expect(sanitizeOutlinePrompt(preview)).toBe('接着写下一段')
   })
 })
 

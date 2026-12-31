@@ -71,7 +71,7 @@ defineStyles('dsh.surfaces', 'dsh-editor', `
 .radix-themes .paper-input .cm-editor { width: 100%; height: 100%; background: transparent; }
 .radix-themes .paper-input .cm-scroller {
   justify-content: flex-start;
-  font-family: var(--paper-font-family, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif);
+  font-family: var(--paper-font-family, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif);
 }
 .radix-themes .paper-input .cm-content {
   width: 100%;

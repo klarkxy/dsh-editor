@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Box, ChevronRightIcon, EmptyState, ListRow, ToolIcon } from '../ui/index.ts'
-import type { SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
+import type { EditorSessionReference, SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
 import type { CompletionPreference, EditorCoreHandle, EditorCoreStatus } from 'dsh-manuscript/client/editor-core'
 import { CENTER_OVERLAYS_SLOT, SIDEBAR_TOOLS_SLOT } from '../root-registration.ts'
 import type { ShellCommandRegistry, ShellProposalCardProps, ShellToolSeatContext } from '../seats.ts'
@@ -11,6 +11,7 @@ import { ShellErrorBoundary } from './components.tsx'
 import { Chat, ProposalCard } from './chat.tsx'
 import { Editor } from './editor.tsx'
 import type { SearchHit } from '../model/search-panel.ts'
+import type { ActiveDocumentSnapshot } from '../model/turn-context.ts'
 import type { SettingsRenderSlot } from './settings.tsx'
 
 /* 工作区三栏拆成模块级 memo 组件：侧栏搜索输入、面板拖拽、editorDirty 翻转等
@@ -170,7 +171,9 @@ export const ChatColumn = memo(function ChatColumn(props: {
   workspaceId?: WorkspaceId
   activePath?: string
   getActiveDocTitle?(): string | undefined
+  getActiveDocument?(): ActiveDocumentSnapshot | undefined
   renderSlot?: SettingsRenderSlot
+  sessionRef?: EditorSessionReference | null
   hidden: boolean
   overlay?: boolean
   onConfigure(): void
@@ -192,7 +195,9 @@ export const ChatColumn = memo(function ChatColumn(props: {
         workspaceId={props.workspaceId}
         activePath={props.activePath}
         getActiveDocTitle={props.getActiveDocTitle}
+        getActiveDocument={props.getActiveDocument}
         renderSlot={props.renderSlot}
+        sessionRef={props.sessionRef}
         hidden={props.hidden}
         overlay={props.overlay}
         onConfigure={props.onConfigure}

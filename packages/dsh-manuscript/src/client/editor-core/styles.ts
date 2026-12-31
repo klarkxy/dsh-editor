@@ -32,7 +32,7 @@ const editorCoreTokens = `
 ${radixFallbackTokens}
 :root {
   --paper-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
-  --paper-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+  --paper-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
   --paper-mono: var(--code-font-family);
   --paper-font-size: 17px;
   --paper-line-height: 1.9;

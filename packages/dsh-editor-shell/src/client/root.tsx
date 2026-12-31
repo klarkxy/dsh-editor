@@ -18,12 +18,13 @@ import { registerEditorWorkspaceShortcuts } from './official-shortcuts.ts'
 import { OfficialSurfaceProvider, OfficialOverlays, type OfficialRootProps } from './official-surfaces.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SettingsScope, SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
+import type { EditorSessionReference, SettingsScope, SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
 import { normalizeAuthorMemory, normalizeAuthorPreferences } from '../author-preferences.ts'
 import { documentDirectory, exportDirectoryOf, isManuscriptChapterPath, normalizeProjectDirectory, sortChapterPaths, sortDocumentPaths } from '../project-files.ts'
 import { EXTENSIONS_SLOT, PLUGINS_SETTINGS_SLOT, SIDEBAR_TOOLS_SLOT, ZHIHU_SETTINGS_SLOT } from '../root-registration.ts'
 import { matchRegistryShortcut, registryPaletteItems, type ShellCommandRegistry, type ShellProposalCardProps, type ShellRange, type ShellToolSeatContext } from '../seats.ts'
 import { writingPreferences, writingTypography, type WritingMigration, type WritingPreferences } from '../writing-settings.tsx'
+import type { ActiveDocumentSnapshot } from '../model/turn-context.ts'
 import { tokenStyles } from '../design-system/tokens.ts'
 import { collectStyles, defineStyles } from '../design-system/layers.ts'
 /* 副作用注册：所属 sheet 自挂 dsh.* 层（design-system-spec §4），
@@ -106,6 +107,20 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   const fileSessionId = workspaceOpen.kind === 'ready' ? workspaceSession?.sessionId : undefined
   const fileSession: SessionFace | undefined = workspaceOpen.kind === 'ready' ? workspaceSession : undefined
   const chatSession = session ?? fileSession
+  /* 聊天会话引用：深视图围栏/卡片渲染时需由 SessionProvider 接管当前会话，
+     与官方输入区一致走 sessions.retain；切换会话时释放旧引用。 */
+  const chatSessionId = chatSession?.sessionId
+  const [chatSessionRef, setChatSessionRef] = useState<EditorSessionReference | null>(null)
+  useEffect(() => {
+    if (!chatSessionId) {
+      setChatSessionRef(null)
+      return
+    }
+    const next = ctx.sessions.retain(chatSessionId, { source: 'workspaceOperation' })
+    setChatSessionRef(next)
+    return () => { next.release() }
+  }, [ctx, chatSessionId])
+  const activeChatSessionRef = chatSessionRef?.sessionId === chatSessionId ? chatSessionRef : null
   const fileSessionIdRef = useRef<SessionId | undefined>(fileSessionId)
   fileSessionIdRef.current = fileSessionId
   const openWorkspaceId = workspaceOpen.kind === 'ready' ? workspaceOpen.workspaceId : undefined
@@ -214,6 +229,16 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
     const text = handle?.getText() || handle?.getDocument()?.text || ''
     return readableDocumentTitle(path, text)
   }, [path, editorHandleRef])
+  /* 搭档在作者点发送时读取：实时缓冲区（含未保存改动）与已存盘文本。
+     路径与会话取自 ref，不依赖闭包；句柄仍持有上一篇文档时不带上下文，
+     避免把别的文档或别的作品的同名路径报给搭档。 */
+  const getActiveDocument = useCallback((): ActiveDocumentSnapshot | undefined => {
+    const handle = editorHandleRef.current
+    const doc = handle?.getDocument()
+    const latest = latestDocRef.current
+    if (!handle || !doc || !latest.path || doc.path !== latest.path || doc.sessionId !== latest.fileSessionId) return undefined
+    return { path: doc.path, text: handle.getText(), savedText: doc.text }
+  }, [editorHandleRef, latestDocRef])
   const fileActions = useRootFileActions({ ctx, fileSession, workspaceOpen, path, setPath, setReferencePreviewPath, editorDirty, editorDirtyRef,
     chapterFiles, openDocument, setWorkbenchNote, setTreeRevision, setContentRevision,
     setTreeExpansionPath, saveEditorBeforeAction, openWorkspaceId })
@@ -835,7 +860,9 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
                 workspaceId={currentWorkspace?.workspaceId}
                 activePath={path}
                 getActiveDocTitle={getActiveDocTitle}
+                getActiveDocument={getActiveDocument}
                 renderSlot={renderSlot}
+                sessionRef={activeChatSessionRef}
                 hidden={!assistantVisible || layout.aux.tab !== 'partner'}
                 overlay={false}
                 onConfigure={configureChatModel}

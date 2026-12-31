@@ -57,6 +57,8 @@
 - id: skill-filesystem
   name: '@deepseek-ai/dsh-skill-filesystem'
   config:
+    # Only this preset's writing skills load; project and user skill roots stay out of the writing partner.
+    includeDefaultRoots: false
     customSkillDirs:
       - !!js "process.getBuiltinModule('node:url').fileURLToPath(new URL('skills/', baseUrl))"
 

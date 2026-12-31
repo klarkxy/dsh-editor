@@ -16,7 +16,7 @@ export type RootSlots = { register: (spec: {
   id: string
   priority: number
   label: string
-  children: Record<string, { kind: 'list' | 'keyed' | 'single'; scope: 'root' | 'session' }>
+  children: Record<string, { kind: 'list' | 'keyed' | 'single' | 'hoc'; scope: 'root' | 'session' }>
 }, render: unknown) => unknown }
 
 /** The package deliberately wins the public root slot; no layout/conversation internals are imported. */
@@ -29,6 +29,8 @@ export function registerRoot(ctx: Context & { slots: RootSlots }, render: (props
     // Editor is the sole layout owner; official plugins retain their own child slots.
     children: {
       [OFFICIAL_INPUT_SLOT]: { kind: 'single', scope: 'session' },
+      /* Language-keyed HOC layers around one Chat Markdown fence (deep-view and peers). */
+      'conversation.chat.markdown.fence': { kind: 'hoc', scope: 'session' },
       /* Official plugin contributions the retired ui-plugin-manager hosted:
          the editor's own plugin pages now own the same nine child slots. */
       'plugins.add.actions': { kind: 'list', scope: 'root' },

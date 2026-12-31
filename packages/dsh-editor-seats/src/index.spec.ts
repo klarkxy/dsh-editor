@@ -100,4 +100,21 @@ describe('shell message-card registry', () => {
     registry.register({ ...card, render: () => null })
     expect(listener).toHaveBeenCalledTimes(2)
   })
+
+  it('finds a registered card by presentation owner and drops it on dispose', () => {
+    const registry = createMessageCardRegistry()
+    expect(registry.getByOwner('dsh-deep-view')).toBeUndefined()
+    const view = { toolName: 'show_view', owners: ['dsh-deep-view'], render: () => null }
+    const canvas = { toolName: 'show_canvas', owners: ['deep-view/canvas'], render: () => null }
+    const disposeView = registry.register(view)
+    const disposeCanvas = registry.register(canvas)
+    expect(registry.getByOwner('dsh-deep-view')).toBe(view)
+    expect(registry.getByOwner('deep-view/canvas')).toBe(canvas)
+    expect(registry.getByOwner('deep-view/unknown')).toBeUndefined()
+    disposeView()
+    expect(registry.getByOwner('dsh-deep-view')).toBeUndefined()
+    expect(registry.getByOwner('deep-view/canvas')).toBe(canvas)
+    disposeCanvas()
+    expect(registry.getByOwner('deep-view/canvas')).toBeUndefined()
+  })
 })

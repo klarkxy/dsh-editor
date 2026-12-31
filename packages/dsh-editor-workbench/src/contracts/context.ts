@@ -85,6 +85,36 @@ export type ProjectContextEnvelopeV2 = {
 export type EditorTaskEnvelope = { schema: typeof PROJECT_CONTEXT_SCHEMA; version: 3; user_request: string; active_path?: string }
 export type TaskContextCompilation = { envelope: EditorTaskEnvelope; serialized: string; receipt: ProjectContextReceiptBundle }
 export type ProjectContextEnvelope = ProjectContextEnvelopeV1 | ProjectContextEnvelopeV2
+
+/** Per-turn envelope: the author request plus what changed in the open document since the previous turn. */
+export const EDITOR_TURN_ENVELOPE_VERSION = 4
+/** Budget for injected changes across all hunks; overflow is flagged so the model reads the file instead. */
+export const EDITOR_TURN_MAX_CHARS = 24_000
+export type EditorTurnChange = {
+  /** 1-based line in the current document where the change begins. */
+  line: number
+  /** Text that was there before this turn; empty for a pure insertion. */
+  removed: string
+  /** Text that is there now; empty for a pure deletion. */
+  added: string
+}
+export type EditorTurnStatus = 'changed' | 'unchanged' | 'unknown'
+export type EditorTurnDocument = {
+  status: EditorTurnStatus
+  /** The editor buffer holds changes that are not on disk yet. */
+  unsaved: boolean
+  /** Present only when `status` is `changed`. */
+  changes?: EditorTurnChange[]
+  /** Some changes were left out to stay within the budget. */
+  truncated?: boolean
+}
+export type EditorTurnEnvelope = {
+  schema: typeof PROJECT_CONTEXT_SCHEMA
+  version: typeof EDITOR_TURN_ENVELOPE_VERSION
+  user_request: string
+  active_path?: string
+  active_document?: EditorTurnDocument
+}
 export type ProjectContextReadResult =
   | { ok: true; value: { text: string; version: string } }
   | { ok: false; error?: { code?: string; message?: string } }
@@ -507,15 +537,50 @@ function validateV2(envelope: ProjectContextEnvelopeV2): boolean {
   return dynamicTotal <= WORLDBOOK_MAX_TOTAL_CHARS
 }
 
-export function parseProjectContextEnvelope(text: string): ProjectContextEnvelope | EditorTaskEnvelope | undefined {
+export function isEditorDocumentPath(value: unknown): value is string {
+  return typeof value === 'string' && !!value && /\.(md|txt)$/i.test(value) && !/^[\\/]|^[a-z]:/i.test(value)
+    && !/[\\\u0000-\u001f]/.test(value) && !value.split('/').some(part => !part || part.startsWith('.'))
+}
+
+function isEditorTurnDocument(value: unknown): value is EditorTurnDocument {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const doc = value as Partial<EditorTurnDocument>
+  if (Object.keys(doc).some(key => !['status', 'unsaved', 'changes', 'truncated'].includes(key))) return false
+  if (doc.status !== 'changed' && doc.status !== 'unchanged' && doc.status !== 'unknown') return false
+  if (typeof doc.unsaved !== 'boolean') return false
+  if (doc.truncated !== undefined && typeof doc.truncated !== 'boolean') return false
+  if (doc.status !== 'changed') return doc.changes === undefined && doc.truncated === undefined
+  if (!Array.isArray(doc.changes) || doc.changes.length === 0) return false
+  let total = 0
+  for (const item of doc.changes) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false
+    const change = item as Partial<EditorTurnChange>
+    if (Object.keys(change).some(key => !['line', 'removed', 'added'].includes(key))) return false
+    if (typeof change.line !== 'number' || !Number.isSafeInteger(change.line) || change.line < 1) return false
+    if (typeof change.removed !== 'string' || typeof change.added !== 'string') return false
+    if (!change.removed && !change.added) return false
+    total += change.removed.length + change.added.length
+  }
+  return total <= EDITOR_TURN_MAX_CHARS
+}
+
+export function parseProjectContextEnvelope(text: string): ProjectContextEnvelope | EditorTaskEnvelope | EditorTurnEnvelope | undefined {
   let value: unknown
   try { value = JSON.parse(text) } catch { return undefined }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const task = value as Partial<EditorTaskEnvelope>
-  if (task.schema === PROJECT_CONTEXT_SCHEMA && task.version === 3) {
+  const record = value as Record<string, unknown>
+  if (record.schema === PROJECT_CONTEXT_SCHEMA && record.version === 3) {
+    const task = record as Partial<EditorTaskEnvelope>
     if (typeof task.user_request !== 'string' || Object.keys(task).some(key => !['schema', 'version', 'user_request', 'active_path'].includes(key))) return undefined
-    if (task.active_path !== undefined && (typeof task.active_path !== 'string' || !task.active_path || !/\.(md|txt)$/i.test(task.active_path) || /^[\\/]|^[a-z]:/i.test(task.active_path) || /[\\\u0000-\u001f]/.test(task.active_path) || task.active_path.split('/').some(part => !part || part.startsWith('.')))) return undefined
+    if (task.active_path !== undefined && !isEditorDocumentPath(task.active_path)) return undefined
     return task as EditorTaskEnvelope
+  }
+  if (record.schema === PROJECT_CONTEXT_SCHEMA && record.version === EDITOR_TURN_ENVELOPE_VERSION) {
+    const turn = record as Partial<EditorTurnEnvelope>
+    if (typeof turn.user_request !== 'string' || Object.keys(turn).some(key => !['schema', 'version', 'user_request', 'active_path', 'active_document'].includes(key))) return undefined
+    if (turn.active_path !== undefined && !isEditorDocumentPath(turn.active_path)) return undefined
+    if (turn.active_document !== undefined && (!turn.active_path || !isEditorTurnDocument(turn.active_document))) return undefined
+    return turn as EditorTurnEnvelope
   }
   const envelope = value as Partial<ProjectContextEnvelope>
   if (envelope.schema !== PROJECT_CONTEXT_SCHEMA || typeof envelope.user_request !== 'string') return undefined
@@ -533,8 +598,8 @@ export function parseProjectContextEnvelope(text: string): ProjectContextEnvelop
   return undefined
 }
 
-export function projectContextReceipt(envelope: ProjectContextEnvelope | EditorTaskEnvelope): ProjectContextReceiptBundle {
-  if (envelope.version === 3) return { sources: [] }
+export function projectContextReceipt(envelope: ProjectContextEnvelope | EditorTaskEnvelope | EditorTurnEnvelope): ProjectContextReceiptBundle {
+  if (envelope.version === 3 || envelope.version === EDITOR_TURN_ENVELOPE_VERSION) return { sources: [] }
   return {
     sources: stripText(envelope.project_context.sources),
     ...(envelope.version === PROJECT_CONTEXT_CURRENT_VERSION ? { scan: envelope.project_context.scan } : {}),
