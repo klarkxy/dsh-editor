@@ -335,6 +335,9 @@ describe('Jina reader', () => {
       'https://example.com/login?redirect_uri=https%3A%2F%2Fuser%3Apass%40app.example.com%2F',
       'https://example.com/go?next=%2F%E6%96%87%E6%A1%A3%3Faccess_token%3Dabc',
       'https://example.com/go?next=%2Fmy%20page%3Faccess_token%3Dabc',
+      'https://example.com/login?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback%3Faccess+token%3Dabc',
+      'https://example.com/go?next=%2Fhome%253Ftoken%253Dabc%25',
+      'https://example.com/login?redirect_uri=https%2525253A%2525252F%2525252Fapp.example.com%2525252Fcallback%2525253Faccess_token%2525253Dabc',
       // Prose that holds a question mark and a short name reads as a nested parameter and stays local.
       'https://example.com/search?q=why+is+this+error%3Fcode%3D403',
       'not a url',

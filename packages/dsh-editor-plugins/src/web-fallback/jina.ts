@@ -28,9 +28,9 @@ const SECRET_SHORT_NAMES = new Set(['key', 'sig', 'code', 'sid', 'pin', 'hash', 
 /** A JSON Web Token anywhere in a value, whatever the parameter is called. */
 const JWT_IN_TEXT = /(?:^|[^A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]*(?![A-Za-z0-9_-])/
 /** A parameter name followed by `=`, at the start of a value or after a query, fragment or matrix delimiter. */
-const PARAMETER_IN_TEXT = /(?:^|[?&#;])([A-Za-z0-9_.-]+)=/g
-/** User information in an address, such as `https://user:pass@host`. */
-const URL_USER_INFO = /\/\/[^/?#\s]*:[^/?#\s]*@/
+const PARAMETER_IN_TEXT = /(?:^|[?&#;])([A-Za-z0-9_.+ -]+)=/g
+/** An address authority that ends at `@`; it carries user information when it also holds a colon. */
+const AUTHORITY_IN_TEXT = /\/\/[^/?#\s@]*@/g
 /** How many times a percent-encoded value is decoded and searched again. */
 const MAX_DECODE_PASSES = 3
 
@@ -54,6 +54,31 @@ function nameCarriesSecret(key: string): boolean {
   return false
 }
 
+/** Decode one layer of percent-encoding; a stray percent sign stays the character it is. */
+function decodeOnce(text: string): string | undefined {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    try {
+      return decodeURIComponent(text.replace(/%(?![0-9A-Fa-f]{2})/g, '%25'))
+    } catch {
+      return undefined
+    }
+  }
+}
+
+/** Whether one text holds a JWT, an address with user information, or a parameter whose name marks a secret. */
+function textCarriesSecret(text: string): boolean {
+  if (JWT_IN_TEXT.test(text)) return true
+  for (const match of text.matchAll(AUTHORITY_IN_TEXT)) {
+    if (match[0].includes(':')) return true
+  }
+  for (const match of text.matchAll(PARAMETER_IN_TEXT)) {
+    if (nameCarriesSecret(match[1]!)) return true
+  }
+  return false
+}
+
 /**
  * Whether one parameter value carries a secret: a JWT, an address with user information, or a
  * parameter whose name marks a secret behind a query, fragment or matrix delimiter. A value that is
@@ -63,19 +88,11 @@ function nameCarriesSecret(key: string): boolean {
  */
 function valueCarriesSecret(value: string): boolean {
   let text = value
-  for (let pass = 0; pass < MAX_DECODE_PASSES; pass += 1) {
-    if (JWT_IN_TEXT.test(text) || URL_USER_INFO.test(text)) return true
-    for (const match of text.matchAll(PARAMETER_IN_TEXT)) {
-      if (nameCarriesSecret(match[1]!)) return true
-    }
-    if (!text.includes('%')) return false
-    let decoded: string
-    try {
-      decoded = decodeURIComponent(text)
-    } catch {
-      return false
-    }
-    if (decoded === text) return false
+  for (let pass = 0; pass <= MAX_DECODE_PASSES; pass += 1) {
+    if (textCarriesSecret(text)) return true
+    if (pass === MAX_DECODE_PASSES) return false
+    const decoded = decodeOnce(text)
+    if (decoded === undefined || decoded === text) return false
     text = decoded
   }
   return false
