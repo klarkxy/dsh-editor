@@ -39,6 +39,28 @@ describe('HandoffCoordinator concurrency, cancellation, and disposal guards', ()
     await rm(root, { recursive: true, force: true })
   })
 
+  it('replaces prior recaps for the segment and rejects results overtaken by a completed turn', async () => {
+    const coordinator = new HandoffCoordinator()
+    const events = [userEvent(1, '第一轮')]
+    const prepare = (text: string, resume = false) => coordinator.prepare({
+      root, sessionId: 's1', sessionRunning: () => false,
+      acquireSession: async () => ({ session: makeLiveSession('s1'), release() {} }),
+      readEvents: async () => events,
+      summarize: async () => {
+        if (resume) events.push(userEvent(4, '新要求'), assistantEvent(5, '新回复'))
+        return { recap: text, handoff: text, provider: 'p', model: 'm' }
+      },
+    })
+    await prepare('第一轮')
+    events.push(userEvent(2, '第二轮'))
+    await prepare('第二轮')
+    events.push(userEvent(3, '第三轮'))
+    expect(await prepare('过时', true)).toEqual({ status: 'skipped', reason: 'busy' })
+    const state = await loadBotState(root)
+    expect(state.recaps).toEqual([expect.objectContaining({ afterSeq: 2, text: '第二轮' })])
+    expect(state.handoff).toMatchObject({ coversThroughSeq: 2, summary: '第二轮' })
+  })
+
   it('prevents pre-flight prepare() from starting a job or writing state after dispose() or cancel(sessionId) (#12)', async () => {
     const coordinator = new HandoffCoordinator()
     const events = [userEvent(1, '写一段'), assistantEvent(2, '写好了')]

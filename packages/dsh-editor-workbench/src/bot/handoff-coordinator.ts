@@ -15,9 +15,9 @@ export interface HandoffPrepareRequest {
   readonly root: string
   readonly signal?: AbortSignal
   readonly isDisposed?: () => boolean
-  /** Optional `turn/end` seq (idle recap only); kept separate from `lastMessageSeq`. */
+  /** Post-turn event sequence, distinct from the last visible message sequence. */
   readonly turnEndSeq?: number
-  /** Optional pre-LLM validation gate (e.g. idle recap eligibility and TTL window). */
+  /** Recheck eligibility immediately before the side request. */
   readonly beforeSummarize?: (session: Session) => boolean
   readonly acquireSession: () => Promise<{ session: Session; release(): void } | undefined>
   readonly sessionRunning: (sessionId: string) => Promise<boolean> | boolean
@@ -65,6 +65,7 @@ interface CommittedRecord {
  */
 export class HandoffCoordinator {
   private readonly inflight = new Map<string, InflightJob>()
+  private readonly pending = new Map<string, { root: string; promise: Promise<HandoffPrepareResult> }>()
   private readonly sessionGeneration = new Map<string, number>()
   private readonly recentCommitted = new Map<string, CommittedRecord>()
   private readonly lifecycle = new AbortController()
@@ -74,12 +75,6 @@ export class HandoffCoordinator {
     return this.inflight.has(sessionId)
   }
 
-  getInflight(sessionId: string): { coversThroughSeq: number; promise: Promise<HandoffPrepareResult> } | undefined {
-    const job = this.inflight.get(sessionId)
-    if (!job || job.controller.signal.aborted || this.disposed) return undefined
-    return { coversThroughSeq: job.coversThroughSeq, promise: job.promise }
-  }
-
   getRecentCommitted(sessionId: string): CommittedRecord | undefined {
     return this.recentCommitted.get(sessionId)
   }
@@ -87,6 +82,7 @@ export class HandoffCoordinator {
   /** Abort and detach any active in-flight summary for `sessionId` and invalidate pre-flight prepares. */
   cancel(sessionId: string): void {
     this.bumpGeneration(sessionId)
+    this.pending.delete(sessionId)
     const job = this.inflight.get(sessionId)
     if (!job) return
     this.inflight.delete(sessionId)
@@ -106,7 +102,26 @@ export class HandoffCoordinator {
     this.inflight.clear()
   }
 
-  async prepare(req: HandoffPrepareRequest): Promise<HandoffPrepareResult> {
+  /** Include the preflight reads before a model job has registered its coverage. */
+  pendingFor(sessionId: string, root: string, lastSeq: number): Promise<HandoffPrepareResult> | undefined {
+    if (this.disposed) return undefined
+    const job = this.inflight.get(sessionId)
+    if (job && !job.controller.signal.aborted) {
+      return job.root === root && job.coversThroughSeq === lastSeq ? job.promise : undefined
+    }
+    const pending = this.pending.get(sessionId)
+    return pending?.root === root ? pending.promise : undefined
+  }
+
+  prepare(req: HandoffPrepareRequest): Promise<HandoffPrepareResult> {
+    const promise = this.prepareOnce(req).finally(() => {
+      if (this.pending.get(req.sessionId)?.promise === promise) this.pending.delete(req.sessionId)
+    })
+    this.pending.set(req.sessionId, { root: req.root, promise })
+    return promise
+  }
+
+  private async prepareOnce(req: HandoffPrepareRequest): Promise<HandoffPrepareResult> {
     if (this.disposed || this.lifecycle.signal.aborted) return { status: 'skipped', reason: 'aborted' }
     const startGen = this.generationOf(req.sessionId)
     const callerAborted = () => (
@@ -335,9 +350,8 @@ export class HandoffCoordinator {
 
   /**
    * Evaluate whether at least one live waiter permits invoking the LLM.
-   * Explicit callers (without `beforeSummarize`) are checked first so an expired
-   * idle-recap window never blocks or spuriously reschedules when an explicit
-   * `bot.prepareHandoff` caller is sharing the job.
+   * Explicit callers (without `beforeSummarize`) can share the job even if
+   * the background caller no longer meets its eligibility criteria.
    */
   private canInvokeSummarize(job: InflightJob, session: Session): boolean {
     const guarded: Waiter[] = []
@@ -435,6 +449,13 @@ export class HandoffCoordinator {
       }
       if (isAborted()) return { status: 'skipped', reason: 'aborted' }
 
+      const fresh = await req.readEvents(req.sessionId).catch(() => undefined)
+      if (isAborted()) return { status: 'skipped', reason: 'aborted' }
+      if (!fresh) return { status: 'skipped', reason: 'failed' }
+      if (transcriptRows(fresh).at(-1)?.seq !== lastMessageSeq || fresh.some((event) =>
+        event.seq > lastEventSeq && (event.type === 'turn/start' || event.type === 'user/message')
+      )) return { status: 'skipped', reason: 'busy' }
+
       const createdAt = (req.now ?? Date.now)()
       const recap: BotRecap = { sessionId: req.sessionId, afterSeq: lastMessageSeq, text: summary.recap, createdAt }
       state.handoff = {
@@ -445,7 +466,7 @@ export class HandoffCoordinator {
         provider: summary.provider,
         model: summary.model,
       }
-      state.recaps = [...state.recaps, recap].slice(-50)
+      state.recaps = [...state.recaps.filter((item) => item.sessionId !== req.sessionId), recap].slice(-50)
       this.recordCommitted(req.sessionId, req.root, lastMessageSeq, lastEventSeq)
       return {
         status: 'committed',

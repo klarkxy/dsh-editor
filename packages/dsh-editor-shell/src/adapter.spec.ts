@@ -100,6 +100,33 @@ describe('DSH snapshot adapter', () => {
     expect(otherTool.toolName).toBe('write')
     expect(otherTool.result).toBeUndefined()
   })
+  it('keeps author text but excludes DSH context producers on replay', () => {
+    const text = '<system-reminder>\n保留这段原文\n</system-reminder>'
+    const content = [{ type: 'text', text }]
+    const source = { kind: 'user', rpcId: 'req-1' }
+    const nodes = [
+      { kind: 'context', seq: 1, source: { kind: 'runtime-context' }, content },
+      { kind: 'user', seq: 2, source: { kind: 'time-context', form: 'snapshot' }, content },
+      { kind: 'user', seq: 3, source: { kind: 'compact-checkpoint', compactionId: 'c' }, content: [{ type: 'text', text: '摘要' }] },
+      { kind: 'user', seq: 4, source: { kind: 'retry' }, content: [] },
+      { kind: 'user', seq: 5, source, content },
+      { kind: 'steering', seq: 6, source, content: [{ type: 'text', text: '<handoff>交接</handoff>' }] },
+    ]
+    expect(chatRows({ nodes }).map(row => row.text)).toEqual([text, '<handoff>交接</handoff>'])
+    expect(internalIndexTurnActive({ nodes: [
+      { kind: 'user', seq: 0, content: [{ type: 'text', text: buildNovelIndexPrompt() }] },
+      ...nodes.slice(0, 4),
+    ] })).toBe(true)
+  })
+  it('hides rollover calls and results while keeping accompanying prose and ordinary tools', () => {
+    const call = { name: 'conversation_wrap_up', callId: 'wrap', argsRaw: '{}' }
+    const read = { name: 'read', callId: 'read' }
+    expect(visibleRunningCalls([call, read])).toEqual([read])
+    expect(chatRows({ nodes: [
+      { kind: 'assistant', seq: 1, blocks: [{ kind: 'text', text: '这一章写完了。' }, { kind: 'tool-call', ...call }] },
+      { kind: 'tool-result', seq: 2, callId: call.callId, call, content: [{ type: 'text', text: '已记下：本轮结束后会整理对话。' }] },
+    ] }).map(row => row.text)).toEqual(['这一章写完了。'])
+  })
   it('renders published prose while hiding unknown runtime details', () => {
     const snapshot = { nodes: [
       { kind: 'user', seq: 1, content: [{ type: 'text', text: '审这一段' }] },

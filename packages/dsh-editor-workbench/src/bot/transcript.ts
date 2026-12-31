@@ -1,10 +1,6 @@
 import { BOT_INIT_SENTINEL } from '../contracts/channel.ts'
+import { parseProjectContextEnvelope } from '../contracts/context.ts'
 import { parseWritingChangeReceipt, WRITING_CHANGE_TOOL_NAME, type WritingChangeReceipt } from '../writing/change-contracts.ts'
-
-/** Structural check mirroring dsh-compaction's COMPACT_CHECKPOINT_MARKER — avoids a runtime package dep. */
-function isCompactCheckpointSource(source: unknown): boolean {
-  return Boolean(source) && typeof source === 'object' && (source as { kind?: string }).kind === 'compact-checkpoint'
-}
 
 export { BOT_INIT_SENTINEL }
 
@@ -34,6 +30,7 @@ export type SessionEventLike = {
   type: string
   data: unknown
   time?: number
+  surfaceOp?: 'append' | { op: 'replace'; startSeq: number; endSeq: number }
 }
 
 function eventTime(event: SessionEventLike): number {
@@ -51,21 +48,29 @@ function textBlocks(data: unknown): string {
     .join('')
 }
 
-/** Original user/assistant text rows across all surfaces: shadowed included;
- *  compaction checkpoints, tool calls/results, reasoning and the init sentinel excluded. */
+export function transcriptMatchIndex(text: string, query: string): number {
+  return text.toLowerCase().indexOf(query.toLowerCase())
+}
+
+/** Read original append events even when shadowed by compaction. Replacements
+ *  (including legacy context retirement) are model projections, not new turns. */
 export function transcriptRows(events: readonly SessionEventLike[]): BotHistoryRow[] {
   const rows: BotHistoryRow[] = []
   for (const event of events) {
+    if (event.surfaceOp && event.surfaceOp !== 'append') continue
     if (event.type === 'user/message') {
-      const data = event.data as { source?: unknown; content?: unknown } | undefined
-      if (!data || isCompactCheckpointSource(data.source)) continue
-      const text = textBlocks(data)
+      // DSH also uses the user role for reminders and plugin context. Trust
+      // provenance so an author can quote reminder or handoff markup verbatim.
+      const data = event.data as { source?: { kind?: string } } | undefined
+      if (data?.source?.kind !== 'user') continue
+      const raw = textBlocks(data)
+      const text = raw.trimStart().startsWith('{') ? parseProjectContextEnvelope(raw)?.user_request ?? raw : raw
       if (!text || text.startsWith(BOT_INIT_SENTINEL)) continue
       rows.push({ seq: event.seq, role: 'user', text, time: eventTime(event) })
     } else if (event.type === 'assistant/message') {
-      const data = event.data as { toolCalls?: unknown[]; content?: unknown } | undefined
+      const data = event.data as { message?: unknown; toolCalls?: unknown[] } | undefined
       if (!data || (Array.isArray(data.toolCalls) && data.toolCalls.length > 0)) continue
-      const text = textBlocks(data)
+      const text = textBlocks(data.message ?? data)
       if (!text) continue
       rows.push({ seq: event.seq, role: 'assistant', text, time: eventTime(event) })
     }
@@ -73,10 +78,15 @@ export function transcriptRows(events: readonly SessionEventLike[]): BotHistoryR
   return rows
 }
 
-function writingChangeFromEvent(event: SessionEventLike): WritingChangeReceipt | undefined {
+function writingChangeFromEvent(event: SessionEventLike, calls: Map<string, string>): WritingChangeReceipt | undefined {
   const data = event.data
   if (!data || typeof data !== 'object') return undefined
   const record = data as Record<string, unknown>
+  const message = record.message as { toolCallId?: string; isError?: boolean } | undefined
+  if (message) {
+    if (message.isError || !message.toolCallId || calls.get(message.toolCallId) !== WRITING_CHANGE_TOOL_NAME) return undefined
+    return parseWritingChangeReceipt(textBlocks(message))
+  }
   const name = typeof record['name'] === 'string' ? record['name']
     : typeof record['toolName'] === 'string' ? record['toolName']
       : (record['call'] && typeof record['call'] === 'object' && typeof (record['call'] as { name?: unknown }).name === 'string'
@@ -91,9 +101,16 @@ function writingChangeFromEvent(event: SessionEventLike): WritingChangeReceipt |
 export function transcriptDisplayRows(events: readonly SessionEventLike[]): BotHistoryRow[] {
   const rows = transcriptRows(events)
   const extras: BotHistoryRow[] = []
+  const calls = new Map<string, string>()
   for (const event of events) {
+    if (event.type === 'tool/call') {
+      const call = event.data as { callId?: string; name?: string } | undefined
+      if (call?.callId && call.name) calls.set(call.callId, call.name)
+      continue
+    }
     if (event.type !== 'tool/result' && event.type !== 'tool-result') continue
-    const receipt = writingChangeFromEvent(event)
+    if (event.surfaceOp && event.surfaceOp !== 'append') continue
+    const receipt = writingChangeFromEvent(event, calls)
     if (!receipt) continue
     extras.push({ seq: event.seq, role: 'tool', text: receipt.summary, time: eventTime(event), writingChange: receipt })
   }

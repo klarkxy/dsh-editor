@@ -1,6 +1,7 @@
 import { BOT_INIT_SENTINEL } from 'dsh-editor-workbench/contracts'
 import type { SessionStatsProjection, TurnOutlineEntry } from '../dsh-compat.ts'
 import type { Locale } from '../i18n/index.ts'
+import { buildNovelIndexPrompt } from '../novel-index.ts'
 
 export type OutlineItemView = {
   readonly turn: number
@@ -45,14 +46,14 @@ function normalizePreview(text: unknown): string {
   return text.replace(/\s+/g, ' ').trim()
 }
 
-/**
- * Official `turnOutline` does not know Editor-owned hidden prompts.
- * Drop work-init (and truncated prefixes of that sentinel) so the outline
- * does not re-expose text that `chatRows` already hides.
- */
+// DSH turnOutline clips the normalized prompt to 49 characters plus an ellipsis.
+const indexPrompt = normalizePreview(buildNovelIndexPrompt())
+const indexPreview = `${indexPrompt.slice(0, 49).trimEnd()}…`
+
+/** DSH filters context producers upstream. Only suppress Editor-owned prompts here. */
 export function sanitizeOutlinePrompt(text: unknown): string {
   const normalized = normalizePreview(text)
-  if (!normalized) return ''
+  if (!normalized || normalized === indexPrompt || normalized === indexPreview) return ''
   if (normalized.startsWith(BOT_INIT_SENTINEL)) return ''
   if (normalized.startsWith('【DSH') && BOT_INIT_SENTINEL.startsWith(normalized)) return ''
   return normalized

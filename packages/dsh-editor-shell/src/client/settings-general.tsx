@@ -13,8 +13,7 @@ import {
   type LimitBreakSettings,
 } from '../limit-break-settings.ts'
 import { BOT_SETTINGS_NAMESPACE, decodeBotSettings, type BotSettings } from '../bot-settings.ts'
-import { botSettingsError, cacheTtlLabel, cacheTtlOptionMinutes } from '../model/bot-conversation.ts'
-import { Input, Text } from '../ui/index.ts'
+import { cacheTtlLabel, cacheTtlOptionMinutes } from '../model/bot-conversation.ts'
 
 /*
  * 外观与语言 / 助手 / 高级三段分区:语言、外观与繁忙时 Enter 行为写上游
@@ -109,74 +108,27 @@ export function AssistantBusyEnterRow(props: { ctx: ShellContext }) {
   );
 }
 
-function useBotSetting<K extends keyof BotSettings>(scope: SettingsScope<BotSettings>, key: K): [BotSettings[K], (value: BotSettings[K]) => void, boolean] {
-  const snapshot = useSyncExternalStore(scope.subscribe.bind(scope), scope.getSnapshot.bind(scope), scope.getSnapshot.bind(scope))
-  const value = (snapshot.status === 'ready' && snapshot.value ? decodeBotSettings(snapshot.value) : decodeBotSettings(undefined))[key]
-  const writable = snapshot.status === 'ready' && snapshot.writable !== false
-  const set = (next: BotSettings[K]) => { if (writable) void scope.set(key, next).catch(() => { /* 写入失败保持现值 */ }) }
-  return [value, set, writable]
-}
-
-/** 助手分区:对话整理（ui-bot namespace）——闲置回顾时间与缓存有效期。 */
 export function AssistantBotBlock(props: { ctx: ShellContext }) {
-  const scope = useMemo(
-    () => props.ctx.configForms.get<BotSettings>(BOT_SETTINGS_NAMESPACE),
-    [props.ctx],
-  )
-  const [idle, setIdle, writable] = useBotSetting(scope, 'idleRecapMinutes')
-  const [ttl, setTtl] = useBotSetting(scope, 'cacheTtlMinutes')
-  /* 草稿值与已保存值分离：输入未提交时验证错误也要立即可见，不只是提交后才报。 */
-  const [idleDraft, setIdleDraft] = useState<string | undefined>()
-  const [ttlRejected, setTtlRejected] = useState(false)
-  const draftMinutes = idleDraft === undefined ? idle : Math.round(Number(idleDraft))
-  const draftValid = idleDraft === undefined || (Number.isFinite(draftMinutes) && draftMinutes >= 1 && draftMinutes <= 240)
-  const ttlError = ttlRejected
-    ? 'idle-too-long' as const
-    : (draftValid ? botSettingsError(draftMinutes, ttl) : 'idle-too-long' as const)
-  const commitIdle = (raw: string) => {
-    setIdleDraft(undefined)
-    setTtlRejected(false)
-    const next = Math.round(Number(raw))
-    if (!Number.isFinite(next) || next < 1 || next > 240) return
-    if (botSettingsError(next, ttl)) return
-    setIdle(next)
-  }
+  const scope = useMemo(() => props.ctx.configForms.get<BotSettings>(BOT_SETTINGS_NAMESPACE), [props.ctx])
+  const snapshot = useSyncExternalStore(scope.subscribe.bind(scope), scope.getSnapshot.bind(scope), scope.getSnapshot.bind(scope))
+  const { cacheTtlMinutes } = decodeBotSettings(snapshot.status === 'ready' ? snapshot.value : undefined)
+  const writable = snapshot.status === 'ready' && snapshot.writable !== false
+  const options = cacheTtlOptionMinutes(cacheTtlMinutes).map((minutes) => ({ value: String(minutes), label: cacheTtlLabel(minutes, t) }))
   const commitTtl = (raw: string) => {
-    const next = Number(raw) as BotSettings['cacheTtlMinutes']
-    if (!Number.isFinite(next) || next < 0) return
-    if (botSettingsError(idle, next)) {
-      setTtlRejected(true)
-      return
-    }
-    setTtlRejected(false)
-    setTtl(next)
+    if (!writable || !options.some((option) => option.value === raw)) return
+    void scope.set('cacheTtlMinutes', Number(raw)).catch(() => { /* 写入失败保持现值 */ })
   }
   return (
     <SettingsBlock label={t('settings.botTitle')}>
       <Row
-        title={t('settings.botIdleMinutes')}
-        description={t('settings.botIdleHint')}
-        children={<Input
-          type="number" min={1} max={240} step={1} size="sm"
-          value={idleDraft ?? String(idle)}
-          invalid={Boolean(ttlError)}
-          disabled={!writable}
-          aria-label={t('settings.botIdleMinutes')}
-          aria-invalid={Boolean(ttlError) || undefined}
-          aria-describedby={ttlError ? 'bot-idle-error' : undefined}
-          onChange={(raw) => { setTtlRejected(false); setIdleDraft(raw) }}
-          onBlur={(event: React.FocusEvent<HTMLInputElement>) => commitIdle(event.currentTarget.value)}
-          onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => { if (event.key === 'Enter') commitIdle(event.currentTarget.value) }} />} />
-      <Row
         title={t('settings.botCacheTtl')}
         description={t('settings.botCacheTtlHint')}
         children={<Select
-          value={String(ttl)}
+          value={String(cacheTtlMinutes)}
           disabled={!writable}
-          options={cacheTtlOptionMinutes().map((minutes) => ({ value: String(minutes), label: cacheTtlLabel(minutes, t) }))}
+          options={options}
           onChange={commitTtl}
           aria-label={t('settings.botCacheTtl')} />} />
-      {ttlError ? <Text id="bot-idle-error" className="settings-error" role="alert">{t('settings.botIdleTooLong')}</Text> : null}
     </SettingsBlock>
   );
 }
