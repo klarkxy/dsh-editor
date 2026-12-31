@@ -33,6 +33,8 @@ export type RpcResult<T> =
 const MODELS_DEV_URL = 'https://models.dev/api.json'
 const DEFAULT_MAX_BYTES = 32 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 15_000
+/* models.dev 刷新失败后 60 秒内不再重复触发网络抓取，避免断网/高延迟环境下
+   连续编辑模型时反复命中超时；已有缓存仍立即可用（stale: true）。 */
 export const FAILURE_COOLDOWN_MS = 60_000
 const STALE_WAIT_MS = 2_000
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000

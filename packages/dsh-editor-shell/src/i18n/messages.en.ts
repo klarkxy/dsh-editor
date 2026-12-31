@@ -870,6 +870,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'models.autofillMiss': 'This model is not on models.dev. Enter the fields by hand.',
   'models.autofillNone': 'models.dev knows this model; no empty fields left to fill.',
   'models.autofillStale': ' (cached data)',
+  'models.autofillTimeout': 'models.dev timed out. Try again later or fill in manually.',
   'models.fieldContext': 'context',
   'models.fieldMax': 'max output',
   'models.fieldInput': 'input types',

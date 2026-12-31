@@ -868,6 +868,7 @@ export const zh = {
   'models.autofillMiss': 'models.dev 中没有这个模型，请手动填写',
   'models.autofillNone': 'models.dev 有这个模型，但没有需要补的空字段',
   'models.autofillStale': '（使用缓存数据）',
+  'models.autofillTimeout': 'models.dev 响应超时，请稍后重试或手动填写。',
   'models.fieldContext': '上下文',
   'models.fieldMax': '最大输出',
   'models.fieldInput': '输入类型',

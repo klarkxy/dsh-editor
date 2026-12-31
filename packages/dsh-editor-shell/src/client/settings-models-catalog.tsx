@@ -55,7 +55,7 @@ export async function lookupCatalogFacts(
   for (let at = 0; at < ids.length; at += LOOKUP_BATCH) {
     const remaining = deadline === undefined ? undefined : deadline - Date.now()
     if (remaining !== undefined && remaining <= 0) {
-      return { facts, stale, failure: { start: at, message: 'models.dev 响应超时' } }
+      return { facts, stale, failure: { start: at, message: i18nT('models.autofillTimeout') } }
     }
     const callPromise = safeRpcCall<LookupValue>(() => ctx.connection.rpc.call(SHELL_RPC_CHANNEL, 'models.catalog.lookup', { provider, ids: ids.slice(at, at + LOOKUP_BATCH) }))
     let result: RpcResult<LookupValue> | 'timeout'
@@ -75,7 +75,7 @@ export async function lookupCatalogFacts(
       }
     }
     if (result === 'timeout') {
-      return { facts, stale, failure: { start: at, message: 'models.dev 响应超时' } }
+      return { facts, stale, failure: { start: at, message: i18nT('models.autofillTimeout') } }
     }
     if (!result.ok) return { facts, stale, failure: { start: at, message: failureMessage(result) } }
     stale = stale || result.value.stale === true
@@ -308,6 +308,7 @@ export function ModelListEditor(props: {
     const notes: Record<number, string> = {}
     let merged: Record<string, CatalogFacts> = {}
     let stale = false
+    let failedFrom: number | undefined
     try {
       const answer = await lookupCatalogFacts(
         ctx,
@@ -317,18 +318,24 @@ export function ModelListEditor(props: {
       )
       merged = answer.facts
       stale = answer.stale
-      if (announce) {
-        const failure = answer.failure
-        if (failure !== undefined) targets.slice(failure.start).forEach(({ index }) => { notes[index] = failure.message })
+      if (answer.failure !== undefined) {
+        failedFrom = answer.failure.start
+        /* 失败或超时批次不计为「已查过」,以便宿主后台缓存就绪后再次失焦可命中。 */
+        for (const { index, id } of targets.slice(failedFrom)) {
+          if (refs.lookupKeys.get(index) === id) refs.lookupKeys.delete(index)
+          if (announce) notes[index] = answer.failure.message
+        }
       }
     } finally {
       setLookupBusy(-1)
     }
     /* 在请求挂起期间作者可能继续编辑;按最新草稿逐行判断——行还在原位
-       (id 相同)且字段仍为空才补,绝不覆盖挂起期间敲进去的值。 */
+       (id 相同)且字段仍为空才补,绝不覆盖挂起期间敲进去的值。失败/超时批次
+       跳过补全,避免误把文档家族兜底标成「已从 models.dev 补全」并挡住后续重试。 */
     const latest = refs.latest
     const fills: Record<number, Record<string, unknown>> = {}
-    for (const { index, id } of targets) {
+    const resolvedTargets = failedFrom === undefined ? targets : targets.slice(0, failedFrom)
+    for (const { index, id } of resolvedTargets) {
       const row = latest[index]
       if (row?.id !== id) continue
       const facts = merged[id]

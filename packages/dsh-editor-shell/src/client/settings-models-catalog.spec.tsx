@@ -485,6 +485,29 @@ describe('models.dev autofill', () => {
     expect(result.failure?.start).toBe(0)
   })
 
+  it('does not mark timed-out blur lookups as checked or write fallback values, allowing retry on next blur', async () => {
+    let attempt = 0
+    const call = vi.fn(async () => {
+      attempt += 1
+      if (attempt === 1) return { ok: false, error: { code: 'network', message: 'timeout', details: {} } }
+      return catalogOk({ 'claude-sonnet-4': { contextWindow: 200000, maxTokens: 64000, reasoning: false } })
+    })
+    const form = editor([{ id: '' }], { call })
+    click(form.render(), `${text().modelAdvanced} 1`)
+    typeValue(field(form.render(), `${text().modelId} 1`), 'claude-sonnet-4')
+    ;(field(form.render(), `${text().modelId} 1`).props['onBlur'] as () => void)()
+    await settle()
+    expect(call).toHaveBeenCalledTimes(1)
+    /* 失败/超时后不误写文档家族兜底，也不把该行锁死在 lookupKeys 中。 */
+    expect(form.models()).toEqual([{ id: 'claude-sonnet-4' }])
+    expect(nodes(form.render(), node => typeof node.props['children'] === 'string' && (node.props['children'] as string).includes('已从 models.dev 补全'))).toHaveLength(0)
+
+    ;(field(form.render(), `${text().modelId} 1`).props['onBlur'] as () => void)()
+    await settle()
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(form.models()).toEqual([{ id: 'claude-sonnet-4', contextWindow: 200000, maxTokens: 64000 }])
+  })
+
   it('slices large discovered candidate lists to CANDIDATE_PAGE_SIZE and expands on Show more', async () => {
     const total = CANDIDATE_PAGE_SIZE + 25
     const discover = vi.fn(async () => ({
