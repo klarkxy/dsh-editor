@@ -162,7 +162,8 @@ export function ChatStepFromRow({ row }: { row: ChatRow; running?: boolean }) {
       defaultOpen={failed}
       tone={failed ? 'error' : 'ok'}
       role={failed ? 'status' : undefined}
-      label={toolStepTitle(row)}>
+      label={toolStepTitle(row)}
+      preview={row.object}>
       {row.reason ? <Text as="p" size="1" color={failed ? 'red' : 'gray'} className="tool-error-reason">
         {row.reason}
       </Text> : null}

@@ -35,7 +35,7 @@ export function stepPreview(text: string, running = false): string {
   return (newline === -1 ? visible : visible.slice(0, newline)).trim()
 }
 
-/** Same rule as DSH `TurnProcessNodeView`: tools take the label, else “已思考”. */
+/** Same rule as DSH `TurnProcessNodeView`: tools take the label, else the thought label. */
 export function turnProcessLabel(input: { tools: number; running?: boolean }): string {
   if (input.running && input.tools === 0) return t('chat.thinking')
   if (input.tools === 1) return t('chat.turnToolOne', { count: 1 })

@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Button, Notice, TextArea } from '../ui/index.ts'
 import { ChatHistory, ChatQueueSection } from './chat-history.tsx'
+import { ChatStepItem } from './chat-cards.tsx'
 import type { EditorRemote, SessionFace } from '../dsh-compat.ts'
 import type { ShellContext } from './shared.ts'
 
@@ -375,5 +376,38 @@ describe('ChatQueueSection actions', () => {
     renderSection()
     tree = renderSection()
     expect(tree).toBeNull()
+  })
+
+  it('shows the running tool target beside its status label', () => {
+    const tree = ChatHistory({
+      ctx: {} as ShellContext,
+      session: { sessionId: 'session-1' } as SessionFace,
+      locale: 'zh',
+      hidden: false,
+      snapshot: { sessionId: 'session-1', running: true, pendingSubmissions: [], openState: 'open', promptError: null },
+      historyRef: { current: null },
+      bottomPinnedRef: { current: true },
+      historyBlocks: [],
+      messageCardTick: 0,
+      messageCardContext: { sessionId: 'session-1', locale: 'zh', onApplied: vi.fn(), refresh: vi.fn(), note: vi.fn() },
+      handleApplied: vi.fn(),
+      isNewMessage: () => false,
+      partial: { text: '', thinking: '' },
+      hasPartial: false,
+      visibleCalls: [
+        { callId: 'call-1', name: 'read', argsRaw: '{"path":"项目总览.md"}' },
+        { callId: 'call-2', name: 'pwsh' },
+      ],
+      queuedSubmissions: [],
+      pendingItems: [],
+      outgoing: null,
+      outgoingIsCanonical: false,
+      hasTurnError: false,
+    })
+    const running = elements(tree).filter((el) => el.type === ChatStepItem && el.props.busy === true)
+    expect(running.map((el) => [el.props.label, el.props.preview])).toEqual([
+      ['正在啃资料…', '项目总览.md'],
+      ['正在捣鼓…', undefined],
+    ])
   })
 })

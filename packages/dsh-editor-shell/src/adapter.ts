@@ -20,6 +20,7 @@ import { parseProjectContextEnvelope, projectContextReceipt, type ProjectContext
 import { parseMemoryUpdateReceipt } from 'dsh-editor-workbench/contracts'
 import { parseWritingChangeReceipt, WRITING_CHANGE_MARKER, WRITING_CHANGE_TOOL_NAME, type WritingChangeReceipt } from 'dsh-editor-workbench/contracts'
 import { t, type MessageKey } from './i18n/index.ts'
+import { scanSecretSegments } from './model/secret-mask.ts'
 
 import { isNovelIndexJobPrompt } from './novel-index.ts'
 import { BOT_INIT_SENTINEL } from 'dsh-editor-workbench/contracts'
@@ -48,6 +49,73 @@ export function visibleRunningCalls<T extends { name: string }>(calls: readonly 
   return calls.filter((call) => !HIDDEN_TOOL_NAMES.has(call.name))
 }
 
+/* 工具行的状态词按工具分一句；未列出的工具用通用词。 */
+const TOOL_OUTCOME_KEYS: Record<string, MessageKey> = {
+  read: 'adapter.readNotes',
+  glob: 'adapter.searchedNotes',
+  grep: 'adapter.searchedNotes',
+  web_search: 'adapter.searchedWeb',
+  web_fetch: 'adapter.fetchedWeb',
+}
+
+const TOOL_RUNNING_KEYS: Record<string, MessageKey> = {
+  read: 'chat.readingNotes',
+  glob: 'chat.searchingNotes',
+  grep: 'chat.searchingNotes',
+  web_search: 'chat.searchingWeb',
+  web_fetch: 'chat.fetchingWeb',
+  novel_propose: 'chat.preparingProposal',
+  [WRITING_PROPOSE_TOOL_NAME]: 'chat.preparingProposal',
+  [WRITING_CHANGE_TOOL_NAME]: 'chat.changingFile',
+}
+
+export function toolOutcomeKey(name: string): MessageKey {
+  return TOOL_OUTCOME_KEYS[name] ?? 'adapter.done'
+}
+
+export function toolRunningKey(name: string): MessageKey {
+  return TOOL_RUNNING_KEYS[name] ?? 'chat.processing'
+}
+
+/* 每种工具取哪个参数当操作对象。URL 只留主机名，查询串里的凭据不进折叠行。 */
+const TOOL_OBJECT_FIELDS: Record<string, readonly string[]> = {
+  read: ['path'],
+  glob: ['pattern'],
+  grep: ['pattern'],
+  web_search: ['query'],
+  web_fetch: ['url'],
+}
+
+const TOOL_OBJECT_LIMIT = 48
+
+function urlHost(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    return ''
+  }
+}
+
+/** Short, credential-masked target of one tool call for the compact row; undefined when there is nothing safe to show. */
+export function toolCallObject(name: string, argsRaw: string | undefined): string | undefined {
+  const fields = TOOL_OBJECT_FIELDS[name]
+  if (!fields || !argsRaw) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(argsRaw)
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+  const args = parsed as Record<string, unknown>
+  const raw = fields.map((field) => args[field]).find((value): value is string => typeof value === 'string' && value.trim() !== '')
+  if (raw === undefined) return undefined
+  const value = name === 'web_fetch' ? urlHost(raw) : raw.replace(/\s+/gu, ' ').trim()
+  if (!value) return undefined
+  const masked = scanSecretSegments(value).map((segment) => segment.kind === 'secret' ? segment.masked : segment.text).join('')
+  return masked.length > TOOL_OBJECT_LIMIT ? `${masked.slice(0, TOOL_OBJECT_LIMIT - 1)}…` : masked
+}
+
 export type ChatRow = {
   id: string
   /** Underlying event sequence number when known, used to anchor turn outlines. */
@@ -55,6 +123,8 @@ export type ChatRow = {
   role: 'user' | 'assistant' | 'tool' | 'thinking' | 'notice' | 'unknown'
   text: string
   detail?: string
+  /** Short target of the tool call (path, pattern, query, host) shown beside the status label. */
+  object?: string
   /** Expandable verbatim body (tool result content); absent when there is nothing worth unfolding. */
   content?: string
   /** Tool call failed or was rejected; the row stays collapsed unless the author opens it. */
@@ -249,11 +319,11 @@ export function toolResultRow(node: Extract<ConversationNode, { kind: 'tool-resu
   if (memoryUpdate) {
     return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: memoryUpdate.summary, detail: t('adapter.memoryUpdate'), toolName, result: memoryUpdate }
   }
+  const object = toolCallObject(toolName ?? '', node.call?.argsRaw)
   if (node.isError) {
-    return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t('adapter.notExecuted'), detail: name, content: truncateToolContent(body) || undefined, error: true, reason: toolErrorReason(name, body), toolName }
+    return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t('adapter.notExecuted'), detail: name, object, content: truncateToolContent(body) || undefined, error: true, reason: toolErrorReason(name, body), toolName }
   }
-  const friendly = name === 'glob' || name === 'grep' ? t('adapter.searchedNotes') : name === 'read' ? t('adapter.readNotes') : t('adapter.done')
-  return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: friendly, detail: name, content: truncateToolContent(body) || undefined, toolName }
+  return { id: `tool-result:${node.seq}`, seq: node.seq, role: 'tool', text: t(toolOutcomeKey(toolName ?? '')), detail: name, object, content: truncateToolContent(body) || undefined, toolName }
 }
 
 const TOOL_CONTENT_LIMIT = 4000
