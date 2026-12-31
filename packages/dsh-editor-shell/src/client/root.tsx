@@ -18,7 +18,7 @@ import { registerEditorWorkspaceShortcuts } from './official-shortcuts.ts'
 import { OfficialSurfaceProvider, OfficialOverlays, type OfficialRootProps } from './official-surfaces.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SettingsScope, SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
+import type { EditorSessionReference, SettingsScope, SessionFace, SessionId, WorkspaceId } from '../dsh-compat.ts'
 import { normalizeAuthorMemory, normalizeAuthorPreferences } from '../author-preferences.ts'
 import { documentDirectory, exportDirectoryOf, isManuscriptChapterPath, normalizeProjectDirectory, sortChapterPaths, sortDocumentPaths } from '../project-files.ts'
 import { EXTENSIONS_SLOT, PLUGINS_SETTINGS_SLOT, SIDEBAR_TOOLS_SLOT, ZHIHU_SETTINGS_SLOT } from '../root-registration.ts'
@@ -107,6 +107,20 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
   const fileSessionId = workspaceOpen.kind === 'ready' ? workspaceSession?.sessionId : undefined
   const fileSession: SessionFace | undefined = workspaceOpen.kind === 'ready' ? workspaceSession : undefined
   const chatSession = session ?? fileSession
+  /* 聊天会话引用：深视图围栏/卡片渲染时需由 SessionProvider 接管当前会话，
+     与官方输入区一致走 sessions.retain；切换会话时释放旧引用。 */
+  const chatSessionId = chatSession?.sessionId
+  const [chatSessionRef, setChatSessionRef] = useState<EditorSessionReference | null>(null)
+  useEffect(() => {
+    if (!chatSessionId) {
+      setChatSessionRef(null)
+      return
+    }
+    const next = ctx.sessions.retain(chatSessionId, { source: 'workspaceOperation' })
+    setChatSessionRef(next)
+    return () => { next.release() }
+  }, [ctx, chatSessionId])
+  const activeChatSessionRef = chatSessionRef?.sessionId === chatSessionId ? chatSessionRef : null
   const fileSessionIdRef = useRef<SessionId | undefined>(fileSessionId)
   fileSessionIdRef.current = fileSessionId
   const openWorkspaceId = workspaceOpen.kind === 'ready' ? workspaceOpen.workspaceId : undefined
@@ -848,6 +862,7 @@ function Root({ ctx, writingScope, migrateWriting, hostThemeSync, extensionsDock
                 getActiveDocTitle={getActiveDocTitle}
                 getActiveDocument={getActiveDocument}
                 renderSlot={renderSlot}
+                sessionRef={activeChatSessionRef}
                 hidden={!assistantVisible || layout.aux.tab !== 'partner'}
                 overlay={false}
                 onConfigure={configureChatModel}

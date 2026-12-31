@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { answerApproval, answerQuestions, blocksText, chatRows, internalIndexTurnActive, isLegacyProposalResult, parseAuthorProposal, parseProposalMarker, partialView, pendingRows, readModels, resumeQueue, send, stop, toolCallObject, toolOutcomeKey, toolResultRow, toolRunningKey, turnFailureCopy, updateQueue, visibleRunningCalls } from './adapter.ts'
+import { answerApproval, answerQuestions, blocksText, chatRows, internalIndexTurnActive, isLegacyProposalResult, parseAuthorProposal, parseProposalMarker, partialView, pendingRows, readModels, resumeQueue, runningCallRow, send, stop, toolCallObject, toolOutcomeKey, toolResultRow, toolRunningKey, turnFailureCopy, updateQueue, visibleRunningCalls } from './adapter.ts'
 import { compileProjectContext, compileProjectContextV2 } from 'dsh-editor-workbench/contracts'
 import { buildNovelIndexPrompt } from './novel-index.ts'
 
@@ -167,8 +167,8 @@ describe('DSH snapshot adapter', () => {
       { kind: 'tool-result', seq: 3, callId: 'read-2', call: { name: 'read', argsRaw: '{}' }, content: [{ type: 'text', text: '读取失败原因' }], isError: true },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'tool-result:2', seq: 2, role: 'tool', text: '看完啦', detail: 'read', object: '项目总览.md', content: '文件正文', toolName: 'read' },
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '没搞定', detail: 'read', content: '读取失败原因', error: true, reason: '读取失败原因', toolName: 'read' },
+      { id: 'tool-result:2', seq: 2, role: 'tool', text: '看完啦', detail: 'read', object: '项目总览.md', content: '文件正文', toolName: 'read', callId: 'read-1', isError: false },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '没搞定', detail: 'read', content: '读取失败原因', error: true, reason: '读取失败原因', toolName: 'read', callId: 'read-2', isError: true },
     ])
     const guarded = toolResultRow({
       kind: 'tool-result', seq: 5, callId: 'ask', call: { name: 'ask_user_question', argsRaw: '{}' },
@@ -190,8 +190,8 @@ describe('DSH snapshot adapter', () => {
     ] }
     expect(chatRows(snapshot as never)).toEqual([
       { id: 'user:1', seq: 1, role: 'user', text: '核对场面', projectContextReceipt: undefined },
-      { id: 'tool-result:2', seq: 2, role: 'tool', text: '换个路子，成了', detail: 'read', content: 'Only project-relative Markdown files may be read.', error: true, recovered: true, reason: '没读到这份文件：请用作品里的相对路径，例如 正文/001.md。', toolName: 'read' },
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: '正文', toolName: 'read' },
+      { id: 'tool-result:2', seq: 2, role: 'tool', text: '换个路子，成了', detail: 'read', content: 'Only project-relative Markdown files may be read.', error: true, recovered: true, reason: '没读到这份文件：请用作品里的相对路径，例如 正文/001.md。', toolName: 'read', callId: 'read-1', isError: true },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: '正文', toolName: 'read', callId: 'read-2', isError: false },
     ])
   })
   it('hides only the index prompt itself and keeps the indexing process visible', () => {
@@ -205,7 +205,7 @@ describe('DSH snapshot adapter', () => {
       { kind: 'turn-error', seq: 6 },
     ] }
     expect(chatRows(snapshot as never)).toEqual([
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: 'internal', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: 'internal', toolName: 'read', callId: 'read', isError: false },
       { id: 'assistant:4', seq: 4, role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
       { id: 'turn-error:6', seq: 6, role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
     ])
@@ -221,11 +221,11 @@ describe('DSH snapshot adapter', () => {
       { kind: 'step-finished', seq: 10 },
     ] }
     expect(chatRows(authorSnapshot as never)).toEqual([
-      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: 'internal', toolName: 'read' },
+      { id: 'tool-result:3', seq: 3, role: 'tool', text: '看完啦', detail: 'read', content: 'internal', toolName: 'read', callId: 'read', isError: false },
       { id: 'assistant:4', seq: 4, role: 'assistant', text: '已通过 novel_propose 更新 .dsh-editor/作品索引.md', detail: undefined },
       { id: 'turn-error:6', seq: 6, role: 'notice', text: '写作助手未能完成这次请求，请重试。' },
       { id: 'user:7', seq: 7, role: 'user', text: '讨论下一章', projectContextReceipt: undefined },
-      { id: 'tool-result:9', seq: 9, role: 'tool', text: '看完啦', detail: 'read', content: 'raw', toolName: 'read' },
+      { id: 'tool-result:9', seq: 9, role: 'tool', text: '看完啦', detail: 'read', content: 'raw', toolName: 'read', callId: 'read-2', isError: false },
     ])
     expect(internalIndexTurnActive(authorSnapshot as never)).toBe(false)
     expect(chatRows({ nodes: [
@@ -439,5 +439,66 @@ describe('turnFailureCopy', () => {
     expect(copy.detail).toBe('x'.repeat(299) + '…')
     expect(turnFailureCopy(undefined, '   ')).toEqual({ text: '写作助手未能完成这次请求，请重试。' })
     expect(turnFailureCopy(undefined, undefined)).toEqual({ text: '写作助手未能完成这次请求，请重试。' })
+  })
+})
+
+describe('DSH deep-view adapter facts', () => {
+  it('builds a running-call row with its call id and raw args', () => {
+    expect(runningCallRow({ callId: 'call-1', name: 'ask_view', argsRaw: '{"title":"选一个"}' }))
+      .toEqual({ id: 'running:call-1', role: 'tool', text: '', toolName: 'ask_view', callId: 'call-1', argsRaw: '{"title":"选一个"}' })
+    expect(runningCallRow({ callId: 'call-2', name: 'show_view' }))
+      .toEqual({ id: 'running:call-2', role: 'tool', text: '', toolName: 'show_view', callId: 'call-2' })
+  })
+
+  it('exposes callId, isError and meta on tool rows, and keeps user source provenance', () => {
+    const meta = { owner: 'dsh-deep-view', version: 1, viewId: 'view-1' }
+    const source = { kind: 'user', deepView: { owner: 'dsh-deep-view', version: 1, answer: { id: 'view-1', action: 'submit', values: { pick: 'a' } } } }
+    const rows = chatRows({ nodes: [
+      { kind: 'user', seq: 1, content: [{ type: 'text', text: '画个图' }] },
+      { kind: 'tool-result', seq: 2, callId: 'call-1', call: { name: 'show_view', argsRaw: '{}' }, content: [{ type: 'text', text: 'shown' }], meta },
+      { kind: 'user', seq: 3, source, content: [{ type: 'text', text: '选了 a' }] },
+    ] } as never)
+    const user = rows.find((row) => row.id === 'user:1')!
+    expect(user).toMatchObject({ role: 'user', text: '画个图' })
+    expect(user.source).toBeUndefined()
+    const tool = rows.find((row) => row.id === 'tool-result:2')!
+    expect(tool).toMatchObject({ role: 'tool', toolName: 'show_view', callId: 'call-1', isError: false, meta })
+    const answerUser = rows.find((row) => row.id === 'user:3')!
+    expect(answerUser).toMatchObject({ role: 'user', text: '选了 a', source })
+  })
+
+  it('attaches a committed answer from the following user message to the awaiting card', () => {
+    const answer = { id: 'view-1', action: 'submit', values: { pick: 'a' } }
+    const meta = { owner: 'dsh-deep-view', version: 1, viewId: 'view-1', awaitReply: true }
+    const rows = chatRows({ nodes: [
+      { kind: 'assistant', seq: 1, blocks: [{ kind: 'tool-call', name: 'ask_view', callId: 'call-1', argsRaw: '{}' }] },
+      { kind: 'tool-result', seq: 2, callId: 'call-1', call: { name: 'ask_view', argsRaw: '{}' }, content: [{ type: 'text', text: '等待回答' }], meta },
+      { kind: 'assistant', seq: 3, blocks: [{ kind: 'tool-call', name: 'show_view', callId: 'call-2', argsRaw: '{}' }] },
+      { kind: 'tool-result', seq: 4, callId: 'call-2', call: { name: 'show_view', argsRaw: '{}' }, content: [{ type: 'text', text: '已展示' }], meta: { owner: 'dsh-deep-view', version: 1, viewId: 'view-2', awaitReply: true } },
+      { kind: 'user', seq: 5, source: { kind: 'user', deepView: { owner: 'dsh-deep-view', version: 1, answer } }, content: [{ type: 'text', text: '选了 a' }] },
+      { kind: 'assistant', seq: 6, blocks: [{ kind: 'tool-call', name: 'show_view', callId: 'call-3', argsRaw: '{}' }] },
+      { kind: 'tool-result', seq: 7, callId: 'call-3', call: { name: 'show_view', argsRaw: '{}' }, content: [{ type: 'text', text: '新视图' }], meta: { owner: 'dsh-deep-view', version: 1, viewId: 'view-1', awaitReply: true } },
+    ] } as never)
+    expect(rows.find((row) => row.id === 'tool-result:2')?.answer).toEqual(answer)
+    /* Only the awaiting card whose viewId matches receives the answer; view-2 is untouched. */
+    expect(rows.find((row) => row.id === 'tool-result:4')?.answer).toBeUndefined()
+    /* Cards after the answer message are out of that answer's scope. */
+    expect(rows.find((row) => row.id === 'tool-result:7')?.answer).toBeUndefined()
+  })
+
+  it('keeps meta.answer authoritative and ignores answers without an awaiting owner', () => {
+    const metaAnswer = { id: 'view-1', action: 'cancel' }
+    const userAnswer = { id: 'view-1', action: 'submit' }
+    const rows = chatRows({ nodes: [
+      { kind: 'tool-result', seq: 1, callId: 'call-1', call: { name: 'ask_view', argsRaw: '{}' }, content: [{ type: 'text', text: '同步回答' }], meta: { owner: 'dsh-deep-view', version: 1, viewId: 'view-1', awaitReply: true, answer: metaAnswer } },
+      { kind: 'tool-result', seq: 2, callId: 'call-2', call: { name: 'ask_view', argsRaw: '{}' }, content: [{ type: 'text', text: '非阻塞' }], meta: { owner: 'dsh-deep-view', version: 1, viewId: 'view-2' } },
+      { kind: 'user', seq: 3, source: { kind: 'user', deepView: { owner: 'dsh-deep-view', version: 1, answer: { id: 'view-2', action: 'submit', values: {} } } }, content: [{ type: 'text', text: '回答' }] },
+    ] } as never)
+    expect(rows.find((row) => row.id === 'tool-result:1')?.answer).toBeUndefined()
+    expect(rows.find((row) => row.id === 'tool-result:1')?.meta).toMatchObject({ answer: metaAnswer })
+    expect(rows.find((row) => row.id === 'tool-result:2')?.answer).toBeUndefined()
+    expect(rows.find((row) => row.id === 'tool-result:2')?.meta).not.toHaveProperty('answer')
+    /* The answer user message stays visible as a normal user row. */
+    expect(rows.find((row) => row.id === 'user:3')?.text).toBe('回答')
   })
 })

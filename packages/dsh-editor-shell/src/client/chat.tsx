@@ -22,6 +22,7 @@ import {
   readModels,
   selectModel } from '../adapter.ts'
 import type {
+  EditorSessionReference,
   ObservableSource,
   SessionFace,
   SessionId,
@@ -282,7 +283,7 @@ export async function submitConversationMessage(input: {
 }
 
 
-export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, getActiveDocument, renderSlot, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; getActiveDocument?(): ActiveDocumentSnapshot | undefined; renderSlot?: SettingsRenderSlot; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
+export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle, getActiveDocument, renderSlot, sessionRef, hidden, overlay, onConfigure, onApplied, onWritten, onMoved, onLocate, onDraftDirtyChange, onHide, rewriteRequest, onRewriteConsumed }: { ctx: ShellContext; session: SessionFace; workspaceId?: WorkspaceId; activePath?: string; getActiveDocTitle?(): string | undefined; getActiveDocument?(): ActiveDocumentSnapshot | undefined; renderSlot?: SettingsRenderSlot; sessionRef?: EditorSessionReference | null; hidden: boolean; overlay?: boolean; onConfigure(): void; onApplied(path: string): void; onWritten?(path: string): void; onMoved?(from: string, to: string): void; onLocate?(path: string, excerpt: string, start?: number): void; onDraftDirtyChange(dirty: boolean): void; onHide?(): void; rewriteRequest?: { id: number; text: string; workspaceId: WorkspaceId }; onRewriteConsumed?(id: number): void }) {
   const locale = useLocale()
   /* 搭档页头并入辅助栏页签行右端动作位；非栏内挂载（overlay/隐藏）退回内联页头。 */
   const actionsHost = useAuxRailActionsHost()
@@ -865,9 +866,11 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
           enter={false}
           messageCards={messageCards}
           messageCardContext={messageCardContext}
+          renderSlot={renderSlot}
+          sessionRef={sessionRef}
           onApplied={handleApplied} />))}
     {initTurnActive ? <div className="chat-bot-init"><ActivityDots /> {t('chat.botInitializing')}</div> : null}
-  </>, [visibleHistory, messageCards, ctx, session.sessionId, locale, messageCardTick, messageCardContext, handleApplied, initTurnActive])
+  </>, [visibleHistory, messageCards, ctx, session.sessionId, locale, messageCardTick, messageCardContext, renderSlot, sessionRef, handleApplied, initTurnActive])
   const suggestionKind = partnerSuggestionKind(activePath)
   const partnerHeader = <PartnerHeader
     trailing={<>
@@ -898,7 +901,7 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
         ? createPortal(partnerHeader, actionsHost)
         : <header className="chat-header">{partnerHeader}</header>}
       <ChatHistory
-        ctx={ctx} session={session} locale={locale} hidden={hidden} renderSlot={renderSlot}
+        ctx={ctx} session={session} locale={locale} hidden={hidden} renderSlot={renderSlot} sessionRef={sessionRef}
         snapshot={snapshot} historyRef={historyRef} bottomPinnedRef={bottomPinnedRef} stitched={stitched}
         firstRowKey={firstPrevious ? `${firstPrevious.sessionId}:${firstPrevious.rows[0]!.id}` : rows[0]?.id}
         onHistoryScroll={readEarlier} retryHistory={historyFailed ? () => readEarlier(true) : undefined}

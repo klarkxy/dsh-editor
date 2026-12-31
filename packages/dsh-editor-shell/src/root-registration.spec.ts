@@ -12,6 +12,7 @@ describe('root registration', () => {
       label: 'DSH 编辑器',
       children: {
         'dsh-editor.official-input': { kind: 'single', scope: 'session' },
+        'conversation.chat.markdown.fence': { kind: 'hoc', scope: 'session' },
         'plugins.add.actions': { kind: 'list', scope: 'root' },
         'plugins.tab': { kind: 'list', scope: 'root' },
         'plugins.item': { kind: 'list', scope: 'root' },

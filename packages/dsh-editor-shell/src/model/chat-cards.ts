@@ -1,10 +1,29 @@
 import type { ChatRow } from '../adapter.ts'
-import type { ShellMessageCardRegistry } from '../seats.ts'
+import type { ShellMessageCard, ShellMessageCardRegistry } from '../seats.ts'
 import { t } from '../i18n/index.ts'
+
+/** Presentation owner recorded on a tool result (`meta.owner`), when present. */
+export function messageOwner(meta: unknown): string | undefined {
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined
+  const owner = (meta as { owner?: unknown }).owner
+  return typeof owner === 'string' ? owner : undefined
+}
+
+/**
+ * Registered card for this row: by tool name first; history rows that lost
+ * `node.call` fall back to the result's `meta.owner`.
+ */
+export function messageCardFor(row: ChatRow, cards?: ShellMessageCardRegistry): ShellMessageCard | undefined {
+  if (!cards) return undefined
+  const byTool = row.toolName ? cards.get(row.toolName) : undefined
+  if (byTool) return byTool
+  const owner = messageOwner(row.meta)
+  return owner ? cards.getByOwner(owner) : undefined
+}
 
 export function isChatStepRow(row: ChatRow, cards?: ShellMessageCardRegistry) {
   if (row.writingChange) return false
-  if (row.toolName && cards?.get(row.toolName)) return false
+  if (messageCardFor(row, cards)) return false
   if (row.role === 'thinking') return true
   return row.role === 'tool' && Boolean(row.error || row.content)
 }

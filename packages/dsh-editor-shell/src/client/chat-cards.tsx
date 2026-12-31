@@ -42,11 +42,14 @@ import type { ShellContext } from './shared.ts'
 import {
   clusterChatRows,
   isChatStepRow,
+  messageCardFor,
   processDetailRows,
   stepPreview,
   toolStepTitle,
   turnProcessLabel,
 } from '../model/chat-cards.ts'
+import type { SettingsRenderSlot } from './settings-plugins.tsx'
+import type { EditorSessionReference } from '../dsh-compat.ts'
 import { parseQuotedUserSlices } from '../model/chat-quotes.ts'
 import { projectSecretSegments, scanSecretSegments } from '../model/secret-mask.ts'
 
@@ -415,6 +418,8 @@ type ChatRowViewProps = {
   turnSeq?: number
   messageCards?: ShellMessageCardRegistry
   messageCardContext: ShellMessageCardContext
+  renderSlot?: SettingsRenderSlot
+  sessionRef?: EditorSessionReference | null
   onApplied(path: string): void
 }
 
@@ -489,8 +494,16 @@ export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
       ? <div className="chat-turn-anchor" data-turn-seq={props.turnSeq}>{card}</div>
       : card
   }
-  const registered = row.toolName ? props.messageCards?.get(row.toolName) : undefined
-  const pluginCard = registered?.render({ result: row.result ?? row.content ?? row.text, context: props.messageCardContext })
+  const registered = messageCardFor(row, props.messageCards)
+  const pluginCard = registered?.render({
+    result: row.result ?? row.content ?? row.text,
+    context: props.messageCardContext,
+    ...(row.callId !== undefined ? { callId: row.callId } : {}),
+    ...(row.meta !== undefined ? { meta: row.meta } : {}),
+    ...(row.answer !== undefined ? { answer: row.answer } : {}),
+    ...(row.argsRaw !== undefined ? { argsRaw: row.argsRaw } : {}),
+    ...(row.isError !== undefined ? { isError: row.isError } : {}),
+  })
   if (pluginCard != null) {
     return props.turnSeq !== undefined
       ? <div className="chat-turn-anchor" data-turn-seq={props.turnSeq}>{pluginCard}</div>
@@ -516,7 +529,7 @@ export const ChatRowView = memo(function ChatRowView(props: ChatRowViewProps) {
           ? <Box>
             <div className="chat-assistant-body" data-chat-quote-source="" data-testid="dsh-chat-assistant-body">
               <Text size="2" as="div">
-                <Markdown text={row.text} />
+                <Markdown text={row.text} renderSlot={props.renderSlot} session={props.sessionRef} />
               </Text>
             </div>
             {row.detail ? <Text as="p" size="1" color="gray" mt="1">
