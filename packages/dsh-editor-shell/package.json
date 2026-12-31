@@ -108,7 +108,6 @@
   },
   "dependencies": {
     "@deepseek-ai/dsh-client-shortcuts": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-deepseek-chat-import": "0.4.0-rc.1",
     "@deepseek-ai/dsh-storage-domain": "0.4.0-rc.1",
     "@deepseek-ai/dsh-util-workspace-path": "0.4.0-rc.1",
     "@deepseek-ai/schemastery": "^3.18.3",
