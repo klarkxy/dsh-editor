@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   copyRetargetedProfileTree,
+  linkSdkIntoArtifactTree,
   mergeNativeManifest,
   mergeProfilePatch,
   localFileSpec,
@@ -526,6 +527,31 @@ describe('native reuse layout', () => {
     await rm(top, { recursive: true, force: true })
     await mkdir(top, { recursive: true })
     expect(await nativeReuseLayoutReady(profile, template, runtime)).toBe('ready')
+  })
+})
+
+describe('artifact sdk links', () => {
+  it('keeps a materialized artifact dependency tree and links only declared dependencies without a local copy', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-native-artifact-links-'))
+    const stage = join(root, 'stage')
+    const runtime = join(root, 'runtime', 'node_modules')
+    const artifact = join(stage, 'bundled-packages', 'node_modules', 'pinned-plugin')
+    await writePackage(artifact, 'pinned-plugin', '1.0.0')
+    await writeFile(join(artifact, 'package.json'), JSON.stringify({
+      name: 'pinned-plugin',
+      version: '1.0.0',
+      dependencies: { 'materialized-dep': '1.0.0', 'runtime-dep': '1.0.0' },
+    }))
+    await writePackage(join(artifact, 'node_modules', 'materialized-dep'), 'materialized-dep', '2.0.0')
+    await writePackage(join(runtime, 'materialized-dep'), 'materialized-dep', '1.0.0')
+    await writePackage(join(runtime, 'runtime-dep'), 'runtime-dep', '1.0.0')
+    await linkSdkIntoArtifactTree(stage, runtime)
+    const materialized = join(artifact, 'node_modules', 'materialized-dep')
+    expect(JSON.parse(await readFile(join(materialized, 'package.json'), 'utf8')).version).toBe('2.0.0')
+    expect((await lstat(materialized)).isSymbolicLink()).toBe(false)
+    const linked = join(artifact, 'node_modules', 'runtime-dep')
+    expect((await lstat(linked)).isSymbolicLink()).toBe(true)
+    expect(await realpath(linked)).toBe(await realpath(join(runtime, 'runtime-dep')))
   })
 })
 

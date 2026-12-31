@@ -12,7 +12,7 @@ import {
   publicPackages,
   resolveComposition,
 } from './plugin-manifest.mjs'
-import { copyNativePackageArtifact } from './native-package-artifacts.mjs'
+import { copyExternalPackageArtifact, copyNativePackageArtifact } from './native-package-artifacts.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const compositionsDir = resolve(root, 'apps/desktop/resources/compositions')
@@ -94,13 +94,11 @@ export async function projectProfileArtifacts(profileRoot, composition, runtimeP
   for (const name of names) {
     await rm(artifacts[name], { recursive: true, force: true })
     const external = manifests.some(item => item.name === name && item.external)
-    await copyNativePackageArtifact({
-      source: workspacePackageDir(name),
-      destination: artifacts[name],
-      artifacts,
-      runtimes,
-      ...(external ? { mainOnly: true } : {}),
-    })
+    if (external) {
+      await copyExternalPackageArtifact({ source: workspacePackageDir(name), destination: artifacts[name] })
+    } else {
+      await copyNativePackageArtifact({ source: workspacePackageDir(name), destination: artifacts[name], artifacts, runtimes })
+    }
     const manifestPath = join(artifacts[name], 'package.json')
     const projected = JSON.parse(await readFile(manifestPath, 'utf8'))
     const faceted = applyDistributionManifestFacets(name, projected)
@@ -165,13 +163,12 @@ export async function desktopComposition(id = process.env.DSH_EDITOR_COMPOSITION
 export function runtimeDependencySources(composition) {
   const selected = new Set(composition.packages)
   const owners = new Map()
-  // App-owned packages keep precedence over external pins for shared runtime deps.
-  for (const external of [false, true]) {
-    for (const manifest of manifests) {
-      if (Boolean(manifest.external) !== external || !selected.has(manifest.name)) continue
-      for (const dependency of manifest.runtimeDependencies) {
-        if (!owners.has(dependency)) owners.set(dependency, resolve(manifest.dir, 'package.json'))
-      }
+  // Pinned external packages carry their declared closure inside their own
+  // artifact, so only app-owned packages contribute to the shared runtime.
+  for (const manifest of manifests) {
+    if (manifest.external || !selected.has(manifest.name)) continue
+    for (const dependency of manifest.runtimeDependencies) {
+      if (!owners.has(dependency)) owners.set(dependency, resolve(manifest.dir, 'package.json'))
     }
   }
   return (composition.runtimeDependencies ?? []).map((name) => {

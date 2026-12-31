@@ -110,7 +110,7 @@ describe('plugin manifests and composition resolver', () => {
       features: ['assistant', 'completion', 'overview-panel', 'cards', 'memory-panel'],
       packages,
       libraries: ['dsh-editor-seats', 'dsh-editor-workspace-kit'],
-      runtimeDependencies: ['@dagrejs/dagre', '@klarkxy/dsh-plugin-kit', 'parse5', 'react'],
+      runtimeDependencies: ['@klarkxy/dsh-plugin-kit', 'react'],
       disabledEntries: [],
       extraInserts: [],
       shellFeatures: { assistant: 'sessions', completion: 'manuscriptAssist' },

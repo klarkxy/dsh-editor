@@ -1,6 +1,5 @@
 /** Declarative dshEditor manifests and composition resolution. */
 import { externalPluginDirectories } from './external-plugins.mjs'
-import { mainEntryPackageNames } from './native-package-artifacts.mjs'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -163,13 +162,6 @@ export function loadPluginManifests(root = resolve(dirname(fileURLToPath(import.
       return row
     })
     if (new Set(runtimeDependencies).size !== runtimeDependencies.length) fail(`${pkg.name}: duplicate runtime dependencies`)
-    if (entry.external) {
-      // Externally pinned npm packages need the declared runtime imports of their main entry.
-      const declared = pkg.dependencies ?? {}
-      for (const name of mainEntryPackageNames(dir, pkg)) {
-        if (typeof name === 'string' && name in declared && !runtimeDependencies.includes(name)) runtimeDependencies.push(name)
-      }
-    }
     const patchPath = join(dir, patchRel)
     let patchIds
     try {

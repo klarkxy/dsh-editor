@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { builtinModules, createRequire, isBuiltin } from 'node:module'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { materializeDsh } from './materialize-dsh.mjs'
 import { packageCopyFilter } from './package-copy.mjs'
 
 const requireFromHere = createRequire(import.meta.url)
@@ -28,8 +29,33 @@ export async function copyNativePackageArtifact(options) {
   const runtimes = absMap(options?.runtimes, 'runtimes')
   await mkdir(destination, { recursive: true })
   await cp(source, destination, { recursive: true, dereference: true, filter: packageCopyFilter(source, { omitMaps: true }) })
-  const projected = await projectNativePackageManifest({ source, destination, artifacts, runtimes, mainOnly: Boolean(options?.mainOnly) })
+  const projected = await projectNativePackageManifest({ source, destination, artifacts, runtimes })
   await writeFile(join(destination, 'package.json'), `${JSON.stringify(projected, null, 2)}\n`)
+  return projected
+}
+
+const dependencyArtifactFilter = file => !/\.(?:map|d\.[cm]?ts)$/i.test(file.replaceAll('\\', '/'))
+
+/**
+ * Copy a pinned external package with the full transitive closure of its
+ * declared `dependencies` and `optionalDependencies` as a nested npm tree in
+ * the artifact's own `node_modules`. The manifest keeps the declared specs, and
+ * peer dependencies stay out of the tree so they resolve from the host profile.
+ *
+ * @param {{ source: string, destination: string }} options
+ *   Absolute source package directory and destination artifact directory.
+ */
+export async function copyExternalPackageArtifact(options) {
+  const sourceRoot = resolve(requiredPath(options?.source, 'source'))
+  const destRoot = resolve(requiredPath(options?.destination, 'destination'))
+  const origin = realpathSync(sourceRoot)
+  await mkdir(destRoot, { recursive: true })
+  await cp(origin, destRoot, { recursive: true, dereference: true, filter: packageCopyFilter(origin, { omitMaps: true }) })
+  await materializeDsh(origin, destRoot, dependencyArtifactFilter, { includePeers: false, includeRoot: false, marker: false })
+  const manifest = await readJson(join(origin, 'package.json'))
+  const projected = { ...manifest, dependencies: { ...(manifest.dependencies ?? {}) } }
+  delete projected.devDependencies
+  await writeFile(join(destRoot, 'package.json'), `${JSON.stringify(projected, null, 2)}\n`)
   return projected
 }
 
@@ -37,11 +63,11 @@ export async function copyNativePackageArtifact(options) {
  * Project a deployment `package.json` from compiled Node entries without
  * writing files. Caller supplies the same absolute maps as the copy helper.
  */
-export async function projectNativePackageManifest({ source, destination, artifacts = {}, runtimes = {}, mainOnly = false }) {
+export async function projectNativePackageManifest({ source, destination, artifacts = {}, runtimes = {} }) {
   const sourceRoot = resolve(requiredPath(source, 'source'))
   const destRoot = resolve(requiredPath(destination, 'destination'))
   const manifest = await readJson(join(sourceRoot, 'package.json'))
-  const names = new Set(collectRuntimePackageNames(sourceRoot, manifest, mainOnly))
+  const names = new Set(collectRuntimePackageNames(sourceRoot, manifest))
   for (const name of requiredPeerNames(manifest)) names.add(name)
   const dependencies = {}
   for (const name of [...names].sort()) {
@@ -69,14 +95,9 @@ function absMap(value, label) {
   return out
 }
 
-/** Package imports of an external package's main Node entry for runtime dependency planning. */
-export function mainEntryPackageNames(sourceRoot, manifest) {
-  return collectRuntimePackageNames(sourceRoot, manifest, true)
-}
-
-function collectRuntimePackageNames(sourceRoot, manifest, mainOnly = false) {
+function collectRuntimePackageNames(sourceRoot, manifest) {
   const names = new Set()
-  const pending = [...nodeEntryFiles(manifest, sourceRoot, mainOnly)]
+  const pending = [...nodeEntryFiles(manifest, sourceRoot)]
   const seen = new Set()
   const req = createRequire(join(sourceRoot, 'package.json'))
   while (pending.length) {
@@ -99,11 +120,9 @@ function collectRuntimePackageNames(sourceRoot, manifest, mainOnly = false) {
   return names
 }
 
-function nodeEntryFiles(manifest, sourceRoot, mainOnly = false) {
+function nodeEntryFiles(manifest, sourceRoot) {
   const targets = []
-  const root = mainOnly ? rootExport(manifest) : undefined
-  if (mainOnly && root !== undefined) collectExport(root, targets, '.')
-  else if (!mainOnly && manifest.exports !== undefined) collectExport(manifest.exports, targets, '.')
+  if (manifest.exports !== undefined) collectExport(manifest.exports, targets, '.')
   else if (typeof manifest.main === 'string') targets.push(manifest.main)
   else throw new Error(`Unsupported Node export: ${sourceRoot} has no Node entry`)
   const files = []
@@ -115,17 +134,6 @@ function nodeEntryFiles(manifest, sourceRoot, mainOnly = false) {
   }
   if (!files.length) throw new Error(`Unsupported Node export: ${sourceRoot} has no Node JavaScript entry`)
   return files
-}
-
-function rootExport(manifest) {
-  const value = manifest.exports
-  if (typeof value === 'string') return value
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const keys = Object.keys(value)
-    if (keys.some(key => key === '.' || key.startsWith('./'))) return value['.']
-    return value
-  }
-  return undefined
 }
 
 function collectExport(value, targets, subpath) {

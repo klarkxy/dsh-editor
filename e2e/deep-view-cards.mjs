@@ -21,13 +21,19 @@ const FENCE_MARKER = '围栏卡片验证'
 const PLAIN_FENCE_MARKER = '普通代码围栏验证'
 const ASK_MARKER = '阻塞提问验证'
 const SHOW_MARKER = '卡片结果验证'
+const MATH_MARKER = '数学图像验证'
+const MAP_MARKER = '地图视图验证'
 const DEEPUI_FENCE = '{"title":"围栏卡片","view":{"type":"metric","label":"合计","value":42,"unit":"元"}}'
+const MATH_FENCE = '{"title":"函数图像","view":{"type":"math","mathPoints":[{"id":"P","label":"点甲","x":1,"y":2}],"curves":[{"expression":"x^2"}],"caption":"数学卡片"}}'
+const MAP_FENCE = '{"title":"地理位置","view":{"type":"map","center":[116.4,39.9],"zoom":3,"locations":[{"id":"beijing","label":"北京","coordinates":[116.4,39.9]},{"id":"shanghai","label":"上海","coordinates":[121.47,31.23]}]}}'
+const MAP_STYLE_STUB = '{"version":8,"name":"isolated-map-style","sources":{},"layers":[]}'
 const ASK_ARGS = { title: '选择一项', view: { type: 'options', id: 'pick', options: [{ label: '选项甲' }, { label: '选项乙' }] } }
 const SHOW_ARGS = { title: '进度卡片', view: { type: 'metric', label: '完成度', value: 80, unit: '%' } }
-const report = { ok: false, checks: [], calls: [], errors: [], home, output }
+const report = { ok: false, checks: [], calls: [], errors: [], mapChunks: [], mapStyleStubbed: true, home, output }
 await mkdir(output, { recursive: true })
 const delay = ms => new Promise(done => setTimeout(done, ms))
 let browser, child, page
+let localOrigin = ''
 const logs = []
 const supervisor = new DshSupervisor({
   spawn(command, args, options) {
@@ -83,6 +89,8 @@ const server = createServer(async (req, res) => {
     const [current] = [
       [PLAIN_FENCE_MARKER, 'plain-fence'],
       [FENCE_MARKER, 'deepui-fence'],
+      [MATH_MARKER, 'math-fence'],
+      [MAP_MARKER, 'map-fence'],
       [ASK_MARKER, 'ask'],
       [SHOW_MARKER, 'show'],
     ]
@@ -96,6 +104,14 @@ const server = createServer(async (req, res) => {
     else if (current?.id === 'deepui-fence') {
       kind = 'deepui-fence'
       text = '以下是统计卡片：\n\n```deepui\n' + DEEPUI_FENCE + '\n```\n\n卡片已展示。'
+    }
+    else if (current?.id === 'math-fence') {
+      kind = 'math-fence'
+      text = '以下是数学卡片：\n\n```deepui\n' + MATH_FENCE + '\n```\n\n卡片已展示。'
+    }
+    else if (current?.id === 'map-fence') {
+      kind = 'map-fence'
+      text = '以下是地图卡片：\n\n```deepui\n' + MAP_FENCE + '\n```\n\n卡片已展示。'
     }
     else if (current?.id === 'ask') {
       if (!toolResultSinceLastUser) { kind = 'ask-tool'; toolCall = { name: 'ask_view', args: ASK_ARGS } }
@@ -176,6 +192,7 @@ async function startHost() {
   const { command, args } = resolveBundledPackageManager(process.execPath, env)
   report.packageManagerInvocation = { command, args }
   const url = await supervisor.start({ nodePath: process.execPath, cliPath: resolve(runtime, 'lib/bin.js'), home, env, timeoutMs: 60000 })
+  localOrigin = url.origin
   return url.href
 }
 
@@ -192,12 +209,44 @@ async function screenshot(name) { await page.screenshot({ path: resolve(output, 
 
 const hasTool = (tools, name) => tools.some(tool => tool === name || tool.endsWith('.' + name))
 
+async function assertMathCard(root) {
+  const figure = root.locator('.dvui-math')
+  await figure.locator('.MafsView svg').waitFor({ timeout: 15000 })
+  await figure.locator('.dvui-math-readout').filter({ hasText: '点甲 (1, 2)' }).waitFor({ timeout: 10000 })
+  await figure.locator('.dvui-caption').filter({ hasText: '数学卡片' }).waitFor({ timeout: 10000 })
+}
+
+async function assertMapCard(root) {
+  const card = root.locator('.dvui-map')
+  await card.locator('.maplibregl-canvas').waitFor({ timeout: 20000 })
+  assert.equal(await card.locator('.dvui-map-frame[data-unavailable]').count(), 0, 'the map frame must stay available')
+  assert.equal(await card.locator('.dvui-map-notice').count(), 0, 'the map shows no unavailable or load-failure notice')
+  const locations = card.locator('.dvui-map-location')
+  await locations.filter({ hasText: '北京' }).waitFor({ timeout: 10000 })
+  assert.equal(await locations.count(), 2, 'both map locations render as controls')
+  assert.equal(await locations.filter({ hasText: '上海' }).count(), 1)
+  assert.equal(await card.locator('.dvui-map-pin').count(), 2, 'both map markers mount on the maplibre map')
+  await card.locator('.dvui-map-attribution').filter({ hasText: 'OpenStreetMap' }).waitFor({ timeout: 10000 })
+}
+
 try {
   let url = await startHost()
   browser = await chromium.launch({ headless: true })
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'zh-CN' })
   page = await context.newPage(); page.setDefaultTimeout(20000)
   page.on('pageerror', error => report.errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') report.errors.push('console: ' + message.text()) })
+  page.on('response', response => {
+    const responseUrl = response.url()
+    if (responseUrl.includes('client.map.js')) report.mapChunks.push({ url: responseUrl, status: response.status() })
+    if (localOrigin && responseUrl.startsWith(localOrigin) && response.status() >= 400) report.errors.push('http ' + response.status() + ': ' + responseUrl)
+  })
+  await page.route('https://tiles.openfreemap.org/**', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    headers: { 'access-control-allow-origin': '*' },
+    body: MAP_STYLE_STUB,
+  }))
   await page.goto(url); await page.locator(S.shell).waitFor({ timeout: 60000 })
   for (let n = 0; n < 5; n++) { const next = page.getByRole('button', { name: '继续', exact: true }); if (!await next.isVisible()) break; await next.click() }
   const later = page.getByRole('button', { name: '稍后配置', exact: true }); if (await later.isVisible()) await later.click()
@@ -255,6 +304,31 @@ try {
   assert.equal(await rail.locator('.dvui-title').filter({ hasText: '围栏卡片' }).count(), 1, 'an unregistered fence adds no deep-view card')
   report.checks.push('an unregistered fence language still renders as a plain code block')
 
+  // (a.3) A math view in a deepui fence renders a Mafs plane through the preinstalled client bundle.
+  const mathAt = report.calls.length
+  await composer.fill(MATH_MARKER); await composer.press('Enter')
+  await waitForCall('math-fence', mathAt)
+  await page.locator(S.chatHistoryIdle).waitFor()
+  await rail.locator('.dvui-title').filter({ hasText: '函数图像' }).first().waitFor({ timeout: 15000 })
+  await assertMathCard(rail)
+  assert.equal(await rail.locator('.chat-assistant-body pre code.language-deepui').count(), 0, 'a math deepui fence must not fall back to a raw code block')
+  await screenshot('05-math-view')
+  report.checks.push('a math view in a deepui fence renders the Mafs plane with its readout through the preinstalled plugin')
+
+  // (a.4) A map view mounts the lazy maplibre chunk and renders its canvas, markers and locations.
+  const mapAt = report.calls.length
+  await composer.fill(MAP_MARKER); await composer.press('Enter')
+  await waitForCall('map-fence', mapAt)
+  await page.locator(S.chatHistoryIdle).waitFor()
+  await rail.locator('.dvui-title').filter({ hasText: '地理位置' }).first().waitFor({ timeout: 15000 })
+  await assertMapCard(rail)
+  for (let n = 0; n < 50 && !report.mapChunks.some(chunk => chunk.status === 200); n++) await delay(100)
+  assert.ok(report.mapChunks.some(chunk => chunk.status === 200), 'the lazy maplibre chunk client.map.js loads with HTTP 200: ' + JSON.stringify(report.mapChunks))
+  assert.ok(report.mapChunks.every(chunk => chunk.status === 200), 'every lazy maplibre chunk response succeeds: ' + JSON.stringify(report.mapChunks))
+  assert.equal(await rail.locator('.chat-assistant-body pre code.language-deepui').count(), 0, 'a map deepui fence must not fall back to a raw code block')
+  await screenshot('06-map-view')
+  report.checks.push('a map view in a deepui fence loads its lazy maplibre chunk and renders the canvas, markers and locations')
+
   // (b) A running ask_view mounts the live deep-view card; answering it resolves the tool and resumes the turn.
   const askAt = report.calls.length
   await composer.fill(ASK_MARKER); await composer.press('Enter')
@@ -294,9 +368,14 @@ try {
   await reloaded.locator('.dvui-title').filter({ hasText: '围栏卡片' }).first().waitFor({ timeout: 20000 })
   await reloaded.locator('.dvui-settled-bar').filter({ hasText: '选择一项' }).first().waitFor({ timeout: 20000 })
   await reloaded.locator('.dvui-title').filter({ hasText: '进度卡片' }).first().waitFor({ timeout: 20000 })
+  await reloaded.locator('.dvui-title').filter({ hasText: '函数图像' }).first().waitFor({ timeout: 20000 })
+  await assertMathCard(reloaded)
+  await reloaded.locator('.dvui-title').filter({ hasText: '地理位置' }).first().waitFor({ timeout: 20000 })
+  await assertMapCard(reloaded)
   await reloaded.locator('.chat-assistant-body pre code.language-not-a-deep-view-lang').first().waitFor({ timeout: 15000 })
   await screenshot('04-history-reload')
   report.checks.push('reloading history restores the fence card, the answered ask_view card and the settled show_view card')
+  report.checks.push('reloading history restores the math card and the map card through the preinstalled plugin')
 
   assert.equal(report.errors.length, 0, report.errors.join('\n'))
   report.ok = true

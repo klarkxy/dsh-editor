@@ -667,8 +667,12 @@ export async function linkSdkIntoArtifactTree(stage: string, runtimeNodeModules?
     const manifest = await readJsonFile<ProfileManifest>(join(artifact, 'package.json'))
     for (const [dep, spec] of Object.entries(asStringRecord(manifest?.dependencies))) {
       const dest = packageDir(artifact, 'node_modules', dep)
+      const explicit = spec.startsWith('link:') || spec.startsWith('file:')
+      // An artifact that ships its own materialized dependency tree keeps it;
+      // only declared dependencies without a local copy fall back to the runtime.
+      if (!explicit && existsSync(join(dest, 'package.json'))) continue
       let target: string | undefined
-      if (spec.startsWith('link:') || spec.startsWith('file:')) {
+      if (explicit) {
         target = resolvePath(artifact, spec.slice(spec.indexOf(':') + 1))
       } else if (runtimeNodeModules && existsSync(packageDir(runtimeNodeModules, '', dep))) {
         target = packageDir(runtimeNodeModules, '', dep)
