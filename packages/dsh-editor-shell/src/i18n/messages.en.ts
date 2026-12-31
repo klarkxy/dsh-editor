@@ -512,7 +512,7 @@ export const en: { [K in keyof typeof zh]: string } = {
   'adapter.changeRecover': 'Write landed; journal still needs checking',
   'adapter.memoryUpdate': 'Work memory update',
   'adapter.notExecuted': 'Didn\u2019t work out',
-  'adapter.retried': 'Took another route',
+  'adapter.retried': 'Took another route, and it worked',
   'adapter.pathRejected': 'That file was not read. Use a project-relative path such as 正文/001.md.',
   'adapter.searchedNotes': 'Rummaged through the notes',
   'adapter.readNotes': 'Read it through',
