@@ -22,6 +22,8 @@ import { npmMarketplaceListing, parseNpmSpec } from './npm.ts'
 import { emptyPluginState, parsePluginState, type PluginState } from './overlay.ts'
 import { resolvePluginPaths, type PluginPaths } from './paths.ts'
 import type { PersistIo } from './persist.ts'
+import { PINNED_DSH_VERSION, type HostInspection } from './plugin-compat.ts'
+import { attachPluginTools, loadCompatHost, type ToolsScope } from './plugin-tools.ts'
 
 export const name = 'dsh-editor-plugins'
 export const inject = ['connection', 'webServer'] as const
@@ -250,4 +252,33 @@ export function apply(ctx: Context): void {
     } catch { /* Official manager is the host service; tests may omit it. */ }
     return () => {}
   })
+  // 写作搭档的只读插件工具：tools 服务可用时注册，官方 app-boot 异步加载后再挂上。
+  ctx.effect(() => {
+    if (typeof ctx.inject !== 'function') return () => {}
+    const fiber = ctx.inject(['tools'], (scope) => {
+      let active = true
+      let detach: (() => void) | undefined
+      void loadCompatHost(paths.profileDir).then((hostDeps) => {
+        if (!active) return
+        detach = attachPluginTools(scope as unknown as ToolsScope, {
+          host: hostDeps,
+          exemptions: () => hostDeps.exemptions(),
+          pinnedDshVersion: PINNED_DSH_VERSION,
+          inspect: async (spec, signal) => {
+            const manager = host.get('pluginManager') as {
+              inspect?: (spec: string, options?: unknown, signal?: AbortSignal) => Promise<HostInspection | undefined>
+            } | undefined
+            return typeof manager?.inspect === 'function' ? manager.inspect(spec, undefined, signal) : undefined
+          },
+          logger: ctx.logger,
+        })
+      }).catch(error => ctx.logger.warn('editor_plugins 工具加载失败：%s', String(error)))
+      return () => {
+        active = false
+        detach?.()
+        detach = undefined
+      }
+    })
+    return () => { void fiber.dispose() }
+  }, 'dsh-editor-plugins.plugin-tools')
 }
