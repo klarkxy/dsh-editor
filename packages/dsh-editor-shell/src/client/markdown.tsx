@@ -87,7 +87,12 @@ function ChatFenceCode(props: { lang: string; className?: string; raw?: ReactNod
   )
 }
 
-/** react-markdown 的 code 组件：围栏交给 ChatFenceCode，行内代码保持原样。 */
+/**
+ * react-markdown 的 code 组件：围栏交给 ChatFenceCode，行内代码保持原样。
+ * 语言词取 `[\w-]+` 与官方宿主一致：DSH MarkdownDelegate 规定 info string
+ * 的语言词在首个不属字母、数字、`_`、`-` 的字符处截断再转小写（`c++` → `c`），
+ * 见 `dsh-client-ui-primitives/src/client/markdown/render.tsx` 的 `renderCode`。
+ */
 function ChatCode(props: { className?: string; children?: ReactNode; block?: boolean }) {
   const match = /(?:^|\s)language-([\w-]+)/.exec(props.className ?? '')
   if (!match) {

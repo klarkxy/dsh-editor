@@ -115,6 +115,23 @@ describe('chat markdown renderer', () => {
     expect(noProvider).toContain('<pre><code class="language-deepui">plain')
   })
 
+  it('cuts the fence language at the first character outside [A-Za-z0-9_-], matching the host contract', () => {
+    const calls: Array<{ key: string; owner: unknown; opts: unknown }> = []
+    const renderSlot: SettingsRenderSlot = (key, owner, opts) => {
+      calls.push({ key, owner, opts })
+      return opts?.children
+    }
+    const common = { renderSlot, session: sessionRef(), SessionProvider: FenceProvider }
+    const cpp = renderToStaticMarkup(createElement(Markdown, { ...common, text: '```c++\nint x;\n```' }))
+    expect(calls[0]!.owner).toMatchObject({ lang: 'c' })
+    expect(calls[0]!.opts).toMatchObject({ entryKey: 'c' })
+    expect(cpp).toContain('<pre><code class="language-c++">')
+    const csharp = renderToStaticMarkup(createElement(Markdown, { ...common, text: '```C#\nclass A {}\n```' }))
+    expect(calls[1]!.owner).toMatchObject({ lang: 'c' })
+    expect(calls[1]!.opts).toMatchObject({ entryKey: 'c' })
+    expect(csharp).toContain('<pre><code class="language-C#">')
+  })
+
   it('keeps inline code and unlabeled fences on the plain renderer', () => {
     let calls = 0
     const renderSlot: SettingsRenderSlot = () => { calls += 1; return null }
