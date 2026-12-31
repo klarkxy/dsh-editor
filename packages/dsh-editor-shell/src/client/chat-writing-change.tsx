@@ -122,6 +122,7 @@ export function WritingChangeCard(props: {
     note,
     noteTone: errorNote ? 'bad' : status === 'undone' ? 'good' : 'info',
     busy,
+    diffOpen,
     labels: {
       applied: t('chat.changeApplied'),
       undone: t('chat.changeUndone'),
@@ -129,6 +130,7 @@ export function WritingChangeCard(props: {
       undo: t('chat.changeUndo'),
       undoing: t('chat.changeUndoing'),
       viewDiff: t('chat.changeViewDiff'),
+      hideDiff: t('chat.changeHideDiff'),
     },
   })
 
@@ -137,7 +139,11 @@ export function WritingChangeCard(props: {
       <DeepViewRoot>
         <DeepViewCard title={headline} view={view} onSubmit={handleAction} />
       </DeepViewRoot>
-      {diffOpen ? <div className="writing-change-diff">
+      {diffOpen ? <div
+        className="writing-change-diff"
+        id={`writing-change-diff-${receipt.id}`}
+        role="region"
+        aria-label={t('chat.proposalDiff')}>
         <Flex direction="column" gap="3">
           {files.map((file) => <section key={file.path} className="writing-change-file">
             <Text size="1" color="gray">

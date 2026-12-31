@@ -469,6 +469,7 @@ export const zh = {
   'chat.changeUndo': '撤销',
   'chat.changeUndoing': '正在撤销…',
   'chat.changeViewDiff': '查看改动',
+  'chat.changeHideDiff': '隐藏改动',
   'chat.changeFileRemoved': '（已移除）',
   'chat.changeFileCreated': '（新建）',
   'chat.proposalBasis': '参考',

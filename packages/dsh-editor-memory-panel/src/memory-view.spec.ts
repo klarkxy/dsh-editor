@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ViewNode } from '@klarkxy/dsh-deep-view/contracts'
-import { MEMORY_ACTION, memoryChangeView, type MemoryChangeViewInput } from './memory-view.ts'
+import { MEMORY_ACTION, memoryCardKey, memoryChangeView, type MemoryChangeViewInput } from './memory-view.ts'
 
 type Node = ViewNode & { children?: Node[] }
 
@@ -21,6 +21,7 @@ function baseInput(overrides: Partial<MemoryChangeViewInput> = {}): MemoryChange
     evidence: [],
     failedMessage: '',
     note: '',
+    noteFailed: false,
     busy: '',
     canConfirm: true,
     canUndo: false,
@@ -79,11 +80,23 @@ describe('memoryChangeView', () => {
     expect(codes[1]).toMatchObject({ code: '新版本', title: '写入后' })
   })
 
-  it('renders failed message as an assertive bad callout and note as muted text', () => {
-    const view = memoryChangeView(baseInput({ status: 'failed', failedMessage: '磁盘写入失败', note: '重试中' }))
+  it('announces the failed message and the result note with live callouts', () => {
+    const view = memoryChangeView(baseInput({ status: 'failed', failedMessage: '磁盘写入失败', note: '已重试', noteFailed: false }))
     const children = bodyChildren(view)
-    expect(children.find((child) => child.type === 'callout')).toMatchObject({ tone: 'bad', text: '磁盘写入失败', live: 'assertive' })
-    expect(children.some((child) => child.type === 'text' && child.text === '重试中')).toBe(true)
+    const callouts = children.filter((child) => child.type === 'callout')
+    expect(callouts[0]).toMatchObject({ tone: 'bad', text: '磁盘写入失败', live: 'assertive' })
+    expect(callouts[1]).toMatchObject({ tone: 'info', text: '已重试', live: 'polite' })
+    expect(children.some((child) => child.type === 'text' && child.text === '已重试')).toBe(false)
+  })
+
+  it('announces a rejected action note as an assertive bad callout', () => {
+    const view = memoryChangeView(baseInput({ status: 'pending', note: '写入被拒绝', noteFailed: true }))
+    expect(bodyChildren(view).find((child) => child.type === 'callout')).toMatchObject({ tone: 'bad', text: '写入被拒绝', live: 'assertive' })
+  })
+
+  it('keys the chat disclosure by status so a status change remounts it', () => {
+    const keys = (['pending', 'applied', 'stale', 'failed', 'undone'] as const).map(memoryCardKey)
+    expect(new Set(keys).size).toBe(keys.length)
   })
 
   it('renders confirm, undo, and back submits in one row with busy/disabled states', () => {

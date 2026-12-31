@@ -466,7 +466,7 @@ try {
   })
 
   /* 把真实提案卡挂进指定容器（dock rail 或 drawer 的 aside.chat），
-     隐藏原 history 让卡片独占宽度，量测每条 action row 的行分布。 */
+     隐藏原 history 让卡片独占宽度，量测 ready 态三枚操作按钮是否都留在卡片内且完整可见。 */
   const probeProposalActions = async (label, scopeSelector) => {
     const mounted = await page.evaluate(async (sel) => {
       document.querySelector('#li-proposal-probe')?.remove()
@@ -486,26 +486,25 @@ try {
       return 'ok'
     }, scopeSelector)
     if (mounted !== 'ok') { failures.push(`${label}: proposal probe mount failed (${mounted})`); return }
-    /* 等两条卡都核对完成：首卡出现主操作「应用修改」说明动作行已在量测对象里。
-       卡片改由 deep-view WidgetCard 渲染后，每个 submit 各自占一行 .dvui-actions。 */
-    await page.locator('#li-proposal-probe .dvui-actions button').first().waitFor({ timeout: 10_000 }).catch(() => undefined)
+    /* 等两条卡都核对完成并画出各自的 ready 操作行（应用修改 / 放弃 / 稍后处理）。 */
+    await page.waitForFunction(() => document.querySelectorAll('#li-proposal-probe .dvui-actions').length >= 2, null, { timeout: 10_000 }).catch(() => undefined)
     await page.locator('#li-proposal-probe .dvui-actions').first()
       .getByRole('button', { name: /应用修改/ }).waitFor({ timeout: 10_000 }).catch(() => undefined)
-    const rows = await page.evaluate(() => {
+    const measured = await page.evaluate(() => {
       const probe = document.querySelector('#li-proposal-probe')
       if (!probe) return null
-      return [...probe.querySelectorAll('.dvui-actions')].map((row) => {
-        const rowLeft = row.getBoundingClientRect().left
-        const buttons = [...row.querySelectorAll('button')].filter((b) => b.getClientRects().length)
-        const lines = []
-        for (const b of buttons) {
-          const rect = b.getBoundingClientRect()
-          let line = lines.find((l) => Math.abs(l.top - rect.top) < 4)
-          if (!line) { line = { top: rect.top, items: [] }; lines.push(line) }
-          line.items.push({ left: rect.left, defer: b.classList.contains('proposal-defer') })
-        }
-        return { rowLeft, total: buttons.length, lines }
-      })
+      const viewportWidth = window.innerWidth
+      const rows = [...probe.querySelectorAll('article.proposal-card')].map((card) => {
+        const cardRect = card.getBoundingClientRect()
+        return [...card.querySelectorAll('.dvui-actions')].map((row) => ({
+          card: { left: cardRect.left, right: cardRect.right, top: cardRect.top, bottom: cardRect.bottom },
+          buttons: [...row.querySelectorAll('button')].filter((b) => b.getClientRects().length).map((b) => {
+            const rect = b.getBoundingClientRect()
+            return { text: (b.textContent ?? '').trim(), left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height }
+          }),
+        }))
+      }).flat()
+      return { viewportWidth, rows }
     })
     await page.evaluate(() => {
       const probe = document.querySelector('#li-proposal-probe')
@@ -513,20 +512,61 @@ try {
       if (history && history.classList.contains('chat-history')) history.style.display = ''
       probe?.remove()
     })
-    if (!rows || rows.length === 0) { failures.push(`${label}: proposal probe found no action rows`); return }
-    for (const row of rows) {
-      if (row.total <= 1) continue
-      for (let i = 0; i < row.lines.length; i += 1) {
-        const line = row.lines[i]
-        if (line.items.length !== 1) continue
-        const item = line.items[0]
-        const ok = item.defer && i === row.lines.length - 1 && Math.abs(item.left - row.rowLeft) <= 4
-        if (!ok) {
-          failures.push(`${label}: action button orphaned on a shared row (total ${row.total}, ` +
-            `line ${i + 1}/${row.lines.length}, defer=${item.defer}, left=${item.left.toFixed(1)} vs row ${row.rowLeft.toFixed(1)})`)
+    if (!measured || measured.rows.length === 0) { failures.push(`${label}: proposal probe found no action rows`); return }
+    let measuredButtons = 0
+    for (const row of measured.rows) {
+      /* ready 态提案固定三枚操作：应用修改 / 放弃 / 稍后处理。 */
+      if (row.buttons.length !== 3) {
+        failures.push(`${label}: proposal action row rendered ${row.buttons.length} buttons, expected 3`)
+      }
+      for (let i = 0; i < row.buttons.length; i += 1) {
+        const button = row.buttons[i]
+        measuredButtons += 1
+        if (button.width < 1 || button.height < 1) {
+          failures.push(`${label}: action "${button.text}" has no layout box`)
+          continue
+        }
+        if (button.left < row.card.left - 1 || button.right > row.card.right + 1
+          || button.top < row.card.top - 1 || button.bottom > row.card.bottom + 1) {
+          failures.push(`${label}: action "${button.text}" escapes its card ` +
+            `(button ${button.left.toFixed(1)}..${button.right.toFixed(1)} vs card ${row.card.left.toFixed(1)}..${row.card.right.toFixed(1)})`)
+        }
+        if (button.left < -1 || button.right > measured.viewportWidth + 1) {
+          failures.push(`${label}: action "${button.text}" is cut off by the viewport ` +
+            `(${button.left.toFixed(1)}..${button.right.toFixed(1)} vs 0..${measured.viewportWidth})`)
+        }
+        for (let j = i + 1; j < row.buttons.length; j += 1) {
+          const other = row.buttons[j]
+          const overlapX = Math.min(button.right, other.right) - Math.max(button.left, other.left)
+          const overlapY = Math.min(button.bottom, other.bottom) - Math.max(button.top, other.top)
+          if (overlapX > 1 && overlapY > 1) {
+            failures.push(`${label}: actions "${button.text}" and "${other.text}" overlap (${overlapX.toFixed(1)}x${overlapY.toFixed(1)})`)
+          }
         }
       }
     }
+    if (measuredButtons === 0) failures.push(`${label}: proposal probe measured no action buttons`)
+    else note(`${label}`, `${measured.rows.length} action row(s), ${measuredButtons} buttons inside their card`)
+  }
+
+  const describeActive = () => page.evaluate(() => {
+    const el = document.activeElement
+    return el ? `${el.tagName}.${el.className?.toString().slice(0, 40) || ''}${el.dataset?.testid ? '#' + el.dataset.testid : ''}` : 'none'
+  })
+  const openPartnerDrawer = async () => {
+    for (let i = 0; i < 8; i += 1) {
+      /* 宽度换档瞬间会闪挂一帧抽屉：要「稳定」可见才算开。 */
+      if (await page.locator(S.dshDrawer).isVisible().catch(() => false)) {
+        await page.waitForTimeout(1_400)
+        if (await page.locator(S.dshDrawer).isVisible().catch(() => false)
+          && await page.locator(`${S.dshDrawer} ${S.chatRail}`).isVisible().catch(() => false)) return 'already'
+      }
+      const launcher = page.locator(S.launcher)
+      const target = (await launcher.isVisible().catch(() => false)) ? launcher : page.locator(S.auxToggle)
+      await target.click().catch(() => undefined)
+      await page.locator(S.dshDrawer).waitFor({ state: 'visible', timeout: 4_000 }).catch(() => undefined)
+    }
+    return (await page.locator(S.dshDrawer).isVisible().catch(() => false)) ? 'clicked' : null
   }
 
   await page.goto(started.url.href, { waitUntil: 'domcontentloaded' })
@@ -762,6 +802,12 @@ try {
   await page.setViewportSize({ width: 1024, height: 768 })
   await page.waitForTimeout(900)
   await marginRuleCheck('1024/medium')
+  /* 1024：辅助栏让位为覆盖抽屉，抽屉宽度下同样量测提案操作行。 */
+  if (await openPartnerDrawer()) {
+    await probeProposalActions('proposal-actions/1024', '.dsh-drawer aside.chat')
+  } else {
+    failures.push('proposal-actions/1024: partner drawer did not open')
+  }
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.waitForTimeout(700)
 
@@ -918,34 +964,15 @@ try {
     }
   }
 
-  // ---- proposal action rows at 1440 rail (~380px): ghost 稍后处理 either
-  // sits at the end of the first line or drops to a full left-aligned line;
-  // a single orphan button on a shared row is a defect. ----
+  // ---- proposal action rows at 1440 rail (~380px): the three ready-state
+  // actions (apply / dismiss / defer) stay inside the card and fully visible.
+  // The same invariant is checked at 1024 / 760 / 390 in the drawer. ----
   await probeProposalActions('proposal-actions/1440', '.dsh-pane--aux aside.chat')
 
   // ---- Partner Drawer at 760 / 390: C35 anchor (empty state), one-row
   // toolbar, tab strip as the top row with the close button at its end,
   // accessible name kept, no horizontal overflow. The long-thread variant
   // is covered by the fixture shots (.dev/redesign/shoot-p44.mjs). ----
-  const describeActive = () => page.evaluate(() => {
-    const el = document.activeElement
-    return el ? `${el.tagName}.${el.className?.toString().slice(0, 40) || ''}${el.dataset?.testid ? '#' + el.dataset.testid : ''}` : 'none'
-  })
-  const openPartnerDrawer = async () => {
-    for (let i = 0; i < 8; i += 1) {
-      /* 宽度换档瞬间会闪挂一帧抽屉：要「稳定」可见才算开。 */
-      if (await page.locator(S.dshDrawer).isVisible().catch(() => false)) {
-        await page.waitForTimeout(1_400)
-        if (await page.locator(S.dshDrawer).isVisible().catch(() => false)
-          && await page.locator(`${S.dshDrawer} ${S.chatRail}`).isVisible().catch(() => false)) return 'already'
-      }
-      const launcher = page.locator(S.launcher)
-      const target = (await launcher.isVisible().catch(() => false)) ? launcher : page.locator(S.auxToggle)
-      await target.click().catch(() => undefined)
-      await page.locator(S.dshDrawer).waitFor({ state: 'visible', timeout: 4_000 }).catch(() => undefined)
-    }
-    return (await page.locator(S.dshDrawer).isVisible().catch(() => false)) ? 'clicked' : null
-  }
   const drawerProbe = async (label) => {
     const d = await page.evaluate(() => {
       const drawer = document.querySelector('.dsh-drawer')
@@ -1007,10 +1034,8 @@ try {
     if (openHow) {
       note(`drawer/${width}`, `open=${openHow} activeAfterOpen=${await describeActive()}`)
       await drawerProbe(String(width))
-      if (width === 390) {
-        /* 抽屉宽度下的提案操作行：同一换行不变量，容器换成 .dsh-drawer。 */
-        await probeProposalActions('proposal-actions/390', '.dsh-drawer aside.chat')
-      }
+      /* 抽屉宽度（760 / 390）下的提案操作行：同一不变量，容器换成 .dsh-drawer。 */
+      await probeProposalActions(`proposal-actions/${width}`, '.dsh-drawer aside.chat')
       /* Escape 仍要关闭并把焦点还给触发它的控件。 */
       await page.keyboard.press('Escape').catch(() => undefined)
       await page.waitForTimeout(700)

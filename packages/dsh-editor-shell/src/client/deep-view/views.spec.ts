@@ -56,6 +56,7 @@ const writingLabels = {
   undo: '撤销',
   undoing: '正在撤销…',
   viewDiff: '查看改动',
+  hideDiff: '隐藏改动',
 }
 
 const proposalBase = {
@@ -92,6 +93,7 @@ describe('writingChangeView', () => {
       note: '',
       noteTone: 'info',
       busy: false,
+      diffOpen: false,
       labels: writingLabels,
     })
     expect(view.type).toBe('stack')
@@ -120,6 +122,7 @@ describe('writingChangeView', () => {
       note: '文件已被其它修改',
       noteTone: 'bad',
       busy: false,
+      diffOpen: false,
       labels: writingLabels,
     })
     const children = kids(view)
@@ -136,10 +139,26 @@ describe('writingChangeView', () => {
       note: '',
       noteTone: 'info',
       busy: true,
+      diffOpen: false,
       labels: writingLabels,
     })
     const undo = submitById(view, WRITING_CHANGE_ACTION.undo)
     expect(undo).toMatchObject({ label: '正在撤销…', busy: true, disabled: true })
+  })
+
+  it('switches the diff toggle label with the open state', () => {
+    const base = {
+      status: 'applied' as const,
+      summary: '',
+      note: '',
+      noteTone: 'info' as const,
+      busy: false,
+      labels: writingLabels,
+    }
+    expect(submitById(writingChangeView({ ...base, diffOpen: false }), WRITING_CHANGE_ACTION.toggleDiff))
+      .toMatchObject({ label: '查看改动' })
+    expect(submitById(writingChangeView({ ...base, diffOpen: true }), WRITING_CHANGE_ACTION.toggleDiff))
+      .toMatchObject({ label: '隐藏改动' })
   })
 
   it('escapes markdown metacharacters in dynamic text', () => {
@@ -149,6 +168,7 @@ describe('writingChangeView', () => {
       note: '',
       noteTone: 'info',
       busy: false,
+      diffOpen: false,
       labels: writingLabels,
     })
     expect(kids(view)[1]?.text).toBe(literalText('# *标题* [链接](x)'))
@@ -219,16 +239,16 @@ describe('proposalView', () => {
     expect(submitIds(body)).toEqual([PROPOSAL_ACTION.recheck])
   })
 
-  it('shows native diff and undo for a settled applied edit when undoable', () => {
+  it('leaves the settled edit diff to the host ProposalDiffView and keeps undo when undoable', () => {
     const withUndo = proposalView(proposalInput(editProposal(), {
       state: 'applied',
       note: '已应用',
       canUndo: true,
     }))
     const body = kids(withUndo.view)[0] as Node
-    const diff = kids(body).find((child) => child.type === 'diff')
-    expect(diff).toMatchObject({ type: 'diff', stat: { added: 1, removed: 1 } })
-    expect(diff?.hunks?.[0]?.lines?.some((line) => line.type === 'del' && line.text === '旧句子')).toBe(true)
+    /* 已结算编辑提案与进行中一致：hunk 视图（含「展开未改动的 N 行」）在卡片旁渲染，
+       deep-view 视图不再携带原生 diff。 */
+    expect(kids(body).some((child) => child.type === 'diff' || child.type === 'code')).toBe(false)
     expect(submitIds(body)).toEqual([PROPOSAL_ACTION.undo])
     const noUndo = proposalView(proposalInput(editProposal(), { state: 'applied', note: '已应用', canUndo: false }))
     expect(submitIds(kids(noUndo.view)[0] as Node)).toEqual([])
@@ -385,7 +405,11 @@ describe('questionsView', () => {
     expect(choice).toMatchObject({ id: 'q1', value: '', label: '' })
     expect(choice?.options).toEqual([{ label: '坚持', description: '继续推进' }, { label: '放弃' }])
     const input = children.find((child) => child.type === 'input' && child.id === questionCustomInputId('q1'))
-    expect(input).toMatchObject({ type: 'input', label: t('chat.customAnswer') })
+    expect(input).toMatchObject({
+      type: 'input',
+      label: t('chat.customAnswerFor', { question: '主角的选择？' }),
+      placeholder: t('chat.customAnswer'),
+    })
     expect(submitIds(view)).toEqual([QUESTIONS_ACTION.submit])
     expect(view.children?.[1]).toMatchObject({ id: QUESTIONS_ACTION.submit, tone: 'primary' })
   })
@@ -394,7 +418,11 @@ describe('questionsView', () => {
     const freeText = { id: 'q2', question: '补充要求？' }
     const view = questionsView({ questions: [freeText], liveValues: {}, note: '还有未答', busy: true, t })
     const panel = kids(view)[0] as Node
-    expect(kids(panel).find((child) => child.type === 'input')).toMatchObject({ id: 'q2' })
+    expect(kids(panel).find((child) => child.type === 'input')).toMatchObject({
+      id: 'q2',
+      label: t('chat.customAnswerFor', { question: '补充要求？' }),
+      placeholder: t('chat.customAnswer'),
+    })
     expect(view.children?.[1]).toMatchObject({ id: QUESTIONS_ACTION.submit, busy: true, disabled: true, label: t('chat.submitting') })
     expect(view.children?.[2]).toMatchObject({ type: 'callout', tone: 'bad', text: '还有未答', live: 'assertive' })
   })
