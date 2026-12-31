@@ -309,12 +309,15 @@ describe('Jina reader', () => {
       'https://app.example.com/callback?oauth_token=abc',
       'https://example.com/page?X-Amz-Security-Token=abc',
       'https://example.com/page?session_id=abc',
+      'https://example.com/page?accessToken=abc',
+      'https://example.com/page?PHPSESSID=abc',
       'https://example.com/page?code=abc',
       'https://example.com/page?pwd=abc',
       'https://example.com/page?signature=abc',
       'https://example.com/page?apiKey=abc',
       'https://example.com/page?v=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig',
-      'https://example.com/page?u=IQoJb3JpY2VzLWVhc3QtMS8yL3VzLWVhc3QtMi8yLzEyMzQ1Njc4OTA',
+      'https://example.com/login?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback%3Faccess_token%3Dabc',
+      'https://example.com/page?next=%2Fhome%3Ftoken%3Dabc',
       'not a url',
     ]
     for (const url of refused) expect(await canForwardToReader(url, resolve), url).toBe(false)
@@ -327,6 +330,12 @@ describe('Jina reader', () => {
       'https://example.com/search?q=how+to+write+a+novel',
       'https://example.com/item?id=12345',
       'https://example.com/article?title=how-to-write',
+      'https://example.com/article?author=42&design=modern&assign=1',
+      'https://example.com/item?id=550e8400-e29b-41d4-a716-446655440000',
+      'https://example.com/p?slug=best-novels-of-2024-for-writers',
+      'https://example.com/address?zipcode=12345&postcode=SW1A',
+      'https://example.com/page?u=IQoJb3JpY2VzLWVhc3QtMS8yL3VzLWVhc3QtMi8yLzEyMzQ1Njc4OTA',
+      'https://example.com/search?q=what+is+the+%3Fkey+parameter',
     ]
     for (const url of allowed) expect(await canForwardToReader(url, resolve), url).toBe(true)
     expect(resolve).toHaveBeenCalledTimes(allowed.length)

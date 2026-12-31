@@ -12,19 +12,53 @@ const BLOCKED_HOST_SUFFIXES = [
   '.local', '.internal', '.localhost', '.localdomain', '.home.arpa', '.home', '.lan', '.intranet', '.corp', '.private',
 ]
 /**
- * Query parameter names that carry a secret: an exact short name, or any name containing a word
- * that marks one. A URL with such a parameter never leaves the machine.
+ * Words in a query parameter name that mark a secret; a URL carrying one never leaves the machine.
+ * The all-lowercase spellings at the end carry no separator for the segmenter to split on.
  */
-const SECRET_QUERY_KEY = /^(?:key|sig|code|sid|pin|hash|salt|seed|nonce|pass|pw)$|(?:token|secret|passw|pwd|auth|session|sessid|sign|credential|jwt|bearer|otp|ticket|sso|api[_-]?key|app[_-]?key|access[_-]?key|private[_-]?key)/i
+const SECRET_NAME_SEGMENTS = new Set([
+  'token', 'secret', 'password', 'passwd', 'pass', 'pwd', 'pw', 'auth', 'authorization', 'session', 'sessid',
+  'signature', 'sign', 'sig', 'credential', 'credentials', 'jwt', 'bearer', 'otp', 'ticket', 'sso', 'verifier',
+  'csrf', 'xsrf', 'key', 'code', 'sid', 'pin', 'hash', 'salt', 'seed', 'nonce',
+  'apikey', 'appkey', 'accesskey', 'privatekey', 'secretkey', 'clientsecret', 'idtoken', 'accesstoken',
+  'refreshtoken', 'authtoken', 'sessiontoken', 'sessionid', 'sessionkey', 'securitytoken', 'phpsessid', 'jsessionid',
+])
 /** A JSON Web Token, whatever the parameter is called. */
 const JWT_VALUE = /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/
-/** A long opaque string of the shape tokens and signed blobs have. */
-const OPAQUE_VALUE = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_\-.+/=]{32,}$/
+/** Characters a query string is made of; prose that happens to hold a question mark is not one. */
+const QUERY_STRING = /^[\w\-.~%&+=:/@]*$/
+/** How deep a value that is itself a URL or query string is searched for a secret. */
+const MAX_NESTED_QUERY_DEPTH = 2
+
+/** Split a parameter name into its lowercased words; separators, camelCase and acronym boundaries all break. */
+function nameSegments(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter((segment) => segment.length > 0)
+    .map((segment) => segment.toLowerCase())
+}
+
+/** The query string one value carries itself, when it is a URL or holds one. */
+function nestedQuery(value: string): URLSearchParams | undefined {
+  let query: URLSearchParams | undefined
+  try {
+    query = new URL(value).searchParams
+  } catch {
+    const mark = value.indexOf('?')
+    const rest = mark < 0 ? '' : value.slice(mark + 1)
+    query = QUERY_STRING.test(rest) ? new URLSearchParams(rest) : undefined
+  }
+  return query !== undefined && [...query.keys()].length > 0 ? query : undefined
+}
 
 /** Whether one query string carries something that must not reach a third party. */
-function carriesSecret(params: URLSearchParams): boolean {
+function carriesSecret(params: URLSearchParams, depth = 0): boolean {
   for (const [key, value] of params) {
-    if (SECRET_QUERY_KEY.test(key) || JWT_VALUE.test(value) || OPAQUE_VALUE.test(value)) return true
+    if (nameSegments(key).some((segment) => SECRET_NAME_SEGMENTS.has(segment))) return true
+    if (JWT_VALUE.test(value)) return true
+    const nested = depth < MAX_NESTED_QUERY_DEPTH ? nestedQuery(value) : undefined
+    if (nested !== undefined && carriesSecret(nested, depth + 1)) return true
   }
   return false
 }
