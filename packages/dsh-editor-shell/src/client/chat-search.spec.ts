@@ -41,6 +41,18 @@ describe('work conversation search', () => {
     expect(append.mock.calls[1]?.[0][0].id).toBe('last:0')
   })
 
+  it('counts masked matches toward the read budget before searching another page', async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ seq: i + 1, role: 'user', text: `sk-${'a1'.repeat(36)}` }))
+    const call = vi.fn().mockResolvedValueOnce(state).mockResolvedValueOnce({ ok: true, value: { rows, hasMore: true } })
+    const controller = new AbortController()
+    const append = vi.fn()
+    const pause = vi.fn(async () => controller.abort())
+    await searchHistory(context(call), 'latest', 'a1a1a1a1a1', controller.signal, append, pause)
+    expect(pause).toHaveBeenCalledOnce()
+    expect(append).not.toHaveBeenCalled()
+    expect(call).toHaveBeenCalledTimes(2)
+  })
+
   it('ignores stale results and cancels remaining reads on query change', async () => {
     const controller = new AbortController()
     const call = vi.fn().mockResolvedValueOnce(state).mockImplementationOnce(() => {

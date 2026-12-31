@@ -15,6 +15,18 @@ describe('rollover send failure', () => {
     expect(notify).toHaveBeenCalledOnce()
   })
 
+  it('delivers a delayed failure only to the latest bound composer', () => {
+    const channel: ComposerHandoff = { draft: '' }
+    const first = vi.fn()
+    bindComposerHandoff(channel, { current: '' }, true, first, vi.fn())()
+    const latest = vi.fn()
+    const unbind = bindComposerHandoff(channel, { current: '新草稿' }, true, latest, vi.fn())
+    channel.onFailure?.('未发送')
+    expect(first).not.toHaveBeenCalled()
+    expect(latest).toHaveBeenCalledExactlyOnceWith('未发送\n\n新草稿')
+    unbind()
+  })
+
   it('keeps the transferred draft if the failure beats the native echo', () => {
     const previous: ComposerHandoff = { draft: '下一条草稿' }
     const update = vi.fn()

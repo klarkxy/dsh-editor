@@ -46,10 +46,8 @@ export async function searchHistory(ctx: ShellContext, sessionId: string, query:
       const preview = `${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`
       hits.push({ id: `${segment.sessionId}:${row.seq}`, role: row.role, time: row.time, text, preview })
     }
-    if (hits.length) {
-      append(hits)
-      remaining -= hits.length
-    }
+    remaining -= result.value.rows.length
+    if (hits.length) append(hits)
   }
   return complete
 }
@@ -70,8 +68,12 @@ function HistoryResults({ ctx, sessionId, locale }: SearchProps) {
     const controller = new AbortController()
     const timer = setTimeout(() => {
       const pause = () => new Promise<void>(resolve => {
+        if (controller.signal.aborted) return resolve()
+        const cancel = () => resolve()
+        controller.signal.addEventListener('abort', cancel, { once: true })
         setStatus('done')
         setResume(() => () => {
+          controller.signal.removeEventListener('abort', cancel)
           setResume(null)
           setStatus('loading')
           resolve()

@@ -449,8 +449,9 @@ export class HandoffCoordinator {
       }
       if (isAborted()) return { status: 'skipped', reason: 'aborted' }
 
-      const fresh = await req.readEvents(req.sessionId)
+      const fresh = await req.readEvents(req.sessionId).catch(() => undefined)
       if (isAborted()) return { status: 'skipped', reason: 'aborted' }
+      if (!fresh) return { status: 'skipped', reason: 'failed' }
       if (transcriptRows(fresh).at(-1)?.seq !== lastMessageSeq || fresh.some((event) =>
         event.seq > lastEventSeq && (event.type === 'turn/start' || event.type === 'user/message')
       )) return { status: 'skipped', reason: 'busy' }

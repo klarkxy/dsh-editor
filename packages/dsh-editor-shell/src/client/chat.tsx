@@ -530,6 +530,9 @@ export function Chat({ ctx, session, workspaceId, activePath, getActiveDocTitle,
   useLayoutEffect(() => {
     const previous = bot.initialViewport?.composer
     if (!previous || !nativeInputReady) return
+    // Rebind the same channel across consecutive switches so a late failure
+    // reaches the newest composer even after the intermediate one unmounts.
+    handoff.current = previous
     const restore = !restoredDraft.current
     restoredDraft.current = true
     return bindComposerHandoff(previous, draftRef, restore, setDraft, () => setNote(t('chat.sendFailedRetry')))
